@@ -298,46 +298,13 @@ fn scan_inventory(repo: &Repository, root: &Path) -> Result<(Oid, LargeFiles, us
     Ok((oid, large, read))
 }
 
-fn stream_legacy_blob(
-    repo: &Repository,
-    oid: Oid,
-    output: &mut impl std::io::Write,
-) -> Result<(), String> {
-    let odb = repo.odb().map_err(|e| e.to_string())?;
-    let (size, _) = odb.read_header(oid).map_err(|e| e.to_string())?;
-    let copied = if let Ok((mut reader, _, _)) = odb.reader(oid) {
-        std::io::copy(&mut reader, output).map_err(|e| e.to_string())?
-    } else {
-        // libgit2 has no reader for packed objects. Stream an older packed blob.
-        let mut child = std::process::Command::new("git")
-            .arg("--git-dir")
-            .arg(repo.path())
-            .args(["cat-file", "blob", &oid.to_string()])
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let result = std::io::copy(
-            &mut child.stdout.take().ok_or("Missing Git output")?,
-            output,
-        );
-        if !child.wait().map_err(|e| e.to_string())?.success() {
-            return Err("Cannot stream old draft blob".into());
-        }
-        result.map_err(|e| e.to_string())?
-    };
-    if copied != size as u64 {
-        return Err("Incomplete old draft blob".into());
-    }
-    Ok(())
-}
-
 fn tree_file(repo: &Repository, oid: Oid, mode: u32) -> Result<FileEntry, String> {
     let odb = repo.odb().map_err(|e| e.to_string())?;
     let (size, _) = odb.read_header(oid).map_err(|e| e.to_string())?;
     if size as u64 > DEFAULT_LARGE_FILE_LIMIT_BYTES {
         // Pre-v3 worktrees could contain large Git blobs.
         let mut hash = sha2::Sha256::new();
-        stream_legacy_blob(repo, oid, &mut hash)?;
+        crate::history::stream_git_blob(repo, oid, &mut hash)?;
         return Ok(FileEntry {
             mode,
             large_size: Some(size as u64),
@@ -1721,7 +1688,7 @@ fn publish_files_prepared(
                             &path,
                             *mode,
                             |tmp| {
-                                stream_legacy_blob(
+                                crate::history::stream_git_blob(
                                     repo,
                                     oid,
                                     &mut fs::File::create(tmp).map_err(|e| e.to_string())?,
@@ -1912,6 +1879,30 @@ pub(super) fn recover_settlement(
     // second storage handoff here which could fail after acceptance completed.
     clear_settlement(dir)?;
     Ok(finish_comments(&pending))
+}
+
+// Benchmark the actual combined comments/project critical section. The
+// unlocked preview scan is included only in the end-to-end latency.
+#[cfg(test)]
+thread_local! {
+    static LOCK_TIMES: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0., 0.)) };
+}
+#[cfg(test)]
+pub(super) struct LockTiming {
+    wait: std::time::Duration,
+    start: std::time::Instant,
+}
+#[cfg(test)]
+impl LockTiming {
+    pub(super) fn acquired(waiting: std::time::Instant) -> Self {
+        Self { wait: waiting.elapsed(), start: std::time::Instant::now() }
+    }
+}
+#[cfg(test)]
+impl Drop for LockTiming {
+    fn drop(&mut self) {
+        LOCK_TIMES.set((self.wait.as_secs_f64() * 1000., self.start.elapsed().as_secs_f64() * 1000.));
+    }
 }
 
 #[cfg(test)]
@@ -2802,37 +2793,155 @@ mod tests {
         assert!(again.is_none());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    #[ignore = "representative preview timing and storage measurement"]
+    #[ignore = "writes 2 GiB of real assets; measures APFS clone sharing"]
     fn measure_large_project_preview() {
-        fn disk_size(path: &Path) -> u64 {
-            fs::read_dir(path).unwrap().map(|e| {
-                let e = e.unwrap(); let m = e.metadata().unwrap();
-                if m.is_dir() { disk_size(&e.path()) } else { m.len() }
-            }).sum()
+        use crate::private_files::{hash_reads, private_size, FORCE_COPY};
+        use std::{io::Write, os::unix::fs::MetadataExt, sync::Barrier, time::Instant};
+
+        const MIB: u64 = 1024 * 1024;
+        const ASSETS: usize = 4;
+        const FILE_MIB: u64 = 512;
+        const TABS: usize = 3;
+
+        fn fixture_file(path: &Path, mb: u64, seed: u8) {
+            let mut file = fs::File::create(path).unwrap();
+            let mut chunk = vec![seed; MIB as usize];
+            for n in 0..mb {
+                chunk[..8].copy_from_slice(&n.to_le_bytes());
+                file.write_all(&chunk).unwrap();
+            }
+            // Model stable, existing project files outside the racy scan window.
+            set_modified(path, 1_700_000_000);
+            file.sync_all().unwrap();
+            assert!(file.metadata().unwrap().blocks() * 512 >= mb * MIB);
         }
-        let (project, workspaces, _session, dir) = fixture();
-        let mut seed = 12345_u64;
-        for i in 0..128 {
-            let bytes: Vec<u8> = (0..512*1024).map(|_| {
-                seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed as u8
-            }).collect();
-            fs::write(project.path().join(format!("asset-{i}.bin")), bytes).unwrap();
+
+        #[derive(Default)]
+        struct Disk {
+            logical: u64,
+            allocated: u64,
+            private: u64,
         }
-        fs::write(project.path().join("generated.aux"), vec![b'x'; 8*1024*1024]).unwrap();
-        discard(&dir).unwrap(); fs::remove_dir_all(&dir).unwrap();
-        let session = prepare_workspace_in_root(workspaces.path(), project_storage::ProjectRole::Author, project.path().to_str().unwrap(), "measure", None, "ask", vec![]).unwrap();
-        let dir = workspaces.path().join(&session.session_id);
-        fs::write(dir.join("candidate/a.tex"), "changed\n").unwrap();
-        let mut times = Vec::new();
-        for _ in 0..5 {
-            let start = std::time::Instant::now();
-            let preview = preview_workspace(&dir, session.clone(), &[]).unwrap();
-            assert_eq!(preview.changes.len(), 1);
-            times.push(start.elapsed().as_millis());
+        impl Disk {
+            fn measure(&mut self, root: &Path) {
+                for entry in fs::read_dir(root).unwrap() {
+                    let entry = entry.unwrap();
+                    let m = entry.metadata().unwrap();
+                    if m.is_dir() {
+                        self.measure(&entry.path());
+                    } else if m.is_file() {
+                        self.logical += m.len();
+                        self.allocated += m.blocks() * 512;
+                        self.private += private_size(&entry.path());
+                    }
+                }
+            }
         }
-        times.sort();
-        println!("preview median_ms={} private_bytes={}", times[2], disk_size(workspaces.path()));
+
+        fn peak_rss() -> i64 {
+            let mut usage = std::mem::MaybeUninit::uninit();
+            // SAFETY: getrusage initializes the output on success. Darwin uses bytes.
+            unsafe {
+                assert_eq!(libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()), 0);
+                usage.assume_init().ru_maxrss
+            }
+        }
+
+        fn concurrent<T: Send>(phase: &str, run: impl Fn(usize) -> T + Sync) -> Vec<T> {
+            let barrier = Barrier::new(TABS);
+            std::thread::scope(|scope| {
+                let worker = |i| {
+                    barrier.wait();
+                    let start = Instant::now();
+                    let value = run(i);
+                    let ms = start.elapsed().as_secs_f64() * 1000.;
+                    (value, ms, LOCK_TIMES.take())
+                };
+                let threads: Vec<_> = (0..TABS).map(|i| scope.spawn(move || worker(i))).collect();
+                threads.into_iter().enumerate().map(|(i, thread)| {
+                    let (value, ms, (wait, hold)) = thread.join().unwrap();
+                    println!("{phase} tab={} total_ms={ms:.3} lock_wait_ms={wait:.3} lock_hold_ms={hold:.3}", i + 1);
+                    value
+                }).collect()
+            })
+        }
+
+        let project = TempDir::new().unwrap();
+        let storage = TempDir::new().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let store = storage.path().canonicalize().unwrap();
+        let app = crate::host::ServiceState::with_storage(
+            store.join("data"), store.join("cache"), store.join("resources"),
+        );
+        let assets = std::array::from_fn::<_, ASSETS, _>(|i| format!("figure-{i}.bin"));
+        for (i, name) in assets.iter().enumerate() {
+            fixture_file(&root.join(name), FILE_MIB, i as u8 + 1);
+        }
+        for name in ["a.tex", "b.tex", "generated.aux"] {
+            fs::write(root.join(name), "original\n").unwrap();
+        }
+        let mut source = Disk::default();
+        source.measure(&root);
+        println!("APFS assets={ASSETS} file_mib={FILE_MIB} tabs={TABS} project_logical_bytes={} project_block_bytes={} baseline_rss_bytes={}", source.logical, source.allocated, peak_rss());
+        let project_root = root.to_str().unwrap();
+        let sessions = concurrent("cold_prepare", |i| {
+            prepare_agent_workspace(app.clone(), project_root.into(), format!("tab-{i}"), None, "ask".into(), vec![]).unwrap()
+        });
+        let reads = || assets.each_ref().map(|name| {
+            hash_reads(&root.join(name)) + sessions.iter().map(|s|
+                hash_reads(&Path::new(&s.candidate_root).join(name))).sum::<usize>()
+        });
+        let cold = reads();
+        println!("cold_prepare hash_reads_per_asset={cold:?}");
+        assert_eq!(cold, [1; ASSETS]);
+        let mut private_assets = 0;
+        for session in &sessions {
+            let candidate = Path::new(&session.candidate_root);
+            assert!(!candidate.join("generated.aux").exists());
+            for name in &assets {
+                let path = candidate.join(name);
+                assert_eq!(path.metadata().unwrap().len(), FILE_MIB * MIB);
+                private_assets += private_size(&path);
+            }
+            fs::write(candidate.join("a.tex"), "changed\n").unwrap();
+        }
+        for phase in ["cold_preview", "warm_preview"] {
+            let before = reads();
+            concurrent(phase, |i| {
+                let preview = preview_agent_workspace(app.clone(), project_root.into(), sessions[i].session_id.clone(), None).unwrap();
+                assert_eq!(preview.changes.len(), 1);
+            });
+            let after = reads();
+            println!("{phase} additional_hash_reads={}", after.iter().sum::<usize>() - before.iter().sum::<usize>());
+            assert_eq!(after, before);
+        }
+        let mut disk = Disk::default();
+        disk.measure(&store);
+        println!("draft_logical_bytes={} draft_block_bytes={} private_delta_bytes={} large_private_bytes={private_assets} peak_rss_bytes={}", disk.logical, disk.allocated, disk.private, peak_rss());
+        assert_eq!(private_assets, 0);
+        assert!(disk.private < source.logical / 100);
+
+        let fallback = TempDir::new().unwrap();
+        let small = fallback.path().join("small.bin");
+        let copy = fallback.path().join("copied.bin");
+        fixture_file(&small, 32, 7);
+        let mut budget = DEFAULT_COPY_FALLBACK_BUDGET_BYTES;
+        FORCE_COPY.set(true);
+        let start = Instant::now();
+        materialize_isolated_file(&small, &copy, &mut budget).unwrap();
+        println!("forced_copy latency_ms={:.3} block_delta_bytes={} private_delta_bytes={}", start.elapsed().as_secs_f64() * 1000., copy.metadata().unwrap().blocks() * 512, private_size(&copy));
+        assert_eq!(private_size(&copy), 32 * MIB);
+        let rejected = fallback.path().join("over-budget.bin");
+        let start = Instant::now();
+        let mut budget = DEFAULT_COPY_FALLBACK_BUDGET_BYTES;
+        let error = materialize_isolated_file(&root.join(&assets[0]), &rejected, &mut budget).unwrap_err();
+        FORCE_COPY.set(false);
+        assert!(error.to_string().contains("copy limit"));
+        assert_eq!(budget, DEFAULT_COPY_FALLBACK_BUDGET_BYTES);
+        assert!(!rejected.exists());
+        println!("forced_copy_refused latency_ms={:.3} private_delta_bytes=0 error={error}", start.elapsed().as_secs_f64() * 1000.);
     }
 
     #[test]

@@ -47,15 +47,17 @@ async fn compile_pdf(window: WindowContext, args: &Value, snapshot: bool) -> Res
     latex::compile_latex(
         window,
         &state,
-        argument(args, "projectDir")?,
-        argument(args, "mainFile")?,
-        argument(args, "backend")?,
-        argument(args, "engine")?,
+        latex::CompileInputs {
+            project_dir: argument(args, "projectDir")?,
+            main_file: argument(args, "mainFile")?,
+            backend: argument(args, "backend")?,
+            engine: argument(args, "engine")?,
+            installation: argument(args, "installation")?,
+            root_folder: argument(args, "rootFolder")?,
+        },
         argument::<ChannelId>(args, "diagnostics")?.__channel,
-        argument(args, "installation")?,
         if snapshot { Some(argument(args, "snapshotPath")?) } else { None },
         argument(args, "compilationId")?,
-        argument(args, "rootFolder")?,
     )
     .await
     .map_err(|error| serde_json::to_value(error).unwrap_or_else(|error| json!(error.to_string())))
@@ -936,12 +938,28 @@ async fn dispatch(
         ).await),
         "compile_latex" => result(compile_pdf(window, &args, false).await),
         "compile_latex_snapshot" => result(compile_pdf(window, &args, true).await),
-        "get_compiled_pdf" => {
+        "get_compiled_pdf" | "get_compiled_pdf_snapshot" => {
             let project_dir: String = argument(&args, "projectDir")?;
-            if let Some(request_id) = argument::<Option<String>>(&args, "requestId")? {
-                value(service.verification.take_pdf(&window.id, &project_dir, &request_id).await)
+            let destination = if command == "get_compiled_pdf_snapshot" {
+                Some(argument::<std::path::PathBuf>(&args, "snapshotPath")?)
             } else {
-                result(latex::get_compiled_pdf(&service.latex, project_dir).await)
+                None
+            };
+            let pdf = if let Some(request_id) = argument::<Option<String>>(&args, "requestId")? {
+                service.verification.take_pdf(&window.id, &project_dir, &request_id).await
+            } else if destination.is_some() {
+                latex::latest_window_pdf(&service.latex, &window.id, &project_dir).await
+            } else {
+                return result(latex::get_compiled_pdf(&service.latex, project_dir).await);
+            };
+            match (pdf, destination) {
+                (None, _) => Ok(Value::Null),
+                (Some(pdf), None) => result(pdf.bytes().await),
+                (Some(pdf), Some(path)) => {
+                    // Finish the write before window teardown can remove the snapshot.
+                    tokio::task::block_in_place(|| pdf.snapshot(&path)).map_err(|e| json!(e.to_string()))?;
+                    Ok(Value::Bool(true))
+                }
             }
         }
         "get_synctex_source_map" => result(

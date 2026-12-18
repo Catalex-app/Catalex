@@ -247,6 +247,9 @@ Publish the current figure and close the experiment.
     [`${root}/manuscript.md`, new TextEncoder().encode(oldText)],
     [`${candidate}/manuscript.md`, new TextEncoder().encode(newText)],
   ]);
+  let verified:
+    | { id: string; pdf: Awaited<ReturnType<typeof compileLatex>>["pdfData"] }
+    | undefined;
   const compileCase = new URLSearchParams(location.search).has("compileCase");
   const changes: AgentWorkspaceChange[] = [
     "new-figure.png",
@@ -427,6 +430,15 @@ Publish the current figure and close the experiment.
       return Uint8Array.from(atob(result.pdf), (char) => char.charCodeAt(0))
         .buffer;
     }
+    if (compileCase && command === "get_compiled_pdf_snapshot") {
+      if (
+        !verified ||
+        args.projectDir !== candidate ||
+        (args.requestId && args.requestId !== verified.id)
+      )
+        return null;
+      return verified.pdf;
+    }
     if (compileCase && command === "compile_latex_snapshot") {
       const content = new TextDecoder().decode(
         disk.get(`${candidate}/main.tex`),
@@ -490,13 +502,28 @@ Publish the current figure and close the experiment.
         },
       });
       await emit("catalex-verification-compile", {
+        request_id: toolId,
         tab_id: session.tabId,
         project_path: candidate,
         root_id: "main.tex",
         status: "started",
       });
       try {
-        await compileLatex(candidate, "main.tex", "latexmk", "pdflatex");
+        const result = await compileLatex(
+          candidate,
+          "main.tex",
+          "latexmk",
+          "pdflatex",
+        );
+        verified = { id: toolId, pdf: result.pdfData };
+        await emit("catalex-verification-compile", {
+          request_id: toolId,
+          tab_id: session.tabId,
+          project_path: candidate,
+          root_id: "main.tex",
+          status: "succeeded",
+          diagnostics: result.diagnostics,
+        });
         chat._appendMessage(session.tabId, {
           type: "user",
           message: {
@@ -525,6 +552,7 @@ Publish the current figure and close the experiment.
           },
         });
         await emit("catalex-verification-compile", {
+          request_id: toolId,
           tab_id: session.tabId,
           project_path: candidate,
           root_id: "main.tex",

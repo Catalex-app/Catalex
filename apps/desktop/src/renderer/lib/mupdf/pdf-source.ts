@@ -12,9 +12,16 @@ const collected = new FinalizationRegistry<string>((id) => {
   void invoke("desktop:pdf:release", { id }).catch(() => {});
 });
 export function trackPdfSource(source: PdfFileSource): PdfFileSource {
-  collected.register(source, source.id);
+  collected.register(source, source.id, source);
   return source;
 }
+/** Deterministic cleanup for isolated, single-owner previews and stale results. */
+export function releasePdfSource(source: PdfSource | null): void {
+  if (!source || ArrayBuffer.isView(source)) return;
+  collected.unregister(source);
+  void invoke("desktop:pdf:release", { id: source.id }).catch(() => {});
+}
+
 export async function openPdfSource(path: string): Promise<PdfSource> {
   if (!window.catalex) return readFile(path);
   return trackPdfSource(

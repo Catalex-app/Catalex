@@ -1,7 +1,9 @@
 //! Whole-file conflict recovery. Text hunk editing remains in history.rs.
+use crate::private_files::{materialize_isolated_file, DEFAULT_LARGE_FILE_LIMIT_BYTES};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use git2::{IndexConflict, IndexEntry, Repository, RepositoryState};
 use serde::Serialize;
+use sha1::{Digest, Sha1};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -77,25 +79,50 @@ pub(crate) fn text_version(repo: &Repository, conflict: &IndexConflict) -> Resul
         .workdir()
         .ok_or("This repository has no working directory")?;
     let path = checked_worktree_path(root, conflict_path(conflict)?)?;
-    let content = match fs::read(path) {
-        Ok(bytes) => git2::Oid::hash_object(git2::ObjectType::Blob, &bytes)
-            .map_err(|error| error.to_string())?
-            .to_string(),
+    let content = match crate::private_files::file_identity(&path) {
+        Ok(stamp) => {
+            let mut file = fs::File::open(&path).map_err(|e| e.to_string())?;
+            let mut digest = Sha1::new();
+            digest.update(format!("blob {}\0", stamp.size()));
+            let count = std::io::copy(&mut file, &mut digest).map_err(|e| e.to_string())?;
+            if count != stamp.size()
+                || crate::private_files::file_identity(&path).ok() != Some(stamp)
+            {
+                return Err("Conflict file changed while preparing review; refresh it".into());
+            }
+            format!("{:x}", digest.finalize())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent".into(),
         Err(error) => return Err(error.to_string()),
     };
     Ok(format!("{}:{content}", version(repo, conflict)))
 }
 
+fn blob_size(repo: &Repository, entry: &IndexEntry) -> Result<usize, String> {
+    let (size, kind) = repo
+        .odb()
+        .and_then(|odb| odb.read_header(entry.id))
+        .map_err(|e| format!("Could not inspect the conflict version: {e}"))?;
+    if kind != git2::ObjectType::Blob {
+        return Err("Expected a conflict file".into());
+    }
+    Ok(size)
+}
+
 fn side(repo: &Repository, entry: Option<&IndexEntry>) -> Result<Option<ConflictSide>, String> {
     let Some(entry) = entry else { return Ok(None) };
     let path = entry_path(entry)?.to_string();
     let supported = entry.mode == 0o100644 || entry.mode == 0o100755;
-    if !supported {
+    let size = if supported {
+        blob_size(repo, entry)?
+    } else {
+        0
+    };
+    if !supported || size as u64 > DEFAULT_LARGE_FILE_LIMIT_BYTES {
         return Ok(Some(ConflictSide {
             path,
             binary: true,
-            size: 0,
+            size,
             text: None,
             preview_url: None,
             supported,
@@ -105,7 +132,10 @@ fn side(repo: &Repository, entry: Option<&IndexEntry>) -> Result<Option<Conflict
         .find_blob(entry.id)
         .map_err(|e| format!("Could not read {path}: {e}"))?;
     let bytes = blob.content();
-    let binary = blob.is_binary() || std::str::from_utf8(bytes).is_err();
+    let text = std::str::from_utf8(bytes)
+        .ok()
+        .filter(|_| !blob.is_binary());
+    let binary = text.is_none();
     // Only passive raster formats are embedded. Cap previews, never the resolution bytes.
     let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
@@ -121,16 +151,13 @@ fn side(repo: &Repository, entry: Option<&IndexEntry>) -> Result<Option<Conflict
     let preview_url = mime
         .filter(|_| bytes.len() <= 2 * 1024 * 1024)
         .map(|mime| format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
-    let text = if binary {
-        None
-    } else {
-        let content = std::str::from_utf8(bytes).unwrap();
+    let text = text.map(|content| {
         let mut preview: String = content.chars().take(4000).collect();
         if preview.len() < content.len() {
             preview.push_str("\n… Preview truncated");
         }
-        Some(preview)
-    };
+        preview
+    });
     Ok(Some(ConflictSide {
         path,
         binary,
@@ -251,6 +278,11 @@ pub fn git_panel_conflict_file_bytes(
     if entry_path(&entry)? != file_path || !matches!(entry.mode, 0o100644 | 0o100755) {
         return Err("This conflict version cannot be previewed".into());
     }
+    if blob_size(&repo, &entry)? as u64 > DEFAULT_LARGE_FILE_LIMIT_BYTES {
+        return Err(
+            "This conflict version is too large to preview. You can still choose it.".into(),
+        );
+    }
     let blob = repo
         .find_blob(entry.id)
         .map_err(|e| format!("Could not read {file_path}: {e}"))?;
@@ -349,10 +381,16 @@ fn resolve_conflict(
         }
     }
     let backup = match fs::metadata(&path) {
-        Ok(metadata) if metadata.is_file() => Some((
-            fs::read(&path).map_err(|e| e.to_string())?,
-            metadata.permissions(),
-        )),
+        Ok(metadata) if metadata.is_file() => {
+            // Keep rollback independent of the live file without buffering its contents.
+            let temporary =
+                tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing conflict directory")?)
+                    .map_err(|e| e.to_string())?
+                    .into_temp_path();
+            let mut budget = u64::MAX;
+            materialize_isolated_file(&path, &temporary, &mut budget).map_err(|e| e.to_string())?;
+            Some(temporary)
+        }
         Ok(_) => {
             return Err("A directory occupies this conflict path. Move it before retrying.".into())
         }
@@ -385,8 +423,20 @@ fn resolve_conflict(
             // lock and rollback path as whole-file selection.
             crate::project_files::replace_file(&path, content.as_bytes())?;
             git(&["add", "--", &file_path])?;
-        } else if selected.is_some() {
-            if choice == "ancestor" {
+        } else if let Some(entry) = selected {
+            if blob_size(&repo, entry)? as u64 > DEFAULT_LARGE_FILE_LIMIT_BYTES {
+                fs::create_dir_all(path.parent().ok_or("Missing conflict directory")?)
+                    .map_err(|e| e.to_string())?;
+                crate::project_files::replace_streamed_file(
+                    &path,
+                    Some(entry.mode),
+                    |tmp| {
+                        let mut output = fs::File::create(tmp).map_err(|e| e.to_string())?;
+                        crate::history::stream_git_blob(&repo, entry.id, &mut output)
+                    },
+                    |_| Ok(()),
+                )?;
+            } else if choice == "ancestor" {
                 git(&["checkout-index", "--force", "--stage=1", "--", &file_path])?;
             } else {
                 git(&[
@@ -411,8 +461,8 @@ fn resolve_conflict(
         lock.owned = false;
     }
     if let Err(error) = result {
-        let restored = if let Some((bytes, permissions)) = backup {
-            fs::write(&path, bytes).and_then(|_| fs::set_permissions(&path, permissions))
+        let restored = if let Some(temporary) = backup {
+            temporary.persist(&path).map_err(|e| e.error)
         } else if path.exists() {
             fs::remove_file(&path)
         } else {
@@ -532,6 +582,57 @@ mod tests {
     }
 
     #[test]
+    fn oversized_conflicts_stream_loose_and_packed_sides_and_limit_preview() {
+        let bytes = vec![b'a'; DEFAULT_LARGE_FILE_LIMIT_BYTES as usize + 1];
+        for packed in [false, true] {
+            let dir = fixture(Some(b"ours\0"), Some(&bytes), false);
+            if packed {
+                ok(dir.path(), &["repack", "-ad"]);
+            }
+            let root = dir.path().to_string_lossy().to_string();
+            let file = overview(&dir).files.remove(0);
+            let side = file.incoming.unwrap();
+            assert!(side.supported && side.binary);
+            assert_eq!(side.size, bytes.len());
+            assert!(side.text.is_none() && side.preview_url.is_none());
+            assert!(git_panel_conflict_file_bytes(
+                root.clone(),
+                file.path.clone(),
+                "incoming".into(),
+                file.version
+            )
+            .unwrap_err()
+            .contains("too large"));
+            let path = dir.path().join(&file.path);
+            fs::write(&path, &bytes).unwrap();
+            let repository = repo(&root).unwrap();
+            let index = repository.index().unwrap();
+            let conflict = index.conflict_get(Path::new(&file.path)).unwrap();
+            let expected = conflict.their.as_ref().unwrap().id;
+            assert_eq!(repository.odb().unwrap().reader(expected).is_err(), packed);
+            assert_eq!(
+                text_version(&repository, &conflict).unwrap(),
+                format!("{}:{expected}", version(&repository, &conflict))
+            );
+
+            fs::write(&path, b"manual edit").unwrap();
+            resolve(&dir, "incoming").unwrap();
+            assert!(fs::read(path).unwrap() == bytes);
+            assert_eq!(
+                repo(&root)
+                    .unwrap()
+                    .index()
+                    .unwrap()
+                    .get_path(Path::new(&file.path), 0)
+                    .unwrap()
+                    .id,
+                expected
+            );
+            assert!(overview(&dir).files.is_empty());
+        }
+    }
+
+    #[test]
     fn binary_choices_preserve_exact_bytes_and_other_staged_files() {
         for (choice, expected) in [
             ("ancestor", b"base\0"),
@@ -635,6 +736,23 @@ mod tests {
         );
         assert_eq!(fs::read(dir.path().join(".git/index")).unwrap(), before);
         assert_eq!(fs::read(dir.path().join("figure.bin")).unwrap(), b"ours\0");
+    }
+
+    #[test]
+    fn oversized_staging_failure_restores_manual_edits_and_index() {
+        let incoming = vec![b'x'; DEFAULT_LARGE_FILE_LIMIT_BYTES as usize + 1];
+        let dir = fixture(Some(b"ours\0"), Some(&incoming), false);
+        let path = dir.path().join("figure.bin");
+        let edited = vec![b'y'; incoming.len()];
+        fs::write(&path, &edited).unwrap();
+        fs::write(dir.path().join(".gitattributes"), "*.bin filter=broken\n").unwrap();
+        ok(dir.path(), &["config", "filter.broken.clean", "false"]);
+        ok(dir.path(), &["config", "filter.broken.required", "true"]);
+        let before = fs::read(dir.path().join(".git/index")).unwrap();
+        assert!(resolve(&dir, "incoming").is_err());
+        assert!(fs::read(&path).unwrap() == edited);
+        assert_eq!(fs::read(dir.path().join(".git/index")).unwrap(), before);
+        assert!(!dir.path().join(".git/index.lock").exists());
     }
 
     #[test]

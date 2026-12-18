@@ -134,6 +134,7 @@ vi.mock("@/lib/mupdf/mupdf-client", () => ({
 
 vi.mock("@/lib/mupdf/pdf-doc-cache", () => ({
   getOrOpenDocument: mocks.getOrOpenDocument,
+  invalidateDoc: vi.fn(),
 }));
 
 function Harness() {
@@ -202,6 +203,13 @@ function pngBuffer(width: number, height: number): ArrayBuffer {
   view.setUint32(20, height, false);
   return bytes.buffer;
 }
+
+const verifiedPdf = {
+  kind: "file",
+  id: "verified",
+  url: "asset://pdf/verified",
+  byteLength: 1024 ** 3,
+} as const;
 
 describe("useAgentEvents provider updates", () => {
   let root: Root | null = null;
@@ -1535,14 +1543,14 @@ describe("useAgentEvents provider updates", () => {
     expect(mocks.documentState.setCompileError).not.toHaveBeenCalled();
     expect(mocks.documentState.setPdfData).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalledWith(
-      "get_compiled_pdf",
+      "get_compiled_pdf_snapshot",
       expect.anything(),
     );
   });
 
   it("does not substitute another PDF when a request-specific result has expired", async () => {
     vi.mocked(invoke).mockImplementation(async (command) =>
-      command === "get_compiled_pdf" ? null : undefined,
+      command === "get_compiled_pdf_snapshot" ? null : undefined,
     );
     await act(async () => {
       root?.render(<Harness />);
@@ -1558,7 +1566,7 @@ describe("useAgentEvents provider updates", () => {
       await compile({ payload: { ...payload, status: "succeeded" } });
       await settleAsyncWork();
     });
-    expect(invoke).toHaveBeenCalledWith("get_compiled_pdf", {
+    expect(invoke).toHaveBeenCalledWith("get_compiled_pdf_snapshot", {
       projectDir: "/project",
       requestId: "expired",
     });
@@ -1621,9 +1629,8 @@ describe("useAgentEvents provider updates", () => {
   });
 
   it("loads the exact PDF produced by an in-turn Codex compile", async () => {
-    const pdfBuffer = new Uint8Array([37, 80, 68, 70]).buffer;
     vi.mocked(invoke).mockImplementation(async (command) => {
-      if (command === "get_compiled_pdf") return pdfBuffer;
+      if (command === "get_compiled_pdf_snapshot") return verifiedPdf;
       return undefined;
     });
 
@@ -1670,18 +1677,18 @@ describe("useAgentEvents provider updates", () => {
       await settleAsyncWork();
     });
 
-    expect(invoke).toHaveBeenCalledWith("get_compiled_pdf", {
+    expect(invoke).toHaveBeenCalledWith("get_compiled_pdf_snapshot", {
       requestId: "compile-1",
       projectDir: "/project",
     });
     expect(recordPdfCompilation).toHaveBeenCalledWith(
-      new Uint8Array(pdfBuffer),
+      verifiedPdf,
       "/project",
       "/project",
       "compile-1",
     );
     expect(mocks.documentState.setPdfData).toHaveBeenCalledWith(
-      new Uint8Array(pdfBuffer),
+      verifiedPdf,
       "main",
       undefined,
       [{ severity: "warning", message: "Undefined reference" }],
@@ -1695,12 +1702,11 @@ describe("useAgentEvents provider updates", () => {
   ])("ignores a late PDF load after switching drafts (failed=%s)", async (failed) => {
     let finish!: () => void;
     vi.mocked(invoke).mockImplementation((command) => {
-      if (command !== "get_compiled_pdf") return Promise.resolve(undefined);
+      if (command !== "get_compiled_pdf_snapshot")
+        return Promise.resolve(undefined);
       return new Promise((resolve, reject) => {
         finish = () =>
-          failed
-            ? reject(new Error("old draft failed"))
-            : resolve(new ArrayBuffer(4));
+          failed ? reject(new Error("old draft failed")) : resolve(verifiedPdf);
       });
     });
     mocks.documentState.agentWorkspaceRoot = "/draft-a";
@@ -1731,7 +1737,7 @@ describe("useAgentEvents provider updates", () => {
         },
       });
     });
-    expect(invoke).toHaveBeenCalledWith("get_compiled_pdf", {
+    expect(invoke).toHaveBeenCalledWith("get_compiled_pdf_snapshot", {
       requestId: "compile-1",
       projectDir: "/draft-a",
     });
@@ -1743,9 +1749,42 @@ describe("useAgentEvents provider updates", () => {
       finish();
       await settleAsyncWork();
     });
+    if (!failed)
+      expect(invoke).toHaveBeenCalledWith("desktop:pdf:release", {
+        id: verifiedPdf.id,
+      });
     expect(mocks.documentState.setPdfData).not.toHaveBeenCalled();
     expect(mocks.documentState.setCompileError).not.toHaveBeenCalled();
     expect(mocks.documentState.isCompiling).toBe(false);
+  });
+
+  it("releases a verification snapshot that arrives after unmount", async () => {
+    let finish!: () => void;
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command !== "get_compiled_pdf_snapshot") return;
+      return new Promise((resolve) => {
+        finish = () => resolve(verifiedPdf);
+      });
+    });
+    await act(async () => root?.render(<Harness />));
+    const compile = await waitForEventHandler("catalex-verification-compile");
+    const payload = {
+      request_id: "late",
+      project_path: "/project",
+      root_id: "main",
+    };
+    act(() => {
+      compile({ payload: { ...payload, status: "started" } });
+      compile({ payload: { ...payload, status: "succeeded" } });
+    });
+    act(() => root?.unmount());
+    root = null;
+    finish();
+    await settleAsyncWork();
+    expect(invoke).toHaveBeenCalledWith("desktop:pdf:release", {
+      id: verifiedPdf.id,
+    });
+    expect(mocks.documentState.setPdfData).not.toHaveBeenCalled();
   });
 
   it("projects an in-turn Codex compile failure into the preview error state", async () => {
@@ -1803,15 +1842,14 @@ describe("useAgentEvents provider updates", () => {
     );
     expect(mocks.documentState.isCompiling).toBe(false);
     expect(invoke).not.toHaveBeenCalledWith(
-      "get_compiled_pdf",
+      "get_compiled_pdf_snapshot",
       expect.anything(),
     );
   });
 
   it("keeps sandbox compile events out of the source PDF preview", async () => {
-    const pdfBuffer = new Uint8Array([37, 80, 68, 70]).buffer;
     vi.mocked(invoke).mockImplementation(async (command) => {
-      if (command === "get_compiled_pdf") return pdfBuffer;
+      if (command === "get_compiled_pdf_snapshot") return verifiedPdf;
       return undefined;
     });
 
@@ -1838,7 +1876,7 @@ describe("useAgentEvents provider updates", () => {
     });
     await settleAsyncWork();
 
-    expect(invoke).not.toHaveBeenCalledWith("get_compiled_pdf", {
+    expect(invoke).not.toHaveBeenCalledWith("get_compiled_pdf_snapshot", {
       projectDir: "/workspace/candidate",
     });
     expect(mocks.documentState.setPdfData).not.toHaveBeenCalled();
@@ -1847,12 +1885,11 @@ describe("useAgentEvents provider updates", () => {
   });
 
   it("renders requested compiled PDF pages through the shared MuPDF cache", async () => {
-    const pdfBuffer = new Uint8Array([37, 80, 68, 70]).buffer;
     mocks.renderThumbnail
       .mockResolvedValueOnce(pngBuffer(1800, 2329))
       .mockResolvedValueOnce(pngBuffer(1800, 2400));
     vi.mocked(invoke).mockImplementation(async (command) => {
-      if (command === "get_compiled_pdf") return pdfBuffer;
+      if (command === "get_compiled_pdf_snapshot") return verifiedPdf;
       return undefined;
     });
 
@@ -1877,12 +1914,13 @@ describe("useAgentEvents provider updates", () => {
       await settleAsyncWork();
     });
 
-    expect(invoke).toHaveBeenCalledWith("get_compiled_pdf", {
+    expect(invoke).toHaveBeenCalledWith("get_compiled_pdf_snapshot", {
       projectDir: "/background-project",
     });
-    expect(mocks.getOrOpenDocument).toHaveBeenCalledWith(
-      new Uint8Array(pdfBuffer),
-    );
+    expect(mocks.getOrOpenDocument).toHaveBeenCalledWith(verifiedPdf);
+    expect(invoke).toHaveBeenCalledWith("desktop:pdf:release", {
+      id: verifiedPdf.id,
+    });
     expect(mocks.renderThumbnail).toHaveBeenNthCalledWith(1, 7, 0, 900);
     expect(mocks.renderThumbnail).toHaveBeenNthCalledWith(2, 7, 1, 900);
     expect(invoke).toHaveBeenCalledWith("resolve_verification_render_request", {
@@ -1913,8 +1951,8 @@ describe("useAgentEvents provider updates", () => {
 
   it("returns a bounded invalid-page error without rendering or changing preview state", async () => {
     vi.mocked(invoke).mockImplementation(async (command) => {
-      if (command === "get_compiled_pdf") {
-        return new Uint8Array([37, 80, 68, 70]).buffer;
+      if (command === "get_compiled_pdf_snapshot") {
+        return verifiedPdf;
       }
       return undefined;
     });
@@ -1956,7 +1994,7 @@ describe("useAgentEvents provider updates", () => {
 
   it("returns a missing-PDF error when no compiled output is cached", async () => {
     vi.mocked(invoke).mockImplementation(async (command) => {
-      if (command === "get_compiled_pdf") {
+      if (command === "get_compiled_pdf_snapshot") {
         throw new Error("No compiled PDF is available for this project");
       }
       return undefined;
@@ -1997,8 +2035,8 @@ describe("useAgentEvents provider updates", () => {
   it("returns a structured render failure when MuPDF cannot open the compiled PDF", async () => {
     mocks.getOrOpenDocument.mockRejectedValueOnce(new Error("damaged PDF"));
     vi.mocked(invoke).mockImplementation(async (command) => {
-      if (command === "get_compiled_pdf") {
-        return new Uint8Array([37, 80, 68, 70]).buffer;
+      if (command === "get_compiled_pdf_snapshot") {
+        return verifiedPdf;
       }
       return undefined;
     });

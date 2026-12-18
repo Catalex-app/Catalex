@@ -33,6 +33,18 @@ export interface FsProjectFile {
 /** Files larger than this (1 MB) are not auto-loaded into memory during project open. */
 export const LARGE_FILE_THRESHOLD = 1 * 1024 * 1024;
 
+// Independent of the on-disk History and draft policy. Bound editor and diff
+// allocations even when manually opening a lazily loaded text file.
+export const MAX_TEXT_FILE_BYTES = 4 * 1024 * 1024;
+
+export class TextFileTooLarge extends Error {
+  readonly size: number;
+  constructor(size: number) {
+    super("This file is too large to open as text.");
+    this.size = size;
+  }
+}
+
 const IMAGE_EXTENSIONS = new Set([
   ".png",
   ".jpg",
@@ -200,6 +212,8 @@ export async function scanProjectFolder(rootPath: string): Promise<ScanResult> {
 export async function readTexFileContent(
   absolutePath: string,
 ): Promise<string> {
+  const { size } = await stat(absolutePath);
+  if (size > MAX_TEXT_FILE_BYTES) throw new TextFileTooLarge(size);
   return readTextFile(absolutePath);
 }
 

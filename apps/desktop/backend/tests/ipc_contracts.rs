@@ -330,7 +330,32 @@ fn snapshot_bytes_go_to_main_and_diagnostics_go_to_the_requesting_window() {
         service.events,
         [json!({"event":"__channel:12", "windowId":"editor", "payload":[]})]
     );
-    assert_eq!(fs::read(snapshot).unwrap(), b"%PDF-fixture");
+    assert_eq!(fs::read(&snapshot).unwrap(), b"%PDF-fixture");
+    fs::write(&snapshot, b"%PDF-edited").unwrap();
+    let fixture = fixture("compiledPdf");
+    let command = fixture["command"].as_str().unwrap();
+    let destination = root.join("render.pdf");
+    let mut args = json!({"projectDir": project, "snapshotPath": destination});
+    assert_eq!(
+        service.call("other", command, args.clone()).unwrap(),
+        Value::Null
+    );
+    assert!(!destination.exists());
+    args["requestId"] = fixture["args"]["requestId"].clone();
+    assert_eq!(
+        service.call("editor", command, args.clone()).unwrap(),
+        Value::Null
+    );
+    assert!(!destination.exists());
+    args.as_object_mut().unwrap().remove("requestId");
+    assert_eq!(service.call("editor", command, args).unwrap(), json!(true));
+    assert_eq!(fs::read(destination).unwrap(), b"%PDF-fixture");
+    assert_eq!(
+        service
+            .call("editor", "get_compiled_pdf", json!({"projectDir":project}))
+            .unwrap(),
+        json!(b"%PDF-fixture")
+    );
     assert_eq!(
         service.call("editor", "__close_window", json!({})).unwrap(),
         Value::Null

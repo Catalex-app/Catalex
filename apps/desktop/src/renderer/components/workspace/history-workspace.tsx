@@ -36,8 +36,11 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { SearchablePicker } from "@/components/ui/searchable-picker";
-import { getFileType } from "@/lib/project-files";
-import { readTextFile } from "@/lib/desktop/fs";
+import {
+  getFileType,
+  readTexFileContent,
+  TextFileTooLarge,
+} from "@/lib/project-files";
 import { invoke } from "@/lib/desktop/core";
 import { cn } from "@/lib/utils";
 import { useDocumentStore } from "@/stores/document-store";
@@ -500,7 +503,7 @@ function HistoryStage({
       return;
     if (!isPresent && !selected) return;
     const read = isPresent
-      ? readTextFile(presentFile!.absolutePath)
+      ? readTexFileContent(presentFile!.absolutePath)
       : invoke<string>("history_file_at", {
           projectRoot,
           snapshotId: selected!.id,
@@ -511,14 +514,17 @@ function HistoryStage({
         if (!canceled)
           setFileResult({ key: contentKey, content: text, error: null });
       })
-      .catch(() => {
+      .catch((cause) => {
         if (!canceled)
           setFileResult({
             key: contentKey,
             content: null,
-            error: isPresent
-              ? "This current file could not be read."
-              : "This file is unavailable in the selected snapshot.",
+            error:
+              cause instanceof TextFileTooLarge
+                ? "This file is too large for a text preview."
+                : isPresent
+                  ? "This current file could not be read."
+                  : "This file is unavailable in the selected snapshot.",
           });
       });
     return () => {

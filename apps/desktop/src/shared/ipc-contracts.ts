@@ -170,6 +170,10 @@ export interface DesktopCommands {
   >;
 
   compile_latex_snapshot: Command<CompileArgs, PdfFileSource>;
+  get_compiled_pdf_snapshot: Command<
+    { projectDir: string; requestId?: string },
+    PdfFileSource | null
+  >;
   "desktop:pdf:open": Command<Path, PdfFileSource>;
   "desktop:pdf:release": Command<Snapshot, null>;
   "desktop:pdf:fingerprint": Command<Snapshot, string>;

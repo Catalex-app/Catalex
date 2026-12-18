@@ -7,7 +7,11 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { invoke } from "@/lib/desktop/core";
-import { readFile } from "@/lib/desktop/fs";
+import {
+  openPdfSource,
+  releasePdfSource,
+  type PdfSource,
+} from "@/lib/mupdf/pdf-source";
 import { getFileType } from "@/lib/project-files";
 import { PdfPreview } from "../preview/pdf-preview";
 import { FilePanelHeader, formatSize } from "./file-panel-header";
@@ -124,7 +128,8 @@ function PdfVersionPreview({
   actions: ReactNode;
   children?: ReactNode;
 }) {
-  const [bytes, setBytes] = useState<Uint8Array | null>(null);
+  const [pdf, setPdf] = useState<PdfSource | null>(null);
+  const [retry, setRetry] = useState(0);
   const [failed, setFailed] = useState(false);
   const absolutePath = "absolutePath" in source ? source.absolutePath : null;
   const projectRoot = "projectRoot" in source ? source.projectRoot : null;
@@ -132,10 +137,13 @@ function PdfVersionPreview({
   const expectedVersion =
     "expectedVersion" in source ? source.expectedVersion : null;
   useEffect(() => {
-    if (!active || bytes || failed) return;
+    setPdf(null);
+    setFailed(false);
+    if (!active) return;
     let canceled = false;
+    let opened: PdfSource | null = null;
     const read = absolutePath
-      ? readFile(absolutePath)
+      ? openPdfSource(absolutePath)
       : invoke<string>("git_panel_conflict_file_bytes", {
           projectRoot,
           filePath: path,
@@ -146,27 +154,21 @@ function PdfVersionPreview({
         );
     void read
       .then((data) => {
-        if (!canceled) setBytes(data);
+        if (canceled) return releasePdfSource(data);
+        opened = data;
+        setPdf(data);
       })
       .catch(() => {
         if (!canceled) setFailed(true);
       });
     return () => {
       canceled = true;
+      releasePdfSource(opened);
     };
-  }, [
-    absolutePath,
-    projectRoot,
-    path,
-    choice,
-    expectedVersion,
-    active,
-    bytes,
-    failed,
-  ]);
+  }, [absolutePath, projectRoot, path, choice, expectedVersion, active, retry]);
   return (
     <PdfPreview
-      standalonePdfData={bytes}
+      standalonePdfData={pdf}
       standaloneRootFileId={`file-version:${sourceKey}`}
       isolatedSnapshot
       aiEnabled={false}
@@ -189,10 +191,7 @@ function PdfVersionPreview({
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => {
-                      setBytes(null);
-                      setFailed(false);
-                    }}
+                    onClick={() => setRetry((value) => value + 1)}
                   >
                     Retry PDF
                   </Button>

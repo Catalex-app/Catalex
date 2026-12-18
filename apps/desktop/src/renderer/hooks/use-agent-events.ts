@@ -41,7 +41,12 @@ import { getAssetUrl } from "@/lib/project-files";
 import type { CompileDiagnostic } from "@/lib/latex-compiler";
 import { createLogger } from "@/lib/debug/logger";
 import { getMupdfClient } from "@/lib/mupdf/mupdf-client";
-import { getOrOpenDocument } from "@/lib/mupdf/pdf-doc-cache";
+import { getOrOpenDocument, invalidateDoc } from "@/lib/mupdf/pdf-doc-cache";
+import {
+  releasePdfSource,
+  trackPdfSource,
+  type PdfSource,
+} from "@/lib/mupdf/pdf-source";
 import { reconcileAgentWorkspace } from "@/lib/agent-workspace";
 import {
   claudeProviderStatus,
@@ -339,18 +344,20 @@ export function useAgentEvents() {
           });
           return;
         }
-        const buffer = await invoke<ArrayBuffer | number[] | null>(
-          "get_compiled_pdf",
+        const source = await invoke<PdfSource | null>(
+          "get_compiled_pdf_snapshot",
           { projectDir: payload.project_path, requestId: payload.request_id },
         );
-        if (buffer === null) return;
-        publishCompilation(
-          request,
-          new Uint8Array(buffer),
-          payload.diagnostics,
-        );
+        if (!source) return;
+        if (cancelled || !isCurrentCompilation(request)) {
+          releasePdfSource(source);
+          return;
+        }
+        // Publication transfers ownership to the shared document/undo caches.
+        if (!ArrayBuffer.isView(source)) trackPdfSource(source);
+        publishCompilation(request, source, payload.diagnostics);
       } catch (error) {
-        failCompilation(request, error);
+        if (!cancelled) failCompilation(request, error);
       } finally {
         finishCompilation(request);
       }
@@ -392,11 +399,13 @@ export function useAgentEvents() {
         return;
       }
 
-      let pdfBuffer: ArrayBuffer | number[];
+      let pdfData: PdfSource | null;
       try {
-        pdfBuffer = await invoke<ArrayBuffer | number[]>("get_compiled_pdf", {
+        pdfData = await invoke<PdfSource | null>("get_compiled_pdf_snapshot", {
           projectDir: payload.project_path,
         });
+        if (!pdfData)
+          throw new Error("No compiled PDF is available for this project");
       } catch (error) {
         await sendVerificationRenderReply(payload.request_id, {
           status: "error",
@@ -406,12 +415,15 @@ export function useAgentEvents() {
         return;
       }
 
+      let temporaryDoc: number | undefined;
       try {
-        const pdfData = new Uint8Array(pdfBuffer);
+        if (cancelled) return;
         if (pdfData.byteLength === 0) {
           throw new Error("The latest compiled PDF is empty");
         }
         const { docId, pageSizes } = await getOrOpenDocument(pdfData);
+        if (!ArrayBuffer.isView(pdfData)) temporaryDoc = docId;
+        if (cancelled) return;
         const invalidPages = payload.pages.filter(
           (page) =>
             !Number.isInteger(page) || page < 1 || page > pageSizes.length,
@@ -429,6 +441,7 @@ export function useAgentEvents() {
         const client = getMupdfClient();
         const renderedPages: VerificationRenderedPageReply[] = [];
         for (const page of payload.pages) {
+          if (cancelled) return;
           const rendered = await renderAgentPdfPage(
             client,
             docId,
@@ -458,6 +471,10 @@ export function useAgentEvents() {
           code: "render_failed",
           message: boundedRenderError(error),
         });
+      } finally {
+        // Each file-backed render request has its own snapshot and worker lease.
+        if (temporaryDoc !== undefined) invalidateDoc(temporaryDoc);
+        releasePdfSource(pdfData);
       }
     }
 
@@ -1552,6 +1569,9 @@ export function useAgentEvents() {
 
     return () => {
       cancelled = true;
+      for (const request of verificationCompiles.values())
+        finishCompilation(request);
+      verificationCompiles.clear();
       const store = useAgentChatStore.getState();
       for (const tab of store.tabs) {
         if (tab.providerStatus)

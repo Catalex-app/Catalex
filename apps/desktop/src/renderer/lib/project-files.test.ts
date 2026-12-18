@@ -1,5 +1,10 @@
-import { readDir } from "@/lib/desktop/fs";
-import { scanProjectFolder } from "@/lib/project-files";
+import { readDir, readTextFile, stat } from "@/lib/desktop/fs";
+import {
+  MAX_TEXT_FILE_BYTES,
+  TextFileTooLarge,
+  readTexFileContent,
+  scanProjectFolder,
+} from "@/lib/project-files";
 import { beforeEach, describe, it, expect, vi } from "vitest";
 
 beforeEach(() => {
@@ -189,6 +194,24 @@ describe("getFileType logic", () => {
     expect(getFileType(".env")).toBe("other");
     expect(getFileType(".DS_Store")).toBeNull();
   });
+});
+
+it("rejects oversized live text before reading and allows the editor limit", async () => {
+  const file = {
+    isFile: true,
+    isDirectory: false,
+    isSymlink: false,
+    mtime: null,
+  };
+  vi.mocked(stat)
+    .mockResolvedValueOnce({ ...file, size: MAX_TEXT_FILE_BYTES + 1 })
+    .mockResolvedValueOnce({ ...file, size: MAX_TEXT_FILE_BYTES });
+  await expect(readTexFileContent("/project/main.tex")).rejects.toBeInstanceOf(
+    TextFileTooLarge,
+  );
+  expect(readTextFile).not.toHaveBeenCalled();
+  vi.mocked(readTextFile).mockResolvedValueOnce("text");
+  await expect(readTexFileContent("/project/main.tex")).resolves.toBe("text");
 });
 
 describe("scanProjectFolder", () => {

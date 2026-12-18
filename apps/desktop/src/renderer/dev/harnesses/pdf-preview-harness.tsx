@@ -140,8 +140,8 @@ export function PdfPreviewHarness() {
           }
           return null;
         }
-        if (cmd === "get_compiled_pdf") {
-          return compiledPdfBuffer ?? new ArrayBuffer(0);
+        if (cmd === "get_compiled_pdf_snapshot") {
+          return compiledPdfBuffer ? new Uint8Array(compiledPdfBuffer) : null;
         }
         if (cmd === "resolve_verification_render_request") {
           const result = args?.result as

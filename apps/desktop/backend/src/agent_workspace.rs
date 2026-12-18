@@ -22,7 +22,7 @@ const SOURCE_SNAPSHOT_DIR_NAME: &str = "source-snapshot";
 #[cfg(test)]
 const BASELINE_DIR_NAME: &str = "baseline";
 const CANDIDATE_DIR_NAME: &str = "candidate";
-const MAX_TEXT_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_TEXT_FILE_BYTES: u64 = DEFAULT_LARGE_FILE_LIMIT_BYTES;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -362,9 +362,13 @@ pub fn preview_agent_workspace(
         if let Some(edit) = tests::BEFORE_PREVIEW_LOCK.take() {
             edit(Path::new(&project_root));
         }
+        #[cfg(test)]
+        let waiting = std::time::Instant::now();
         let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
         let lock = project_apply_lock(&project_root)?;
         let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
+        #[cfg(test)]
+        let _timing = git_storage::LockTiming::acquired(waiting);
         let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
         let _history = crate::history::lock_history_operations();
         let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
@@ -643,9 +647,25 @@ pub fn prepare_agent_workspace(
     mode: String,
     dirty_buffers: Vec<DirtyBuffer>,
 ) -> Result<AgentWorkspaceSession, String> {
+    // Warm large-file digests before acquiring project locks so concurrent
+    // cold starts coalesce their single streaming read without blocking saves.
+    if let Ok(canonical) = fs::canonicalize(&project_root) {
+        let _ = visit_inventory_paths(&canonical, &canonical, &mut |_, path| {
+            if fs::symlink_metadata(path)
+                .is_ok_and(|m| m.is_file() && m.len() > DEFAULT_LARGE_FILE_LIMIT_BYTES)
+            {
+                let _ = file_digest(path, DigestKind::Sha256);
+            }
+            Ok(())
+        });
+    }
+    #[cfg(test)]
+    let waiting = std::time::Instant::now();
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
+    #[cfg(test)]
+    let _timing = git_storage::LockTiming::acquired(waiting);
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     crate::history::history_init_at(&project_root, &storage)?;
     let _history = crate::history::lock_history_operations();

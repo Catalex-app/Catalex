@@ -610,6 +610,7 @@ async function hostCommand(
         await files.check(args.path),
       );
       return { result: null };
+    case "get_compiled_pdf_snapshot":
     case "compile_latex_snapshot": {
       let failure: Reply | undefined;
       try {
@@ -623,6 +624,14 @@ async function hostCommand(
             if ("error" in reply) {
               failure = reply;
               throw new Error("Compilation failed");
+            }
+            if (
+              command === "get_compiled_pdf_snapshot" &&
+              reply.result === null
+            ) {
+              // Let create() clean up even a partially written destination.
+              failure = reply;
+              throw new Error("PDF no longer available");
             }
             if (win.isDestroyed())
               throw new Error("Window closed during compilation");

@@ -2,7 +2,7 @@ use super::{storage, WORKFLOW_LOCK};
 use crate::{
     agent_workspace::project_apply_lock,
     host::ServiceContext,
-    private_files::{file_identity, FileIdentityStamp},
+    private_files::{file_identity, materialize_isolated_file, FileIdentityStamp},
     project_files::replace_file,
     project_storage::reviewer_agent_project_path,
     reviewer_agent::PaperFile,
@@ -26,7 +26,11 @@ struct StagedPaper {
 
 enum PaperUpdate {
     Keep(FileIdentityStamp),
-    Replace(tempfile::NamedTempFile),
+    Replace {
+        temporary: tempfile::TempPath,
+        stamp: FileIdentityStamp,
+        cloned: bool,
+    },
 }
 
 fn round_directory(app: &ServiceContext, papers: &[PaperFile]) -> Result<PathBuf, String> {
@@ -60,19 +64,17 @@ pub(crate) fn sync_papers(
         }
         let source_stamp = file_identity(&source_pdf).map_err(|e| e.to_string())?;
         let pdf = root.join(&paper.file);
-        let update =
-            match file_identity(&pdf) {
-                Ok(stamp)
-                    if document_revision(&root, &paper.file).as_ref()
-                        == Ok(&paper.document_revision) =>
-                {
-                    PaperUpdate::Keep(stamp)
-                }
-                // Stage beside project/ so a concurrent draft or prune cannot see the temporary PDF.
-                _ => PaperUpdate::Replace(copy_pdf(&source_pdf, paper, &round).map_err(|e| {
-                    format!("Cannot copy {} into the review project: {e}", paper.file)
-                })?),
-            };
+        let update = match file_identity(&pdf) {
+            Ok(stamp)
+                if document_revision(&root, &paper.file).as_ref()
+                    == Ok(&paper.document_revision) =>
+            {
+                PaperUpdate::Keep(stamp)
+            }
+            // Stage beside project/ so a concurrent draft or prune cannot see the temporary PDF.
+            _ => copy_pdf(&source_pdf, paper, &round)
+                .map_err(|e| format!("Cannot copy {} into the review project: {e}", paper.file))?,
+        };
         let mut pages: Vec<_> = paper.pages.iter().collect();
         pages.sort_unstable_by_key(|page| page.page);
         let mut text = String::new();
@@ -104,18 +106,38 @@ pub(crate) fn sync_papers(
         return Err("The review directory changed".into());
     }
     for item in &staged {
+        let (current, stamp) = match &item.update {
+            PaperUpdate::Keep(stamp) => (item.pdf.as_path(), stamp),
+            PaperUpdate::Replace {
+                temporary, stamp, ..
+            } => (temporary.as_ref(), stamp),
+        };
         if file_identity(&item.source).ok() != Some(item.source_stamp)
-            || matches!(&item.update, PaperUpdate::Keep(stamp) if file_identity(&item.pdf).ok() != Some(*stamp))
+            || file_identity(current).ok() != Some(*stamp)
         {
             return Err("The PDF changed while it was being copied".into());
         }
     }
     let mut selected = HashSet::new();
     for (paper, item) in papers.iter().zip(staged) {
-        if let PaperUpdate::Replace(temporary) = item.update {
+        if let PaperUpdate::Replace {
+            temporary,
+            cloned,
+            stamp,
+        } = item.update
+        {
             let parent = item.pdf.parent().ok_or("Missing review paper directory")?;
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             temporary.persist(&item.pdf).map_err(|e| e.to_string())?;
+            // The cache is path-keyed, and the final rename can change ctime.
+            if cloned {
+                crate::private_files::seed_clone_digest(
+                    &item.source,
+                    item.source_stamp,
+                    &item.pdf,
+                    stamp,
+                );
+            }
         }
         let text_file = root.join(format!("{}.txt", paper.file));
         write_text(&text_file, &item.text)?;
@@ -136,24 +158,29 @@ fn write_text(path: &Path, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn copy_pdf(
-    source_pdf: &Path,
-    paper: &PaperFile,
-    parent: &Path,
-) -> Result<tempfile::NamedTempFile, String> {
-    let mut temporary =
-        tempfile::NamedTempFile::with_suffix_in(".pdf", parent).map_err(|e| e.to_string())?;
-    let mut input = fs::File::open(source_pdf).map_err(|e| e.to_string())?;
-    io::copy(&mut input, temporary.as_file_mut()).map_err(|e| e.to_string())?;
+fn copy_pdf(source_pdf: &Path, paper: &PaperFile, parent: &Path) -> Result<PaperUpdate, String> {
+    let temporary = tempfile::NamedTempFile::with_suffix_in(".pdf", parent)
+        .map_err(|e| e.to_string())?
+        .into_temp_path();
+    let mut budget = u64::MAX;
+    let materialized = materialize_isolated_file(source_pdf, &temporary, &mut budget)
+        .map_err(|e| e.to_string())?;
+    let stamp = file_identity(&temporary).map_err(|e| e.to_string())?;
     let name = temporary
-        .path()
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("Missing temporary PDF name")?;
     if document_revision(parent, name)? != paper.document_revision {
         return Err("The PDF changed while it was being copied".into());
     }
-    Ok(temporary)
+    Ok(PaperUpdate::Replace {
+        temporary,
+        stamp,
+        cloned: matches!(
+            materialized,
+            crate::private_files::MaterializedFile::Cloned { .. }
+        ),
+    })
 }
 
 fn remove_unselected(root: &Path, selected: &HashSet<PathBuf>) -> io::Result<bool> {
@@ -196,8 +223,15 @@ fn sync_locks_project_before_workflow_and_only_replaces_selected_evidence() {
     let source = temp.path().join("source");
     fs::create_dir_all(source.join("parts")).unwrap();
     let name = "parts/paper.pdf";
-    let bytes = b"%PDF-1.7\nfixture";
-    fs::write(source.join(name), bytes).unwrap();
+    let bytes = b"%PDF-1.7\nfixture".repeat(4096);
+    fs::write(source.join(name), &bytes).unwrap();
+    // A fresh mtime intentionally bypasses the trusted digest cache.
+    fs::File::options()
+        .write(true)
+        .open(source.join(name))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
+        .unwrap();
     let base = ServiceState::with_storage(
         temp.path().join("data"),
         temp.path().join("cache"),
@@ -211,7 +245,7 @@ fn sync_locks_project_before_workflow_and_only_replaces_selected_evidence() {
     let app = context.bind(&base, false);
     let root = &context.agent_project_root;
     fs::write(root.join("summary.md"), "notes").unwrap();
-    fs::write(root.join("old.pdf"), bytes).unwrap();
+    fs::write(root.join("old.pdf"), &bytes).unwrap();
     fs::write(root.join("old.pdf.txt"), "old text").unwrap();
     let papers = [PaperFile {
         file: name.into(),
@@ -258,4 +292,50 @@ fn sync_locks_project_before_workflow_and_only_replaces_selected_evidence() {
     let original = file_identity(&root.join(name)).unwrap();
     sync_papers(&app, &source, &papers).unwrap();
     assert_eq!(file_identity(&root.join(name)).unwrap(), original);
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(crate::private_files::private_size(&root.join(name)), 0);
+        // One source hash, none for staged or published clones.
+        assert_eq!(
+            crate::private_files::hash_reads(&temp.path().canonicalize().unwrap()),
+            1
+        );
+    }
+    fs::write(root.join(name), b"%PDF-edited").unwrap();
+    assert_eq!(fs::read(source.join(name)).unwrap(), bytes);
+}
+
+#[cfg(test)]
+#[test]
+fn forced_copy_checks_staged_pdf_revision_and_cleans_up_on_failure() {
+    use crate::private_files::{hash_reads, FORCE_COPY};
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("paper.pdf");
+    let round = temp.path().join("round");
+    fs::create_dir(&round).unwrap();
+    let bytes = b"%PDF-1.7\nfixture";
+    fs::write(&source, bytes).unwrap();
+    let paper = PaperFile {
+        file: "paper.pdf".into(),
+        document_revision: document_revision(temp.path(), "paper.pdf").unwrap(),
+        pages: vec![],
+    };
+    FORCE_COPY.set(true);
+    let staged = copy_pdf(&source, &paper, &round);
+    FORCE_COPY.set(false);
+    let PaperUpdate::Replace {
+        temporary, cloned, ..
+    } = staged.unwrap()
+    else {
+        panic!("expected a staged replacement");
+    };
+    assert!(!cloned);
+    assert_eq!(hash_reads(&round.canonicalize().unwrap()), 1);
+    assert_eq!(fs::read(&temporary).unwrap(), bytes);
+    fs::write(&temporary, b"%PDF-edited").unwrap();
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    drop(temporary);
+    fs::write(&source, b"%PDF-changed").unwrap();
+    assert!(matches!(copy_pdf(&source, &paper, &round), Err(e) if e.contains("changed")));
+    assert_eq!(fs::read_dir(round).unwrap().count(), 0);
 }

@@ -321,19 +321,15 @@ fn merge_operation_touched_paths(repo: &Repository) -> Result<HashSet<String>, S
 }
 
 fn repository_conflicted_paths(repo: &Repository) -> Result<Vec<String>, String> {
-    let mut opts = StatusOptions::new();
-    opts.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .renames_head_to_index(true)
-        .renames_index_to_workdir(true);
-    let statuses = repo
-        .statuses(Some(&mut opts))
-        .map_err(|e| format!("Failed to read git conflicts: {e}"))?;
-    let mut paths: Vec<String> = statuses
-        .iter()
-        .filter(|entry| entry.status().is_conflicted())
-        .filter_map(|entry| entry.path().map(|path| path.replace('\\', "/")))
-        .collect();
+    // Unmerged stages already describe every conflict. No worktree scan is needed.
+    let index = repo.index().map_err(|e| e.to_string())?;
+    let mut paths = Vec::new();
+    for conflict in index.conflicts().map_err(|e| e.to_string())? {
+        let conflict = conflict.map_err(|e| e.to_string())?;
+        if let Some(entry) = conflict.our.or(conflict.their).or(conflict.ancestor) {
+            paths.push(String::from_utf8_lossy(&entry.path).replace('\\', "/"));
+        }
+    }
     paths.sort();
     paths.dedup();
     Ok(paths)
@@ -703,6 +699,39 @@ fn blob_size(repo: &Repository, id: Oid) -> Result<u64, String> {
         return Err("Expected a history blob".into());
     }
     Ok(size as u64)
+}
+
+pub(crate) fn stream_git_blob(
+    repo: &Repository,
+    oid: Oid,
+    output: &mut impl Write,
+) -> Result<(), String> {
+    let odb = repo.odb().map_err(|e| e.to_string())?;
+    let (size, _) = odb.read_header(oid).map_err(|e| e.to_string())?;
+    let copied = if let Ok((mut reader, _, _)) = odb.reader(oid) {
+        std::io::copy(&mut reader, output).map_err(|e| e.to_string())?
+    } else {
+        // libgit2 has no reader for packed objects. Use Git's streaming output instead.
+        let mut child = Command::new("git")
+            .arg("--git-dir")
+            .arg(repo.path())
+            .args(["--no-replace-objects", "cat-file", "blob", &oid.to_string()])
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let result = std::io::copy(
+            &mut child.stdout.take().ok_or("Missing Git output")?,
+            output,
+        );
+        if !child.wait().map_err(|e| e.to_string())?.success() {
+            return Err("Cannot stream Git blob".into());
+        }
+        result.map_err(|e| e.to_string())?
+    };
+    if copied != size as u64 {
+        return Err("Incomplete Git blob".into());
+    }
+    Ok(())
 }
 
 fn project_blob(repo: &Repository, id: Oid) -> Result<git2::Blob<'_>, String> {
@@ -3182,6 +3211,9 @@ fn index_entry_text(
     let Some(entry) = entry else {
         return Ok(None);
     };
+    if blob_size(repo, entry.id)? > FILE_LIMIT {
+        return Ok(None);
+    }
     let blob = repo
         .find_blob(entry.id)
         .map_err(|e| format!("Failed to read conflict version: {e}"))?;
@@ -3278,10 +3310,25 @@ pub fn git_conflict_file_content(
             continue;
         }
 
+        let worktree_file = repo.workdir().map(|root| root.join(&requested_path));
+        let worktree_size = worktree_file.as_ref()
+            .and_then(|path| fs::symlink_metadata(path).ok())
+            .filter(|meta| meta.is_file())
+            .map(|meta| meta.len());
+        if worktree_size.is_some_and(|size| size > FILE_LIMIT) {
+            return Ok(GitConflictFileContent {
+                conflicted: true,
+                ancestor_content: None,
+                version: None,
+                conflict_contents: None,
+                current_content: None,
+                incoming_content: None,
+            });
+        }
         let version = crate::git_conflicts::text_version(&repo, &conflict)?;
-        let marker_versions = repo
-            .workdir()
-            .and_then(|workdir| fs::read_to_string(workdir.join(&requested_path)).ok())
+        let marker_versions = worktree_file.zip(worktree_size)
+            .and_then(|(path, size)| read_small_file(&path, size).ok())
+            .and_then(|bytes| String::from_utf8(bytes).ok())
             .and_then(|content| parse_conflict_marker_versions(&content));
         let (current_content, incoming_content) = match marker_versions {
             Some((current, incoming)) => (Some(current), Some(incoming)),
@@ -3411,6 +3458,119 @@ pub fn git_panel_reopen_conflict(
     })
 }
 
+// libgit2 hashes tracked files with uncertain stat data *before* max_size
+// or a patch callback can run. On a fresh, read-only polling repository, make
+// those decisions from metadata alone. Never write this in-memory index.
+fn prepare_sidebar_index(repo: &Repository) -> Result<(), String> {
+    let Some(root) = repo.workdir() else {
+        return Ok(());
+    };
+    let mut index = repo.index().map_err(|e| e.to_string())?;
+    for i in 0..index.len() {
+        let Some(mut entry) = index.get(i) else {
+            continue;
+        };
+        // Ignore conflict stages and non-regular entries.
+        if entry.flags & 0x3000 != 0 || !matches!(entry.mode, 0o100644 | 0o100755) {
+            continue;
+        }
+        #[cfg(unix)]
+        let path = {
+            use std::os::unix::ffi::OsStrExt;
+            root.join(std::ffi::OsStr::from_bytes(&entry.path))
+        };
+        #[cfg(not(unix))]
+        let path = root.join(String::from_utf8_lossy(&entry.path).as_ref());
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() <= FILE_LIMIT {
+            continue;
+        }
+        // The index stores only 32 bits of size. A nonzero mismatch already
+        // makes libgit2 report a change without opening the file.
+        if entry.file_size != 0 && entry.file_size != meta.len() as u32 {
+            continue;
+        }
+        #[cfg(unix)]
+        let unchanged = {
+            use std::os::unix::fs::MetadataExt;
+            (entry.ctime, entry.mtime) == index_times(&meta)
+                && entry.ino == meta.ino() as u32
+                && entry.mode & 0o100 == meta.mode() & 0o100
+        };
+        #[cfg(not(unix))]
+        let unchanged = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|time| {
+                entry.mtime == git2::IndexTime::new(time.as_secs() as i32, time.subsec_nanos())
+            });
+        if unchanged && entry.file_size != 0 {
+            entry.flags_extended |= git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits();
+        } else {
+            // Conservatively flag changed timestamps, including same-size edits.
+            entry.file_size = if meta.len() as u32 == 1 { 2 } else { 1 };
+        }
+        index.add(&entry).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+// Check both sides. Tree deltas often have a zero size until the blob opens,
+// and the workdir size reported by libgit2 may wrap above four GiB.
+fn sidebar_delta_too_large(repo: &Repository, delta: &git2::DiffDelta<'_>) -> bool {
+    let oversized = |file: git2::DiffFile<'_>| {
+        file.size() > FILE_LIMIT
+            || (!file.id().is_zero() && !blob_size(repo, file.id()).is_ok_and(|n| n <= FILE_LIMIT))
+    };
+    oversized(delta.old_file())
+        || oversized(delta.new_file())
+        || repo
+            .workdir()
+            .zip(delta.new_file().path())
+            .is_some_and(|(root, path)| {
+                fs::symlink_metadata(root.join(path)).is_ok_and(|meta| meta.len() > FILE_LIMIT)
+            })
+}
+
+fn sidebar_statuses(repo: &Repository) -> Result<git2::Statuses<'_>, String> {
+    prepare_sidebar_index(repo)?;
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .no_refresh(true);
+    let scan = |opts: &mut StatusOptions| {
+        repo.statuses(Some(opts))
+            .map_err(|e| format!("Failed to read git status: {e}"))
+    };
+    let statuses = scan(&mut opts)?;
+    // Similarity detection loads candidates, even with a high rename threshold.
+    // Keep ordinary rename reporting when a small delete/add pair exists.
+    let mut added = false;
+    let mut deleted = false;
+    for entry in statuses.iter() {
+        let status = entry.status();
+        added |= status.is_wt_new() || status.is_index_new();
+        deleted |= status.is_wt_deleted() || status.is_index_deleted();
+    }
+    if added
+        && deleted
+        && !statuses.iter().any(|entry| {
+            [entry.head_to_index(), entry.index_to_workdir()]
+                .into_iter()
+                .flatten()
+                .any(|delta| sidebar_delta_too_large(repo, &delta))
+        })
+    {
+        opts.renames_head_to_index(true)
+            .renames_index_to_workdir(true);
+        return scan(&mut opts);
+    }
+    Ok(statuses)
+}
+
 pub fn git_panel_status(project_root: String) -> Result<GitPanelStatus, String> {
     let repo = match open_project_repo(&project_root) {
         Ok(repo) => repo,
@@ -3453,14 +3613,7 @@ pub fn git_panel_status(project_root: String) -> Result<GitPanelStatus, String> 
         .unwrap_or((None, 0, 0));
     let can_push = branch.is_some() && (upstream_branch.is_none() || ahead > 0);
 
-    let mut opts = StatusOptions::new();
-    opts.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .renames_head_to_index(true)
-        .renames_index_to_workdir(true);
-    let statuses = repo
-        .statuses(Some(&mut opts))
-        .map_err(|e| format!("Failed to read git status: {e}"))?;
+    let statuses = sidebar_statuses(&repo)?;
 
     let mut staged = 0_u32;
     let mut unstaged = 0_u32;
@@ -3581,14 +3734,7 @@ pub fn git_panel_changed_files(project_root: String) -> Result<Vec<GitChangedFil
         Err(_) => return Ok(Vec::new()),
     };
 
-    let mut opts = StatusOptions::new();
-    opts.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .renames_head_to_index(true)
-        .renames_index_to_workdir(true);
-    let statuses = repo
-        .statuses(Some(&mut opts))
-        .map_err(|e| format!("Failed to read git status: {e}"))?;
+    let statuses = sidebar_statuses(&repo)?;
 
     let mut by_path: HashMap<String, GitChangedFile> = HashMap::new();
     for entry in statuses.iter() {
@@ -4839,8 +4985,10 @@ pub fn git_worktree_file_line_stats(project_root: String) -> Result<Vec<GitFileL
         .and_then(|head| head.peel_to_commit().ok())
         .and_then(|commit| commit.tree().ok());
 
+    prepare_sidebar_index(&repo)?;
     let mut diff_options = DiffOptions::new();
     diff_options
+        .max_size(FILE_LIMIT as i64)
         .include_untracked(true)
         .recurse_untracked_dirs(true)
         .show_untracked_content(true)
@@ -4851,26 +4999,24 @@ pub fn git_worktree_file_line_stats(project_root: String) -> Result<Vec<GitFileL
         .map_err(|e| format!("Failed to diff worktree: {e}"))?;
 
     let mut line_counts: HashMap<String, (u32, u32)> = HashMap::new();
-
-    diff.foreach(
-        &mut |_delta, _| true,
-        None,
-        None,
-        Some(&mut |delta, _hunk, line| {
-            if let Some(path) =
-                delta_project_relative_path(&delta, &repo_workdir, &project_root_path)
-            {
-                let entry = line_counts.entry(path).or_insert((0, 0));
-                match line.origin() {
-                    '+' => entry.0 = entry.0.saturating_add(1),
-                    '-' => entry.1 = entry.1.saturating_add(1),
-                    _ => {}
-                }
-            }
-            true
-        }),
-    )
-    .map_err(|e| format!("Failed to compute line stats: {e}"))?;
+    for (i, delta) in diff.deltas().enumerate() {
+        let Some(path) = delta_project_relative_path(&delta, &repo_workdir, &project_root_path)
+        else {
+            continue;
+        };
+        if sidebar_delta_too_large(&repo, &delta) {
+            continue;
+        }
+        let Some(patch) = git2::Patch::from_diff(&diff, i)
+            .map_err(|e| format!("Failed to compute line stats: {e}"))?
+        else {
+            continue;
+        };
+        let (_, added, deleted) = patch.line_stats().map_err(|e| e.to_string())?;
+        let entry = line_counts.entry(path).or_default();
+        entry.0 = entry.0.saturating_add(added as u32);
+        entry.1 = entry.1.saturating_add(deleted as u32);
+    }
 
     let mut results: Vec<GitFileLineStats> = line_counts
         .into_iter()
@@ -4906,8 +5052,8 @@ pub fn git_ignored_paths(project_root: String) -> Result<Vec<String>, String> {
     opts.include_ignored(true)
         .recurse_ignored_dirs(true)
         .include_untracked(false)
-        .renames_head_to_index(true)
-        .renames_index_to_workdir(true);
+        .no_refresh(true);
+    prepare_sidebar_index(&repo)?;
 
     let statuses = repo
         .statuses(Some(&mut opts))
@@ -5416,6 +5562,83 @@ mod tests {
         let merge = run_git(&project_root, &["merge", "incoming"]).unwrap();
         assert!(!merge.status.success(), "merge should create a conflict");
         dir
+    }
+
+    #[test]
+    fn sidebar_oversized_files_skip_patches_and_similarity_without_touching_the_index() {
+        let dir = setup_project(&[
+            ("main.tex", "base\n"),
+            (".gitignore", "*.aux\n"),
+            ("build.aux", "ignored\n"),
+        ]);
+        let project = dir.path().canonicalize().unwrap();
+        let root = project.to_string_lossy().to_string();
+        git_project_init(root.clone()).unwrap();
+        run_test_git(&root, &["config", "user.name", "Catalex Test"]);
+        run_test_git(&root, &["config", "user.email", "test@example.invalid"]);
+        run_test_git(&root, &["config", "commit.gpgsign", "false"]);
+        let large = vec![b'a'; FILE_LIMIT as usize + 1];
+        let edited = project.join("edited.txt");
+        let removed = project.join("removed.txt");
+        fs::write(&edited, &large).unwrap();
+        fs::write(&removed, &large).unwrap();
+        run_test_git(&root, &["add", "."]);
+        run_test_git(&root, &["commit", "-m", "Base"]);
+        assert_eq!(git_panel_status(root.clone()).unwrap().unstaged, 0);
+
+        fs::rename(&removed, project.join("added.txt")).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&edited)
+            .unwrap()
+            .write_all(b"x")
+            .unwrap();
+        fs::write(project.join("main.tex"), "new\n").unwrap();
+        fs::write(project.join("other.tex"), "other\n").unwrap();
+        let index_path = project.join(".git/index");
+        let before = fs::read(&index_path).unwrap();
+        let status = git_panel_status(root.clone()).unwrap();
+        assert_eq!(
+            (status.staged, status.unstaged, status.untracked),
+            (0, 3, 2)
+        );
+        let files = git_panel_changed_files(root.clone()).unwrap();
+        assert!(files.iter().any(|f| f.path == "added.txt" && f.untracked));
+        assert!(files.iter().any(|f| f.path == "removed.txt" && f.unstaged));
+        assert!(files.iter().any(|f| f.path == "edited.txt" && f.unstaged));
+        assert_eq!(git_ignored_paths(root.clone()).unwrap(), ["build.aux"]);
+        let stats = git_worktree_file_line_stats(root.clone()).unwrap();
+        assert_eq!(stats.len(), 2);
+        assert_eq!(
+            (
+                stats[0].file_path.as_str(),
+                stats[0].added,
+                stats[0].deleted
+            ),
+            ("main.tex", 1, 1)
+        );
+        assert_eq!(
+            (
+                stats[1].file_path.as_str(),
+                stats[1].added,
+                stats[1].deleted
+            ),
+            ("other.tex", 1, 0)
+        );
+        assert_eq!(fs::read(&index_path).unwrap(), before);
+
+        run_test_git(&root, &["add", "--all"]);
+        let status = git_panel_status(root.clone()).unwrap();
+        assert_eq!(
+            (status.staged, status.unstaged, status.untracked),
+            (5, 0, 0)
+        );
+        assert_eq!(git_worktree_file_line_stats(root.clone()).unwrap().len(), 2);
+
+        run_test_git(&root, &["commit", "-m", "Large changes"]);
+        fs::rename(project.join("other.tex"), project.join("moved.tex")).unwrap();
+        let status = git_panel_status(root).unwrap();
+        assert_eq!((status.unstaged, status.untracked), (1, 0));
     }
 
     #[test]

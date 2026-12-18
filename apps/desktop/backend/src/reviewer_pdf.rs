@@ -1,4 +1,4 @@
-use sha1::{Digest, Sha1};
+use crate::private_files::{file_digest, file_identity, DigestKind};
 use std::{
     fs,
     io::Read,
@@ -32,24 +32,18 @@ pub(crate) fn document_revision(root: &Path, relative: &str) -> Result<String, S
     if !path.starts_with(&root) || !path.is_file() {
         return Err("Evidence PDF must stay inside the source project".into());
     }
-    let mut file = fs::File::open(path).map_err(|e| format!("Cannot read PDF: {e}"))?;
+    let before = file_identity(&path).map_err(|e| format!("Cannot inspect PDF: {e}"))?;
+    let mut file = fs::File::open(&path).map_err(|e| format!("Cannot read PDF: {e}"))?;
     let mut header = [0; 5];
     file.read_exact(&mut header)
         .map_err(|e| format!("Cannot read PDF header: {e}"))?;
     if &header != b"%PDF-" {
         return Err("Evidence source is not a PDF".into());
     }
-    let mut digest = Sha1::new();
-    digest.update(header);
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let n = file
-            .read(&mut buffer)
-            .map_err(|e| format!("Cannot read PDF: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        digest.update(&buffer[..n]);
+    // Reuse verified source and clone hashes, while still checking the PDF header.
+    let (stamp, digest) = file_digest(&path, DigestKind::Sha1)?;
+    if stamp != before {
+        return Err("The PDF changed while it was being verified".into());
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(digest)
 }

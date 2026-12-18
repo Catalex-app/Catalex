@@ -57,6 +57,7 @@ export interface ReviewQueueEntry {
   refinementRound?: number;
   projectChangePending?: boolean;
   interrupted?: boolean;
+  outsideStageNoticeShown?: boolean;
   requiresExplicitReview?: boolean;
 }
 
@@ -734,11 +735,36 @@ export const useAgentReviewQueueStore = create<{
                   (change) =>
                     !change.blockedReason && reviewerStagePaths(change).length,
                 );
-            const blocked = preview.changes.filter(
+            const rejected = preview.changes.filter(
               (change) => !stageChanges.includes(change),
             );
-            if (blocked.length) {
-              const reasons = blocked.map(
+            const explicitBlocked = rejected.filter(
+              (change) =>
+                change.requiresExplicitReview ||
+                change.outsideHistory ||
+                reviewerStagePaths(change).length > 0,
+            );
+            const droppedOutside = rejected.filter(
+              (change) => !explicitBlocked.includes(change),
+            );
+            if (!head.outsideStageNoticeShown && droppedOutside.length) {
+              const names = droppedOutside
+                .slice(0, 3)
+                .map(({ filePath }) =>
+                  filePath.slice(filePath.lastIndexOf("/") + 1),
+                )
+                .join(", ");
+              const more =
+                droppedOutside.length > 3
+                  ? ` and ${droppedOutside.length - 3} more`
+                  : "";
+              update({ outsideStageNoticeShown: true });
+              toast(
+                `Changes outside the review sections were not applied: ${names}${more}`,
+              );
+            }
+            if (explicitBlocked.length) {
+              const reasons = explicitBlocked.map(
                 (change) =>
                   `${change.filePath} — ${change.blockedReason ?? "Only review section text can be applied"}`,
               );
@@ -750,7 +776,7 @@ export const useAgentReviewQueueStore = create<{
                   preview,
                   phase: "question",
                   requiresExplicitReview: true,
-                  conflicts: blocked.map((change, i) => ({
+                  conflicts: explicitBlocked.map((change, i) => ({
                     changeId: change.id,
                     filePath: change.filePath,
                     reason: reasons[i],
@@ -759,6 +785,11 @@ export const useAgentReviewQueueStore = create<{
                 return;
               }
             }
+            const rejectOnly =
+              !documentEditor &&
+              stageChanges.length === 0 &&
+              explicitBlocked.length === 0 &&
+              !requiresExplicitReview;
             if (preview.incompleteFollow)
               toast(
                 "Draft refresh incomplete. Check unchanged files before applying.",
@@ -781,7 +812,7 @@ export const useAgentReviewQueueStore = create<{
                 ? "question"
                 : conflicts.length
                   ? "review"
-                  : autoApply
+                  : autoApply || rejectOnly
                     ? "applying"
                     : "review",
             });
@@ -793,10 +824,11 @@ export const useAgentReviewQueueStore = create<{
             ) {
               await get().show(id);
             } else if (!conflicts.length) {
-              if (autoApply) {
+              if (autoApply || rejectOnly) {
                 if (
-                  head.session.status !== "review" ||
-                  head.session.dirtyBuffers?.length
+                  !rejectOnly &&
+                  (head.session.status !== "review" ||
+                    head.session.dirtyBuffers?.length)
                 ) {
                   update({
                     phase: "question",
@@ -894,6 +926,23 @@ export const useAgentReviewQueueStore = create<{
             preview.sourceRevision,
             preview.conflictContents,
           );
+        if (
+          !documentEditor &&
+          changes.length &&
+          !changes.some(
+            (change) =>
+              !change.blockedReason && reviewerStagePaths(change).length,
+          ) &&
+          !changes.some(
+            (change) =>
+              change.requiresExplicitReview ||
+              change.outsideHistory ||
+              reviewerStagePaths(change).length > 0,
+          )
+        ) {
+          await useProposedChangesStore.getState().settleIfReviewed();
+          return;
+        }
         // The decision that leads here is still finishing. Keep the new review
         // marked as applying until it does: its controls are not offered while
         // a click on them would be ignored, and the editor stays read-only.

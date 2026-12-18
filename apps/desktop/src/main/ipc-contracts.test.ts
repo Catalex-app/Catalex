@@ -470,6 +470,37 @@ it("overrides a supplied snapshot path, streams diagnostics and preserves native
   expect(await fs.readdir(path.dirname(snapshotPath))).toEqual([]);
 });
 
+it("isolates verification snapshots and removes partial files on a missing result", async () => {
+  const { compiledPdf } = fixtures;
+  const args = { projectDir: projectRoot, ...compiledPdf.args };
+  const spoofed = path.join(profile, "spoofed.pdf");
+  native.mockImplementationOnce(({ args }) => {
+    writeFileSync((args as { snapshotPath: string }).snapshotPath, pdf);
+    return { result: true };
+  });
+  const request = { ...args, snapshotPath: spoofed };
+  const result = await call("get_compiled_pdf_snapshot", request);
+  expect(result).not.toBeNull();
+  const id = result!.id;
+  expect(result).toStrictEqual(source(id));
+  const directory = path.join(profile, "pdf-snapshots");
+  expectNative("main", compiledPdf.command, {
+    ...args,
+    snapshotPath: path.join(directory, `${id}.pdf`),
+  });
+  expect(existsSync(spoofed)).toBe(false);
+  await expect(
+    dispatch("desktop:invoke", "desktop:pdf:fingerprint", { id }, windows[1]),
+  ).resolves.toStrictEqual({ error: "PDF snapshot unavailable" });
+  await call("desktop:pdf:release", { id });
+  native.mockImplementationOnce(({ args }) => {
+    writeFileSync((args as { snapshotPath: string }).snapshotPath, "partial");
+    return { result: null };
+  });
+  expect(await call("get_compiled_pdf_snapshot", args)).toBeNull();
+  expect(await fs.readdir(directory)).toEqual([]);
+});
+
 it("opens, fingerprints, exports and releases immutable PDFs for the owning window only", async () => {
   const original = path.join(projectRoot, "paper.pdf");
   const copy = path.join(profile, "copy.pdf");

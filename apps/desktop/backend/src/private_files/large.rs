@@ -110,11 +110,18 @@ pub(crate) enum DigestKind {
     Sha256,
 }
 
+// Draft inventory uses SHA-256 while review revisions require SHA-1.
+// Bind both results to the same verified read and in-flight cache slot.
+struct Digests {
+    sha1: String,
+    sha256: String,
+}
+
 fn stream(
     path: &Path,
     stamp: FileIdentityStamp,
-    kind: DigestKind,
     mut out: impl Write,
+    mut sha1: Option<&mut Sha1>,
 ) -> io::Result<String> {
     let mut options = File::options();
     options.read(true);
@@ -127,7 +134,6 @@ fn stream(
     stamp.verify(path, &file)?;
     #[cfg(test)]
     tests::record_read(path);
-    let mut sha1 = Sha1::new();
     let mut sha256 = Sha256::new();
     let mut buffer = vec![0; CHUNK];
     let mut remaining = stamp.size;
@@ -135,24 +141,21 @@ fn stream(
         let len = remaining.min(CHUNK as u64) as usize;
         file.read_exact(&mut buffer[..len])?;
         let bytes = &buffer[..len];
-        match kind {
-            DigestKind::Sha1 => sha1.update(bytes),
-            DigestKind::Sha256 => sha256.update(bytes),
+        if let Some(hash) = &mut sha1 {
+            hash.update(bytes);
         }
+        sha256.update(bytes);
         out.write_all(bytes)?;
         remaining -= len as u64;
     }
     stamp.verify(path, &file)?;
-    Ok(match kind {
-        DigestKind::Sha1 => format!("{:x}", sha1.finalize()),
-        DigestKind::Sha256 => format!("{:x}", sha256.finalize()),
-    })
+    Ok(format!("{:x}", sha256.finalize()))
 }
 
-// One slot per path and algorithm. OnceLock lets waiters share errors as well
+// One slot per path. OnceLock lets waiters share errors as well
 // as digests, without retaining the map lock during I/O or waits.
-type Slot = Arc<OnceLock<Result<String, String>>>;
-type Cache = HashMap<(PathBuf, DigestKind), (FileIdentityStamp, Slot)>;
+type Slot = Arc<OnceLock<Result<Digests, String>>>;
+type Cache = HashMap<PathBuf, (FileIdentityStamp, Slot)>;
 static DIGESTS: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 
 pub(crate) fn file_digest(
@@ -161,7 +164,7 @@ pub(crate) fn file_digest(
 ) -> Result<(FileIdentityStamp, String), String> {
     let stamp =
         file_identity(path).map_err(|e| format!("Cannot inspect {}: {e}", path.display()))?;
-    let key = (path.canonicalize().map_err(|e| e.to_string())?, kind);
+    let key = path.canonicalize().map_err(|e| e.to_string())?;
     let slot = {
         let mut cache = DIGESTS.lock().map_err(|_| "Digest cache unavailable")?;
         if cache.len() >= 65536 && !cache.contains_key(&key) {
@@ -180,7 +183,12 @@ pub(crate) fn file_digest(
     let digest = slot
         .get_or_init(|| {
             let trusted = stamp.trusted();
-            let result = stream(path, stamp, kind, io::sink())
+            let mut sha1 = Sha1::new();
+            let result = stream(path, stamp, io::sink(), Some(&mut sha1))
+                .map(|sha256| Digests {
+                    sha1: format!("{:x}", sha1.finalize()),
+                    sha256,
+                })
                 .map_err(|e| format!("Cannot hash {}: {e}", path.display()));
             if !trusted || result.is_err() {
                 let mut cache = DIGESTS.lock().map_err(|_| "Digest cache unavailable")?;
@@ -193,15 +201,21 @@ pub(crate) fn file_digest(
             }
             result
         })
-        .clone()?;
+        .as_ref()
+        .map_err(String::clone)?;
     if file_identity(path).map_err(|e| e.to_string())? != stamp {
         return Err(format!("File changed during scan: {}", path.display()));
     }
-    Ok((stamp, digest))
+    Ok((
+        stamp,
+        match kind {
+            DigestKind::Sha1 => digest.sha1.clone(),
+            DigestKind::Sha256 => digest.sha256.clone(),
+        },
+    ))
 }
 
-#[cfg(target_os = "macos")]
-fn seed_clone_digest(
+pub(crate) fn seed_clone_digest(
     source: &Path,
     before: FileIdentityStamp,
     dest: &Path,
@@ -231,12 +245,10 @@ fn seed_clone_digest(
     let Ok(mut cache) = DIGESTS.lock() else {
         return;
     };
-    for kind in [DigestKind::Sha1, DigestKind::Sha256] {
-        if let Some((stamp, slot)) = cache.get(&(src.clone(), kind)) {
-            if *stamp == before && matches!(slot.get(), Some(Ok(_))) {
-                let slot = slot.clone();
-                cache.insert((dst.clone(), kind), (clone, slot));
-            }
+    if let Some((stamp, slot)) = cache.get(&src) {
+        if *stamp == before && matches!(slot.get(), Some(Ok(_))) {
+            let slot = slot.clone();
+            cache.insert(dst, (clone, slot));
         }
     }
 }
@@ -350,12 +362,50 @@ fn materialize(
     #[cfg(unix)]
     check_space(&parent, size)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    let sha256 = stream(source, stamp, DigestKind::Sha256, tmp.as_file_mut())?;
+    let sha256 = stream(source, stamp, tmp.as_file_mut(), None)?;
+    // Keep the same incremental staging semantics as clonefile.
+    tmp.as_file().set_modified(metadata.modified()?)?;
     tmp.as_file().set_permissions(metadata.permissions())?;
     tmp.as_file().sync_all()?;
     tmp.into_temp_path().persist(dest).map_err(|e| e.error)?;
     *budget -= size;
     Ok(MaterializedFile::Copied { size, sha256 })
+}
+
+#[cfg(test)]
+pub(crate) fn hash_reads(root: &Path) -> usize {
+    tests::reads(root)
+}
+
+// st_blocks counts shared extents once per clone. Ask APFS which of those
+// bytes are actually private to the file.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn private_size(path: &Path) -> u64 {
+    let path = c_path(path).unwrap();
+    let mut attributes = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: 0,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: libc::ATTR_CMNEXT_PRIVATESIZE,
+    };
+    // getattrlist packs the 64-bit result after a 32-bit length field.
+    let mut buffer = [0_u8; 12];
+    // SAFETY: the C string, attribute list and fixed-size output live through the call.
+    let rc = unsafe {
+        libc::getattrlist(
+            path.as_ptr(),
+            std::ptr::addr_of_mut!(attributes).cast(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            libc::FSOPT_ATTR_CMN_EXTENDED,
+        )
+    };
+    assert_eq!(rc, 0, "{}", io::Error::last_os_error());
+    assert_eq!(u32::from_ne_bytes(buffer[..4].try_into().unwrap()), 12);
+    u64::from_ne_bytes(buffer[4..].try_into().unwrap())
 }
 
 #[cfg(test)]
@@ -381,7 +431,7 @@ mod tests {
         *READS.lock().unwrap().entry(path.to_owned()).or_default() += 1;
     }
 
-    fn reads(root: &Path) -> usize {
+    pub(super) fn reads(root: &Path) -> usize {
         READS
             .lock()
             .unwrap()
@@ -489,6 +539,10 @@ mod tests {
         let path = stable_file(dir.path());
         let first = file_digest(&path, DigestKind::Sha1).unwrap();
         assert_eq!(file_digest(&path, DigestKind::Sha1).unwrap(), first);
+        assert_eq!(
+            file_digest(&path, DigestKind::Sha256).unwrap().1,
+            format!("{:x}", Sha256::digest(b"original"))
+        );
         assert_eq!(reads(dir.path()), 1);
         let replacement = dir.path().join("replacement");
         fs::write(&replacement, "replaced").unwrap();

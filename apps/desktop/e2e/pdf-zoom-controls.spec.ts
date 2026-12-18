@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import * as mupdf from "mupdf";
 import { saveEvidence } from "./evidence";
+import { settleScroller } from "./pdf-workspace";
 
 test("joined zoom input and fit buttons work in wide and narrow panels", async ({
   page,
@@ -319,6 +320,11 @@ test("PDF controls overflow in priority order and retain keyboard navigation", a
     exact: true,
   });
   await expect(counter).toHaveText("1/123");
+  // The counter is ready before the initial fit-width transition ends.
+  // A jump across 123 pages needs the final page heights and gaps.
+  const scroller = page.getByTestId("pdf-scroll-container");
+  await expect(scroller.locator(".mupdf-text-layer").first()).toBeVisible();
+  await settleScroller(scroller);
   await expect(previous).toBeDisabled();
   await next.click();
   await expect(counter).toHaveText("2/123");

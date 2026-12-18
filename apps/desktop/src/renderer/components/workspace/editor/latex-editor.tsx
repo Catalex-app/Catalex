@@ -9,7 +9,8 @@ import { formatMarkdownInline, formatMarkdownBlock } from "./markdown-editor";
 import { useAppAction, useAppActions } from "@/hooks/use-app-actions";
 import { saveFile } from "@/lib/save-file";
 import { useActionTarget } from "@/hooks/use-action-target";
-import { FilePanelHeader } from "./file-panel-header";
+import { FilePanelHeader, formatSize } from "./file-panel-header";
+import { MAX_TEXT_FILE_BYTES } from "@/lib/project-files";
 import { spellCheckExtension } from "@/lib/spelling/extension";
 import {
   normalizeDocumentText,
@@ -5695,20 +5696,29 @@ export function LatexEditor({
                   <p className="mb-1 font-medium text-foreground text-sm">
                     {activeFile.name}
                   </p>
-                  <p className="mb-4 text-muted-foreground text-xs">
-                    This file is large (
-                    {activeFile.fileSize != null
-                      ? `${(activeFile.fileSize / (1024 * 1024)).toFixed(1)} MB`
-                      : "unknown size"}
-                    ). Opening it may slow down the editor.
-                  </p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => loadFileContent(activeFile.id)}
-                  >
-                    Open Anyway
-                  </Button>
+                  {(activeFile.fileSize ?? 0) > MAX_TEXT_FILE_BYTES ? (
+                    <p className="text-muted-foreground text-xs">
+                      This file exceeds the {formatSize(MAX_TEXT_FILE_BYTES)}{" "}
+                      text editor limit.
+                    </p>
+                  ) : (
+                    <>
+                      <p className="mb-4 text-muted-foreground text-xs">
+                        This file is large (
+                        {activeFile.fileSize != null
+                          ? formatSize(activeFile.fileSize)
+                          : "unknown size"}
+                        ). Opening it may slow down the editor.
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => loadFileContent(activeFile.id)}
+                      >
+                        Open Anyway
+                      </Button>
+                    </>
+                  )}
                 </div>
               </div>
             )}

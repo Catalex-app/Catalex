@@ -70,8 +70,42 @@ use crate::compile_diagnostics::{extract_compile_diagnostics, project_locations}
 
 pub struct CompiledLatex {
     pub actual_engine: Option<&'static str>,
-    pub pdf_bytes: Vec<u8>,
+    pub pdf: PublishedPdf,
+    pub pdf_size: u64,
     pub diagnostics: Vec<CompileDiagnostic>,
+}
+
+/// Keep the publication alive even if a newer build replaces it during a read.
+pub struct PublishedPdf {
+    pub(crate) _output: Arc<tempfile::TempDir>,
+    pub(crate) pdf_path: PathBuf,
+}
+
+impl PublishedPdf {
+    pub(crate) fn snapshot(&self, destination: &Path) -> std::io::Result<()> {
+        let mut budget = u64::MAX;
+        crate::private_files::materialize_isolated_file(&self.pdf_path, destination, &mut budget)?;
+        Ok(())
+    }
+
+    pub(crate) async fn bytes(self) -> Result<Vec<u8>, String> {
+        tokio::task::spawn_blocking(move || {
+            let _output = self._output;
+            std::fs::read(self.pdf_path)
+        })
+        .await
+        .map_err(|error| format!("PDF read task panicked: {error}"))?
+        .map_err(|error| format!("Failed to read compiled PDF: {error}"))
+    }
+}
+
+impl BuildInfo {
+    fn pdf(&self) -> PublishedPdf {
+        PublishedPdf {
+            _output: self.output.clone(),
+            pdf_path: self.output.path().join(format!("{}.pdf", self.main_file_name)),
+        }
+    }
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -238,13 +272,13 @@ fn find_texlive_binary(name: &str) -> Result<PathBuf, String> {
     #[cfg(not(target_os = "windows"))]
     {
         let standard_paths = [
-            format!("/Library/TeX/texbin/{}", name),
-            format!("/usr/local/texlive/2025/bin/universal-darwin/{}", name),
-            format!("/usr/local/texlive/2024/bin/universal-darwin/{}", name),
-            format!("/usr/local/texlive/2025/bin/x86_64-linux/{}", name),
-            format!("/usr/local/texlive/2024/bin/x86_64-linux/{}", name),
-            format!("/opt/homebrew/bin/{}", name),
-            format!("/usr/bin/{}", name),
+            format!("/Library/TeX/texbin/{name}"),
+            format!("/usr/local/texlive/2025/bin/universal-darwin/{name}"),
+            format!("/usr/local/texlive/2024/bin/universal-darwin/{name}"),
+            format!("/usr/local/texlive/2025/bin/x86_64-linux/{name}"),
+            format!("/usr/local/texlive/2024/bin/x86_64-linux/{name}"),
+            format!("/opt/homebrew/bin/{name}"),
+            format!("/usr/bin/{name}"),
         ];
         for path_str in &standard_paths {
             let p = PathBuf::from(path_str);
@@ -272,7 +306,7 @@ fn find_texlive_binary(name: &str) -> Result<PathBuf, String> {
     #[cfg(target_os = "macos")]
     {
         if let Ok(output) = std::process::Command::new("/bin/zsh")
-            .args(["-l", "-c", &format!("which {}", name)])
+            .args(["-l", "-c", &format!("which {name}")])
             .output()
         {
             if output.status.success() {
@@ -286,133 +320,166 @@ fn find_texlive_binary(name: &str) -> Result<PathBuf, String> {
     }
 
     Err(format!(
-        "{} not found. Install TeXLive or add it to your PATH.",
-        name
+        "{name} not found. Install TeXLive or add it to your PATH."
     ))
 }
 
-#[cfg(test)]
-fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
-    copy_dir_recursive_inner(src, dst, true, &CancellationToken::new())
+fn check_staging(cancelled: &CancellationToken) -> std::io::Result<()> {
+    if cancelled.is_cancelled() {
+        return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, compile_process::CANCELLED));
+    }
+    Ok(())
 }
 
-fn copy_dir_recursive_inner(src: &Path, dst: &Path, is_project_root: bool, cancelled: &CancellationToken) -> std::io::Result<()> {
-    if !dst.exists() {
-        std::fs::create_dir_all(dst)?;
+fn tex_artifact(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("aux" | "log" | "toc" | "lof" | "lot" | "out" | "nav" | "snm" | "vrb"
+            | "bbl" | "blg" | "fls" | "fdb_latexmk" | "synctex" | "idx" | "ind"
+            | "ilg" | "glo" | "gls" | "glg" | "fmt" | "xdv" | "bcf")
+    ) || path.to_string_lossy().ends_with(".synctex.gz")
+        || path.to_string_lossy().ends_with(".run.xml")
+}
+
+// Only remove an unchanged file that we actually staged. In particular, TeX
+// can replace a staged main.pdf with its own output at the same path.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+struct StagedInput {
+    size: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl StagedInput {
+    fn from_metadata(meta: &std::fs::Metadata) -> std::io::Result<Self> {
+        Ok(Self {
+            size: meta.len(),
+            modified: meta.modified()?,
+            #[cfg(unix)]
+            inode: std::os::unix::fs::MetadataExt::ino(meta),
+        })
     }
-    for entry in std::fs::read_dir(src)? {
-        if cancelled.is_cancelled() { return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, compile_process::CANCELLED)); }
+}
+
+fn collect_inputs(
+    source: &Path,
+    relative: &Path,
+    files: &mut std::collections::BTreeSet<PathBuf>,
+    dirs: &mut Vec<PathBuf>,
+    cancelled: &CancellationToken,
+) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(source.join(relative))? {
+        check_staging(cancelled)?;
         let entry = entry?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if src_path.is_dir() {
-            // Skip hidden directories (.git, legacy .catalex, etc.)
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
+        let name = entry.file_name();
+        let path = relative.join(&name);
+        let name = name.to_string_lossy();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            if name.starts_with('.') || matches!(name.as_ref(), "node_modules" | "target" | "dist") {
                 continue;
             }
-            copy_dir_recursive_inner(&src_path, &dst_path, false, cancelled)?;
-        } else {
-            if is_project_root && crate::comments::is_sidecar(&entry.file_name().to_string_lossy())
-            {
-                continue;
-            }
-            std::fs::copy(&src_path, &dst_path)?;
+            dirs.push(path.clone());
+            collect_inputs(source, &path, files, dirs, cancelled)?;
+        } else if kind.is_file() && name != ".git" && !tex_artifact(&path)
+            && !(relative.as_os_str().is_empty() && crate::comments::is_sidecar(&name))
+        {
+            files.insert(path);
         }
     }
     Ok(())
 }
 
-/// Sync only source files (.tex, .bib, .sty, .cls, .bst, images, .pdf figures) from project to build dir.
-/// Skips build artifacts (.aux, .log, .toc, .synctex.gz, etc.) to preserve them.
-/// Note: .pdf is NOT skipped — figure PDFs must be synced. The output PDF is managed by compile_latex.
-#[cfg(test)]
-fn sync_source_files(src: &Path, dst: &Path) -> std::io::Result<()> {
-    sync_source_files_inner(src, dst, true, &CancellationToken::new())
-}
-
-fn sync_source_files_inner(src: &Path, dst: &Path, is_project_root: bool, cancelled: &CancellationToken) -> std::io::Result<()> {
-    if !dst.exists() {
-        std::fs::create_dir_all(dst)?;
+fn prune_staged_input(work: &Path, relative: &Path, staged: &StagedInput) -> std::io::Result<()> {
+    use std::fs;
+    if tex_artifact(relative) || !relative.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
+        return Ok(());
     }
-    for entry in std::fs::read_dir(src)? {
-        if cancelled.is_cancelled() { return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, compile_process::CANCELLED)); }
-        let entry = entry?;
-        let src_path = entry.path();
-        let file_name = entry.file_name();
-        let dst_path = dst.join(&file_name);
-        if src_path.is_dir() {
-            let name = file_name.to_string_lossy();
-            if name.starts_with('.') || matches!(name.as_ref(), "node_modules" | "target" | "dist")
-            {
-                continue;
-            }
-            sync_source_files_inner(&src_path, &dst_path, false, cancelled)?;
-        } else {
-            if is_project_root && crate::comments::is_sidecar(&file_name.to_string_lossy()) {
-                continue;
-            }
-            let ext = src_path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            let is_artifact = matches!(
-                ext,
-                "aux"
-                    | "log"
-                    | "toc"
-                    | "lof"
-                    | "lot"
-                    | "out"
-                    | "nav"
-                    | "snm"
-                    | "vrb"
-                    | "bbl"
-                    | "blg"
-                    | "fls"
-                    | "fdb_latexmk"
-                    | "synctex"
-                    | "idx"
-                    | "ind"
-                    | "ilg"
-                    | "glo"
-                    | "gls"
-                    | "glg"
-                    | "fmt"
-                    | "xdv"
-            );
-            let is_synctex = src_path.to_string_lossy().ends_with(".synctex.gz");
-            if !is_artifact && !is_synctex {
-                // Cloud storage (Dropbox/iCloud) may keep files as online-only
-                // placeholders with 0 bytes. Reading the file forces a download.
-                let metadata = std::fs::metadata(&src_path)?;
-
-                if metadata.len() > 0 {
-                    if let Ok(dst_meta) = std::fs::metadata(&dst_path) {
-                        if metadata.len() == dst_meta.len() {
-                            if let (Ok(src_m), Ok(dst_m)) =
-                                (metadata.modified(), dst_meta.modified())
-                            {
-                                if src_m == dst_m {
-                                    continue;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if metadata.len() == 0 {
-                    // Attempt to materialize the file by reading it
-                    let data = std::fs::read(&src_path)?;
-                    if !data.is_empty() {
-                        std::fs::write(&dst_path, &data)?;
-                    } else {
-                        std::fs::copy(&src_path, &dst_path)?;
-                    }
-                } else {
-                    std::fs::copy(&src_path, &dst_path)?;
+    let mut path = work.to_owned();
+    for component in relative.components() {
+        path.push(component);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_symlink() => return Ok(()),
+            Ok(meta) if path == work.join(relative) => {
+                if !meta.is_file() || StagedInput::from_metadata(&meta)? != *staged {
+                    return Ok(());
                 }
             }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        }
+    }
+    fs::remove_file(&path)?;
+    while path.pop() && path != work {
+        match fs::remove_dir(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => break,
+            Err(err) => return Err(err),
         }
     }
     Ok(())
+}
+
+fn stage_inputs(source: &Path, cache: &Path, cancelled: &CancellationToken) -> std::io::Result<()> {
+    use std::{collections::BTreeMap, fs, io};
+    check_staging(cancelled)?;
+    let work = persistent_build_dir(cache);
+    let manifest = cache.join("latex-staged-inputs.json");
+    let mut staged: BTreeMap<PathBuf, StagedInput> = match fs::read(&manifest) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(err) => return Err(err),
+    };
+
+    let mut files = std::collections::BTreeSet::new();
+    let mut dirs = vec![PathBuf::new()];
+    collect_inputs(source, Path::new(""), &mut files, &mut dirs, cancelled)?;
+    fs::create_dir_all(cache)?;
+    if work.is_symlink() {
+        return Err(io::Error::other("Linked LaTeX build directory"));
+    }
+    for (path, stamp) in &staged {
+        check_staging(cancelled)?;
+        if !files.contains(path) {
+            prune_staged_input(&work, path, stamp)?;
+        }
+    }
+    staged.retain(|path, _| files.contains(path));
+    for dir in dirs {
+        check_staging(cancelled)?;
+        let path = work.join(dir);
+        if path.is_symlink() {
+            return Err(io::Error::other("Linked directory in LaTeX build"));
+        }
+        fs::create_dir_all(path)?;
+    }
+
+    // Record completed inputs even if a later file fails or the build is cancelled.
+    let mut budget = u64::MAX;
+    let result = files.into_iter().try_for_each(|relative| -> io::Result<()> {
+        check_staging(cancelled)?;
+        let src = source.join(&relative);
+        let dst = work.join(&relative);
+        let metadata = fs::metadata(&src)?;
+        if metadata.len() == 0 {
+            // A read hydrates cloud placeholders. Re-stat in the materializer
+            // instead of buffering the downloaded file.
+            let _ = fs::File::open(&src)?.read(&mut [0])?;
+        } else if let Ok(target) = fs::symlink_metadata(&dst) {
+            if target.is_file() && target.len() == metadata.len() && target.modified()? == metadata.modified()? {
+                return Ok(());
+            }
+        }
+        crate::private_files::materialize_isolated_file(&src, &dst, &mut budget)?;
+        staged.insert(relative, StagedInput::from_metadata(&fs::metadata(dst)?)?);
+        Ok(())
+    });
+    let tmp = tempfile::NamedTempFile::new_in(cache)?;
+    serde_json::to_writer(tmp.as_file(), &staged)?;
+    tmp.persist(manifest)?;
+    result
 }
 
 /// Persistent, rebuildable output under Catalex's per-project app cache.
@@ -452,18 +519,17 @@ pub(crate) fn compile_with_tectonic(work_dir: &Path, main_file: &str) -> Result<
     let mut status = NoopStatusBackend {};
 
     let config = PersistentConfig::open(false)
-        .map_err(|e| format!("Failed to open tectonic config: {}", e))?;
+        .map_err(|e| format!("Failed to open tectonic config: {e}"))?;
 
     let bundle = config.default_bundle(false, &mut status).map_err(|e| {
         format!(
-            "Failed to load tectonic bundle (check network connection): {}",
-            e
+            "Failed to load tectonic bundle (check network connection): {e}"
         )
     })?;
 
     let format_cache = config
         .format_cache_path()
-        .map_err(|e| format!("Failed to get format cache path: {}", e))?;
+        .map_err(|e| format!("Failed to get format cache path: {e}"))?;
 
     let mut builder = ProcessingSessionBuilder::default();
     builder
@@ -482,9 +548,9 @@ pub(crate) fn compile_with_tectonic(work_dir: &Path, main_file: &str) -> Result<
 
     let mut session = builder
         .create(&mut status)
-        .map_err(|e| format!("Failed to create tectonic session: {}", e))?;
+        .map_err(|e| format!("Failed to create tectonic session: {e}"))?;
 
-    session.run(&mut status).map_err(|e| format!("{}", e))?;
+    session.run(&mut status).map_err(|e| format!("{e}"))?;
 
     Ok(())
 }
@@ -500,7 +566,7 @@ pub(crate) fn compile_with_tectonic(work_dir: &Path, main_file: &str) -> Result<
 /// clean global state, and cleanup happens automatically on process exit.
 fn compile_with_tectonic_subprocess(work_dir: &Path, main_file: &str, actual_engine: &mut Option<&'static str>, cancelled: &CancellationToken) -> Result<(), String> {
     let exe = std::env::current_exe()
-        .map_err(|e| format!("Failed to get current executable path: {}", e))?;
+        .map_err(|e| format!("Failed to get current executable path: {e}"))?;
 
     let mut cmd = std::process::Command::new(&exe);
     cmd.args(["--tectonic-compile", &work_dir.to_string_lossy(), main_file])
@@ -538,7 +604,7 @@ fn toolchain_env_path(binary: &Path) -> String {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            format!("{}:{}", texbin, current_path)
+            format!("{texbin}:{current_path}")
         }
     }
 }
@@ -1013,19 +1079,24 @@ pub fn detect_texlive() -> TexliveStatus {
     }
 }
 
-pub async fn compile_latex(
+pub(crate) struct CompileInputs {
+    pub project_dir: String,
+    pub main_file: String,
+    pub backend: Option<CompilerBackend>,
+    pub engine: Option<TexEngine>,
+    pub installation: Option<String>,
+    pub root_folder: Option<String>,
+}
+
+pub(crate) async fn compile_latex(
     window: crate::host::WindowContext,
     state: &LatexCompilerState,
-    project_dir: String,
-    main_file: String,
-    backend: Option<CompilerBackend>,
-    engine: Option<TexEngine>,
+    inputs: CompileInputs,
     diagnostics: u64,
-    installation: Option<String>,
     snapshot_path: Option<String>,
     compilation_id: Option<String>,
-    root_folder: Option<String>,
 ) -> Result<Vec<u8>, CompileFailure> {
+    let project_dir = inputs.project_dir.clone();
     // The RPC can be cancelled when its window closes, but spawn_blocking
     // compiler work cannot. Keep the backend future (and its project lock)
     // alive until the process finishes, as the workspace MCP already does.
@@ -1034,18 +1105,10 @@ pub async fn compile_latex(
     let id = compilation_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let owner = window.id.clone();
     let operation = state.operations.register(&owner, &project_dir, &id, CancellationToken::new())?;
+    let return_bytes = snapshot_path.is_none();
     let task = tokio::spawn(async move {
-        let result = compile_latex_selected(
-            &app,
-            &state,
-            project_dir.clone(),
-            main_file,
-            backend,
-            engine,
-            installation,
-            snapshot_path,
-            operation.clone(),
-            root_folder,
+        let result = compile_latex_published(
+            &app, &state, inputs, snapshot_path, operation.clone(),
         ).await;
         let cancelled = state.operations.finish(&owner, &project_dir, &id, &operation, result.as_ref().err().map(|e| e.message.as_str()));
         if cancelled && !result.as_ref().err().is_some_and(|error| error.message.starts_with(compile_process::CLEANUP_FAILED)) {
@@ -1060,20 +1123,11 @@ pub async fn compile_latex(
     window
         .emit(&format!("__channel:{diagnostics}"), result.diagnostics)
         .map_err(|error| error.to_string())?;
-    Ok(result.pdf_bytes)
-}
-
-pub async fn compile_latex_bytes(
-    app: &crate::host::ServiceContext,
-    state: &LatexCompilerState,
-    project_dir: String,
-    main_file: String,
-    backend: Option<CompilerBackend>,
-    engine: Option<TexEngine>,
-    operation: Arc<Operation>,
-    root_folder: Option<String>,
-) -> Result<CompiledLatex, CompileFailure> {
-    compile_latex_selected(app, state, project_dir, main_file, backend, engine, None, None, operation, root_folder).await
+    if return_bytes {
+        Ok(result.pdf.bytes().await?)
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 pub(crate) fn compilation_directory(source_dir: &Path, root_folder: Option<&str>, main_file: &str) -> Result<(PathBuf, String), String> {
@@ -1096,18 +1150,14 @@ pub(crate) fn compilation_directory(source_dir: &Path, root_folder: Option<&str>
     Ok((directory, main.to_string_lossy().into_owned()))
 }
 
-async fn compile_latex_selected(
+pub(crate) async fn compile_latex_published(
     app: &crate::host::ServiceContext,
     state: &LatexCompilerState,
-    project_dir: String,
-    main_file: String,
-    backend: Option<CompilerBackend>,
-    engine: Option<TexEngine>,
-    installation: Option<String>,
+    inputs: CompileInputs,
     snapshot_path: Option<String>,
     operation: Arc<Operation>,
-    root_folder: Option<String>,
 ) -> Result<CompiledLatex, CompileFailure> {
+    let CompileInputs { project_dir, main_file, backend, engine, installation, root_folder } = inputs;
     operation.check()?;
     // Acquire semaphore permit (non-blocking)
     let _permit = state
@@ -1120,7 +1170,7 @@ async fn compile_latex_selected(
         _ = operation.token.cancelled() => return Err(compile_process::CANCELLED.to_string().into()),
         guard = crate::project_storage::COMPILATION_STORAGE_GATE.read() => guard,
     };
-    let storage = resolve_project_storage(&app, &project_dir)?;
+    let storage = resolve_project_storage(app, &project_dir)?;
 
     // Acquire per-project lock to prevent concurrent compilations on the same build dir.
     let project_lock = {
@@ -1153,34 +1203,22 @@ async fn compile_latex_selected(
     let is_reuse = work_dir.exists();
 
     {
-        let work_dir = work_dir.clone();
+        let cache_dir = storage.cache_dir.clone();
         let project_dir = project_dir.clone();
         let cancelled = operation.token.clone();
         let sync_result = tokio::task::spawn_blocking(move || {
-            if is_reuse {
-                sync_source_files_inner(Path::new(&project_dir), &work_dir, true, &cancelled)
-                    .map_err(|e| format!("Failed to sync project: {}", e))
-            } else {
-                std::fs::create_dir_all(&work_dir)
-                    .map_err(|e| format!("Failed to create build dir: {}", e))?;
-                copy_dir_recursive_inner(Path::new(&project_dir), &work_dir, true, &cancelled)
-                    .map_err(|e| format!("Failed to copy project: {}", e))
-            }
+            stage_inputs(Path::new(&project_dir), &cache_dir, &cancelled)
+                .map_err(|e| format!("Failed to stage project: {e}"))
         })
         .await
-        .map_err(|e| format!("File sync task panicked: {}", e))?;
+        .map_err(|e| format!("File sync task panicked: {e}"))?;
         operation.check()?;
         sync_result?;
     }
 
     eprintln!(
-        "[latex] +{:.0}ms {} ({}, backend={})",
+        "[latex] +{:.0}ms stage inputs ({}, backend={})",
         t0.elapsed().as_millis(),
-        if is_reuse {
-            "sync source files"
-        } else {
-            "full copy"
-        },
         if is_reuse { "reuse" } else { "first build" },
         match backend {
             CompilerBackend::Latexmk => "latexmk",
@@ -1194,7 +1232,7 @@ async fn compile_latex_selected(
     let (work_dir, main_file) = compilation_directory(&source_dir, root_folder.as_deref(), &main_file)?;
 
     // Remove stale PDF so a failed compile doesn't return the previous result.
-    let pdf_path = work_dir.join(format!("{}.pdf", main_file_name));
+    let pdf_path = work_dir.join(format!("{main_file_name}.pdf"));
     let _ = std::fs::remove_file(&pdf_path);
     // Published maps live in immutable snapshots. A new PDF must never be
     // paired with a map left by an earlier or cancelled engine run.
@@ -1202,15 +1240,14 @@ async fn compile_latex_selected(
         let _ = std::fs::remove_file(work_dir.join(format!("{main_file_name}.{extension}")));
     }
     // Clear the previous root log so diagnostics cannot come from an older run.
-    let log_path = work_dir.join(format!("{}.log", main_file_name));
+    let log_path = work_dir.join(format!("{main_file_name}.log"));
     let _ = std::fs::remove_file(&log_path);
 
     // Verify the main TeX file exists before attempting compilation
     let main_tex_path = work_dir.join(&main_file);
     if !main_tex_path.exists() {
         return Err(format!(
-            "Compilation failed\n\nNo .tex file found: \"{}\". Create a document.tex or main.tex file to compile.",
-            main_file
+            "Compilation failed\n\nNo .tex file found: \"{main_file}\". Create a document.tex or main.tex file to compile."
         ).into());
     }
 
@@ -1250,7 +1287,7 @@ async fn compile_latex_selected(
             (result, used, actual_engine)
         })
         .await
-        .map_err(|e| format!("Compilation task panicked: {}", e))?;
+        .map_err(|e| format!("Compilation task panicked: {e}"))?;
         latexmk_engine = used_engine;
         actual_engine = ran_engine;
         eprintln!(
@@ -1271,7 +1308,7 @@ async fn compile_latex_selected(
             (result, actual_engine)
         })
         .await
-        .map_err(|e| format!("Compilation task panicked: {}", e))?;
+        .map_err(|e| format!("Compilation task panicked: {e}"))?;
         actual_engine = ran_engine;
         eprintln!(
             "[latex] +{:.0}ms tectonic done (ok={})",
@@ -1300,7 +1337,7 @@ async fn compile_latex_selected(
         CompilerBackend::Tectonic => "Tectonic".to_string(),
     };
 
-    let log_path = work_dir.join(format!("{}.log", main_file_name));
+    let log_path = work_dir.join(format!("{main_file_name}.log"));
 
     // Handle "No pages of output" — retry with \AtEndDocument{\null} injection (Tectonic only).
     if matches!(backend, CompilerBackend::Tectonic) && !pdf_path.exists() {
@@ -1330,7 +1367,7 @@ async fn compile_latex_selected(
             Ok::<bool, String>(false)
         })
         .await
-        .map_err(|e| failure(format!("Retry prep panicked: {}", e)))?
+        .map_err(|e| failure(format!("Retry prep panicked: {e}")))?
         .map_err(failure)?;
 
         operation.check()?;
@@ -1340,7 +1377,7 @@ async fn compile_latex_selected(
                 compile_with_tectonic_subprocess(&work_dir_clone, &main_file_clone, &mut None, &cancelled)
             })
             .await
-            .map_err(|e| failure(format!("Retry task panicked: {}", e)))?;
+            .map_err(|e| failure(format!("Retry task panicked: {e}")))?;
             if let Err(error) = &retry_result {
                 if error.starts_with(compile_process::CLEANUP_FAILED) {
                     state.blocked_projects.lock().await.insert(storage.project_id.clone(), error.clone());
@@ -1358,29 +1395,32 @@ async fn compile_latex_selected(
     operation.check()?;
 
     if pdf_path.exists() {
-        let pdf_path_clone = pdf_path.clone();
         let snapshot_work_dir = work_dir.clone();
         let snapshot_name = main_file_name.clone();
         let snapshot_cache = storage.cache_dir.clone();
-        let (pdf_bytes, pdf_size, output) = tokio::task::spawn_blocking(move || {
+        let (pdf, pdf_size) = tokio::task::spawn_blocking(move || {
             let output = tempfile::Builder::new().prefix("latex-published-").tempdir_in(snapshot_cache)?;
+            let mut budget = u64::MAX;
             for extension in ["pdf", "synctex", "synctex.gz"] {
                 let name = format!("{snapshot_name}.{extension}");
                 let source = snapshot_work_dir.join(&name);
-                if source.exists() { std::fs::copy(source, output.path().join(name))?; }
+                if extension == "pdf" || source.exists() {
+                    crate::private_files::materialize_isolated_file(&source, &output.path().join(name), &mut budget)?;
+                }
             }
+            let pdf = PublishedPdf {
+                pdf_path: output.path().join(format!("{snapshot_name}.pdf")),
+                _output: Arc::new(output),
+            };
+            let size = pdf.pdf_path.metadata()?.len();
             if let Some(destination) = snapshot_path {
-                let size = std::fs::copy(&pdf_path_clone, destination)?;
-                Ok((Vec::new(), size, output))
-            } else {
-                let bytes = std::fs::read(&pdf_path_clone)?;
-                let size = bytes.len() as u64;
-                Ok::<_, std::io::Error>((bytes, size, output))
+                pdf.snapshot(Path::new(&destination))?;
             }
+            Ok::<_, std::io::Error>((pdf, size))
         })
             .await
-            .map_err(|e| failure(format!("PDF read task panicked: {}", e)))?
-            .map_err(|e| failure(format!("Failed to read PDF: {}", e)))?;
+            .map_err(|e| failure(format!("PDF publication task panicked: {e}")))?
+            .map_err(|e| failure(format!("Failed to publish PDF: {e}")))?;
         eprintln!(
             "[latex] +{:.0}ms total (reuse={}, backend={}) pdf_size={}KB",
             t0.elapsed().as_millis(),
@@ -1399,14 +1439,15 @@ async fn compile_latex_selected(
         let mut builds = state.last_builds.lock().await;
         let mut published = state.published_builds.lock().await;
         operation.publish(|| {
-            let build = BuildInfo { work_dir, source_dir, main_file_name, output: Arc::new(output) };
+            let build = BuildInfo { work_dir, source_dir, main_file_name, output: pdf._output.clone() };
             builds.insert(project_dir.clone(), build.clone());
             published.push_back((operation.identity.clone(), build));
             while published.len() > 128 { published.pop_front(); }
         })?;
         Ok(CompiledLatex {
             actual_engine,
-            pdf_bytes,
+            pdf,
+            pdf_size,
             diagnostics,
         })
     } else {
@@ -1431,44 +1472,46 @@ async fn compile_latex_selected(
         Err(CompileFailure {
             code: "compile_failed",
             actual_engine,
-            message: format!("Compilation failed ({})\n\n{}", backend_label, msg),
+            message: format!("Compilation failed ({backend_label})\n\n{msg}"),
             diagnostics,
         })
     }
+}
+
+/// Page rendering uses the latest publication owned by this window, even
+/// if a second window has since compiled the same project.
+pub(crate) async fn latest_window_pdf(
+    state: &LatexCompilerState,
+    window_id: &str,
+    project_dir: &str,
+) -> Option<PublishedPdf> {
+    state.published_builds.lock().await.iter().rev()
+        .find(|((owner, project, _), _)| owner == window_id && project == project_dir)
+        .map(|(_, build)| build.pdf())
 }
 
 pub async fn get_compiled_pdf(
     state: &LatexCompilerState,
     project_dir: String,
 ) -> Result<Vec<u8>, String> {
-    let build = {
-        let builds = state.last_builds.lock().await;
-        let build = builds
-            .get(&project_dir)
-            .ok_or("No compiled PDF is available for this project")?;
-        build.clone()
-    };
-
-    let pdf_bytes = tokio::task::spawn_blocking(move || std::fs::read(build.output.path().join(format!("{}.pdf", build.main_file_name))))
-        .await
-        .map_err(|error| format!("PDF read task panicked: {error}"))?
-        .map_err(|error| format!("Failed to read compiled PDF: {error}"))?;
-    Ok(pdf_bytes)
+    let pdf = state.last_builds.lock().await.get(&project_dir)
+        .ok_or("No compiled PDF is available for this project")?.pdf();
+    pdf.bytes().await
 }
 
 fn read_synctex_data(synctex_gz: &Path, synctex_plain: &Path) -> Result<String, String> {
     if synctex_gz.exists() {
         let compressed =
-            std::fs::read(&synctex_gz).map_err(|e| format!("Failed to read synctex.gz: {}", e))?;
+            std::fs::read(synctex_gz).map_err(|e| format!("Failed to read synctex.gz: {e}"))?;
         let mut decoder = flate2::read::GzDecoder::new(&compressed[..]);
         let mut data = String::new();
         decoder
             .read_to_string(&mut data)
-            .map_err(|e| format!("Failed to decompress synctex: {}", e))?;
+            .map_err(|e| format!("Failed to decompress synctex: {e}"))?;
         Ok::<_, String>(data)
     } else if synctex_plain.exists() {
-        std::fs::read_to_string(&synctex_plain)
-            .map_err(|e| format!("Failed to read synctex: {}", e))
+        std::fs::read_to_string(synctex_plain)
+            .map_err(|e| format!("Failed to read synctex: {e}"))
     } else {
         Err("No synctex data found. Recompile with synctex enabled.".to_string())
     }
@@ -1582,7 +1625,7 @@ pub async fn synctex_edit(
             .ok_or_else(|| "Could not resolve source location".to_string())
     })
     .await
-    .map_err(|e| format!("Synctex task panicked: {}", e))??;
+    .map_err(|e| format!("Synctex task panicked: {e}"))??;
 
     let file = relative_synctex_path(&build.source_dir, &work_dir.join(&file).to_string_lossy());
 
@@ -1646,8 +1689,8 @@ pub async fn synctex_view(
 
     let output = tokio::task::spawn_blocking(move || { let _published_output = published_output; cmd.output() })
         .await
-        .map_err(|e| format!("Synctex view task panicked: {}", e))?
-        .map_err(|e| format!("Failed to launch synctex: {}", e))?;
+        .map_err(|e| format!("Synctex view task panicked: {e}"))?
+        .map_err(|e| format!("Failed to launch synctex: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2373,12 +2416,13 @@ Postamble:
         assert_eq!(dir, PathBuf::from("/cache/project/latex-build"));
     }
 
-    // --- copy_dir_recursive integration tests ---
+    // --- LaTeX input staging ---
 
     #[test]
-    fn test_copy_dir_recursive_nested() {
+    fn test_stage_inputs_nested() {
         let src = tempfile::tempdir().unwrap();
-        let dst = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let dst = persistent_build_dir(cache.path());
 
         // Create nested structure
         std::fs::create_dir_all(src.path().join("sub").join("deep")).unwrap();
@@ -2397,107 +2441,110 @@ Postamble:
         )
         .unwrap();
 
-        copy_dir_recursive(src.path(), dst.path()).unwrap();
+        stage_inputs(src.path(), cache.path(), &CancellationToken::new()).unwrap();
 
         assert_eq!(
-            std::fs::read_to_string(dst.path().join("top.tex")).unwrap(),
+            std::fs::read_to_string(dst.join("top.tex")).unwrap(),
             "top"
         );
         assert_eq!(
-            std::fs::read_to_string(dst.path().join("sub").join("mid.tex")).unwrap(),
+            std::fs::read_to_string(dst.join("sub").join("mid.tex")).unwrap(),
             "mid"
         );
-        assert!(!dst.path().join("comments.json").exists());
-        assert!(!dst.path().join("comments-agents.json").exists());
+        assert!(!dst.join("comments.json").exists());
+        assert!(!dst.join("comments-agents.json").exists());
         assert_eq!(
-            std::fs::read_to_string(dst.path().join("sub").join("comments.json")).unwrap(),
+            std::fs::read_to_string(dst.join("sub").join("comments.json")).unwrap(),
             "nested project data"
         );
         assert_eq!(
-            std::fs::read_to_string(dst.path().join("sub").join("deep").join("bottom.tex"))
+            std::fs::read_to_string(dst.join("sub").join("deep").join("bottom.tex"))
                 .unwrap(),
             "bottom"
         );
     }
 
     #[test]
-    fn test_copy_dir_recursive_skips_hidden_dirs() {
+    fn test_stage_inputs_skips_hidden_dirs() {
         let src = tempfile::tempdir().unwrap();
-        let dst = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let dst = persistent_build_dir(cache.path());
 
         std::fs::create_dir_all(src.path().join(".git")).unwrap();
         std::fs::write(src.path().join(".git").join("config"), "secret").unwrap();
         std::fs::write(src.path().join("main.tex"), "doc").unwrap();
 
-        copy_dir_recursive(src.path(), dst.path()).unwrap();
+        stage_inputs(src.path(), cache.path(), &CancellationToken::new()).unwrap();
 
-        assert!(dst.path().join("main.tex").exists());
-        assert!(!dst.path().join(".git").exists(), ".git should be skipped");
+        assert!(dst.join("main.tex").exists());
+        assert!(!dst.join(".git").exists(), ".git should be skipped");
     }
 
     #[test]
-    fn test_copy_dir_recursive_empty_subdir() {
+    fn test_stage_inputs_empty_subdir() {
         let src = tempfile::tempdir().unwrap();
-        let dst = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let dst = persistent_build_dir(cache.path());
 
         std::fs::create_dir_all(src.path().join("empty_sub")).unwrap();
         std::fs::write(src.path().join("a.tex"), "a").unwrap();
 
-        copy_dir_recursive(src.path(), dst.path()).unwrap();
+        stage_inputs(src.path(), cache.path(), &CancellationToken::new()).unwrap();
 
-        assert!(dst.path().join("empty_sub").exists());
-        assert!(dst.path().join("empty_sub").is_dir());
+        assert!(dst.join("empty_sub").exists());
+        assert!(dst.join("empty_sub").is_dir());
     }
 
-    // --- sync_source_files integration tests ---
-
     #[test]
-    fn test_sync_source_files_copies_sources() {
+    fn test_stage_inputs_copies_sources() {
         let src = tempfile::tempdir().unwrap();
-        let dst = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let dst = persistent_build_dir(cache.path());
 
         std::fs::write(src.path().join("main.tex"), "doc").unwrap();
         std::fs::write(src.path().join("refs.bib"), "bib").unwrap();
         std::fs::write(src.path().join("style.sty"), "sty").unwrap();
 
-        sync_source_files(src.path(), dst.path()).unwrap();
+        stage_inputs(src.path(), cache.path(), &CancellationToken::new()).unwrap();
 
         assert_eq!(
-            std::fs::read_to_string(dst.path().join("main.tex")).unwrap(),
+            std::fs::read_to_string(dst.join("main.tex")).unwrap(),
             "doc"
         );
         assert_eq!(
-            std::fs::read_to_string(dst.path().join("refs.bib")).unwrap(),
+            std::fs::read_to_string(dst.join("refs.bib")).unwrap(),
             "bib"
         );
         assert_eq!(
-            std::fs::read_to_string(dst.path().join("style.sty")).unwrap(),
+            std::fs::read_to_string(dst.join("style.sty")).unwrap(),
             "sty"
         );
     }
 
     #[test]
-    fn test_sync_source_files_skips_artifacts() {
+    fn test_stage_inputs_skips_artifacts() {
         let src = tempfile::tempdir().unwrap();
-        let dst = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let dst = persistent_build_dir(cache.path());
 
         std::fs::write(src.path().join("main.tex"), "doc").unwrap();
         std::fs::write(src.path().join("main.aux"), "aux").unwrap();
         std::fs::write(src.path().join("main.log"), "log").unwrap();
         std::fs::write(src.path().join("main.synctex.gz"), "sync").unwrap();
 
-        sync_source_files(src.path(), dst.path()).unwrap();
+        stage_inputs(src.path(), cache.path(), &CancellationToken::new()).unwrap();
 
-        assert!(dst.path().join("main.tex").exists());
-        assert!(!dst.path().join("main.aux").exists());
-        assert!(!dst.path().join("main.log").exists());
-        assert!(!dst.path().join("main.synctex.gz").exists());
+        assert!(dst.join("main.tex").exists());
+        assert!(!dst.join("main.aux").exists());
+        assert!(!dst.join("main.log").exists());
+        assert!(!dst.join("main.synctex.gz").exists());
     }
 
     #[test]
-    fn test_sync_source_files_recursive_and_skips_hidden() {
+    fn test_stage_inputs_recursive_and_skips_hidden() {
         let src = tempfile::tempdir().unwrap();
-        let dst = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let dst = persistent_build_dir(cache.path());
 
         std::fs::create_dir_all(src.path().join("chapters")).unwrap();
         std::fs::create_dir_all(src.path().join(".catalex")).unwrap();
@@ -2511,60 +2558,153 @@ Postamble:
         .unwrap();
         std::fs::write(src.path().join(".catalex").join("data"), "data").unwrap();
 
-        sync_source_files(src.path(), dst.path()).unwrap();
+        stage_inputs(src.path(), cache.path(), &CancellationToken::new()).unwrap();
 
         assert_eq!(
-            std::fs::read_to_string(dst.path().join("chapters").join("ch1.tex")).unwrap(),
+            std::fs::read_to_string(dst.join("chapters").join("ch1.tex")).unwrap(),
             "ch1"
         );
-        assert!(!dst.path().join("comments.json").exists());
+        assert!(!dst.join("comments.json").exists());
         assert_eq!(
-            std::fs::read_to_string(dst.path().join("chapters").join("comments.json")).unwrap(),
+            std::fs::read_to_string(dst.join("chapters").join("comments.json")).unwrap(),
             "nested project data"
         );
-        assert!(!dst.path().join("chapters").join("ch1.aux").exists());
-        assert!(!dst.path().join(".catalex").exists());
+        assert!(!dst.join("chapters").join("ch1.aux").exists());
+        assert!(!dst.join(".catalex").exists());
     }
 
-    // --- sync_source_files copies figure PDFs ---
-
     #[test]
-    fn test_sync_source_files_copies_figure_pdfs() {
+    fn test_stage_inputs_copies_figure_pdfs() {
         // .pdf files (e.g. figures) must be synced — they are NOT artifacts.
         // The output PDF is managed by compile_latex (explicit remove_file).
         let src = tempfile::tempdir().unwrap();
-        let dst = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let dst = persistent_build_dir(cache.path());
 
         std::fs::create_dir_all(src.path().join("figures")).unwrap();
         std::fs::write(src.path().join("main.tex"), "doc").unwrap();
         std::fs::write(src.path().join("figures").join("chart.pdf"), "pdf figure").unwrap();
 
-        sync_source_files(src.path(), dst.path()).unwrap();
+        stage_inputs(src.path(), cache.path(), &CancellationToken::new()).unwrap();
 
-        assert!(dst.path().join("main.tex").exists());
+        assert!(dst.join("main.tex").exists());
         assert_eq!(
-            std::fs::read_to_string(dst.path().join("figures").join("chart.pdf")).unwrap(),
+            std::fs::read_to_string(dst.join("figures").join("chart.pdf")).unwrap(),
             "pdf figure"
         );
     }
 
     #[test]
-    fn test_sync_source_files_overwrites_changed_tex_content() {
+    fn test_stage_inputs_overwrites_changed_tex_content() {
         // Regression: when a user empties a file, sync must overwrite
         // the old content in the build dir with the empty content.
         let src = tempfile::tempdir().unwrap();
-        let dst = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let dst = persistent_build_dir(cache.path());
 
         // Old content in build dir
-        std::fs::write(dst.path().join("main.tex"), "old content").unwrap();
+        std::fs::create_dir(&dst).unwrap();
+        std::fs::write(dst.join("main.tex"), "old content").unwrap();
         // User emptied the file
         std::fs::write(src.path().join("main.tex"), "").unwrap();
 
-        sync_source_files(src.path(), dst.path()).unwrap();
+        stage_inputs(src.path(), cache.path(), &CancellationToken::new()).unwrap();
 
         assert_eq!(
-            std::fs::read_to_string(dst.path().join("main.tex")).unwrap(),
+            std::fs::read_to_string(dst.join("main.tex")).unwrap(),
             ""
         );
+    }
+
+    #[test]
+    fn staging_reuse_excludes_internal_files_and_prunes_only_owned_inputs() {
+        use std::fs;
+        let project = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let work = persistent_build_dir(cache.path());
+        let root = project.path();
+        let cancel = CancellationToken::new();
+        for dir in ["paper", "fig/deep", ".prism", "node_modules", "paper/target", "dist"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let excluded = [".git", ".prism/a", "node_modules/b", "paper/target/c", "dist/d",
+            "comments.json", "paper/main.aux", "paper/main.bbl", "paper/main.fls",
+            "paper/main.fdb_latexmk", "paper/main.synctex.gz", "paper/main.log"];
+        for name in excluded {
+            fs::write(root.join(name), "excluded").unwrap();
+        }
+        fs::write(root.join("paper/main.tex"), r"\includegraphics{../fig/deep/chart.pdf}").unwrap();
+        fs::write(root.join("paper/main.pdf"), "source").unwrap();
+        let figure = "fig/deep/chart.pdf";
+        fs::write(root.join(figure), "chart").unwrap();
+        for _ in 0..2 {
+            stage_inputs(root, cache.path(), &cancel).unwrap();
+            for name in excluded {
+                assert!(!work.join(name).exists(), "{name}");
+            }
+            let (cwd, main) = compilation_directory(&work, Some("paper"), "paper/main.tex").unwrap();
+            assert_eq!(main, "main.tex");
+            assert_eq!(fs::read(cwd.join("../fig/deep/chart.pdf")).unwrap(), b"chart");
+            assert!(!work.join("latex-staged-inputs.json").exists());
+        }
+        let generated = ["paper/main.aux", "paper/main.bbl", "paper/main.fls",
+            "paper/main.fdb_latexmk", "paper/main.pdf", "paper/external.dat"];
+        for name in generated {
+            fs::write(work.join(name), "generated").unwrap();
+        }
+        fs::remove_dir_all(root.join("fig")).unwrap();
+        fs::remove_file(root.join("paper/main.pdf")).unwrap();
+        fs::write(root.join("paper/main.tex"), "changed").unwrap();
+        cancel.cancel();
+        assert_eq!(stage_inputs(root, cache.path(), &cancel).unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        assert!(work.join(figure).exists());
+        stage_inputs(root, cache.path(), &CancellationToken::new()).unwrap();
+        assert!(!work.join("fig").exists());
+        assert_eq!(fs::read(work.join("paper/main.tex")).unwrap(), b"changed");
+        for name in generated {
+            assert_eq!(fs::read(work.join(name)).unwrap(), b"generated");
+        }
+    }
+
+    #[test]
+    fn staging_clones_or_copies_once_and_never_shares_edits() {
+        use crate::private_files::{FORCE_COPY, hash_reads};
+        use std::fs;
+        for force in [false, true] {
+            let project = tempfile::tempdir().unwrap();
+            let cache = tempfile::tempdir().unwrap();
+            let source = project.path().join("chart.pdf");
+            let target = persistent_build_dir(cache.path()).join("chart.pdf");
+            fs::write(&source, vec![7; 65536]).unwrap();
+            FORCE_COPY.set(force);
+            for _ in 0..2 {
+                stage_inputs(project.path(), cache.path(), &CancellationToken::new()).unwrap();
+            }
+            FORCE_COPY.set(false);
+            #[cfg(target_os = "macos")]
+            assert_eq!(crate::private_files::private_size(&target), if force { 65536 } else { 0 });
+            assert_eq!(hash_reads(&source), usize::from(force || !cfg!(target_os = "macos")));
+            fs::write(&target, "edit").unwrap();
+            assert_eq!(fs::read(&source).unwrap(), vec![7; 65536]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_never_prunes_through_a_replaced_directory() {
+        use std::fs;
+        let project = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let work = persistent_build_dir(cache.path());
+        let moved = cache.path().join("moved");
+        let cancel = CancellationToken::new();
+        fs::create_dir(project.path().join("dir")).unwrap();
+        fs::write(project.path().join("dir/input.tex"), "original").unwrap();
+        stage_inputs(project.path(), cache.path(), &cancel).unwrap();
+        fs::rename(work.join("dir"), &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, work.join("dir")).unwrap();
+        fs::remove_dir_all(project.path().join("dir")).unwrap();
+        stage_inputs(project.path(), cache.path(), &cancel).unwrap();
+        assert_eq!(fs::read(moved.join("input.tex")).unwrap(), b"original");
     }
 }

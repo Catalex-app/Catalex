@@ -75,7 +75,7 @@ struct VerificationPdf {
     window_id: String,
     project_path: String,
     request_id: String,
-    bytes: Vec<u8>,
+    pdf: crate::latex::PublishedPdf,
 }
 
 impl VerificationServiceState {
@@ -88,10 +88,10 @@ impl VerificationServiceState {
     }
 
     // Consume the exact result once. Never fall back to another build's PDF.
-    pub async fn take_pdf(&self, window_id: &str, project_path: &str, request_id: &str) -> Option<Vec<u8>> {
+    pub async fn take_pdf(&self, window_id: &str, project_path: &str, request_id: &str) -> Option<crate::latex::PublishedPdf> {
         let mut pdfs = self.compile_pdfs.lock().await;
         let index = pdfs.iter().position(|pdf| pdf.window_id == window_id && pdf.project_path == project_path && pdf.request_id == request_id)?;
-        pdfs.remove(index).map(|pdf| pdf.bytes)
+        pdfs.remove(index).map(|entry| entry.pdf)
     }
 }
 
@@ -504,15 +504,19 @@ async fn compile(
     let app = window.service.clone();
     let compiler_state = window.service.latex
         .clone();
-    let compile_result = crate::latex::compile_latex_bytes(
+    let compile_result = crate::latex::compile_latex_published(
         &app,
         &compiler_state,
-        project_path.to_string(),
-        context.target_path.clone(),
-        Some(context.backend),
-        if context.auto_engine { None } else { Some(context.engine) },
+        crate::latex::CompileInputs {
+            project_dir: project_path.to_string(),
+            main_file: context.target_path.clone(),
+            backend: Some(context.backend),
+            engine: (!context.auto_engine).then_some(context.engine),
+            installation: None,
+            root_folder: Some(context.root_folder.clone()),
+        },
+        None,
         operation.clone(),
-        Some(context.root_folder.clone()),
     ).await;
     let stopped = compiler_state.operations.finish(&window.id, project_path, &request_id, &operation,
         compile_result.as_ref().err().map(|e| e.message.as_str()));
@@ -526,7 +530,7 @@ async fn compile(
         .as_ref()
         .map(|result| result.diagnostics.clone())
         .unwrap_or_else(|error| error.diagnostics.clone());
-    let (success_value, payload, event_error, pdf_bytes) = match compile_result {
+    let (success_value, payload, event_error, pdf) = match compile_result {
         Ok(result) => {
             let payload = json!({
                 "status": "success",
@@ -537,10 +541,10 @@ async fn compile(
                 "engine": engine,
                 "actualEngine": result.actual_engine,
                 "durationMs": duration_ms,
-                "pdfBytes": result.pdf_bytes.len(),
+                "pdfBytes": result.pdf_size,
                 "diagnostics": result.diagnostics
             });
-            (true, payload, None, Some(result.pdf_bytes))
+            (true, payload, None, Some(result.pdf))
         },
         Err(error) => {
             let actual_engine = error.actual_engine;
@@ -576,12 +580,12 @@ async fn compile(
     }
 
     if !cancelled.is_cancelled() && !compilation_cancelled {
-        if let Some(bytes) = pdf_bytes {
+        if let Some(pdf) = pdf {
             state.save_pdf(VerificationPdf {
                 window_id: window.id.clone(),
                 project_path: project_path.to_string(),
                 request_id: request_id.clone(),
-                bytes,
+                pdf,
             }).await;
         }
     }
@@ -1148,17 +1152,26 @@ mod tests {
     async fn pdf_results_are_request_scoped_consumable_and_bounded() {
         let state = VerificationServiceState::default();
         for index in 0..=MAX_PENDING_COMPILE_PDFS {
+            let output = tempfile::tempdir().unwrap();
+            let pdf_path = output.path().join("preview.pdf");
+            std::fs::write(&pdf_path, [index as u8]).unwrap();
             state.save_pdf(VerificationPdf {
                 window_id: "window".into(), project_path: "/project".into(),
-                request_id: index.to_string(), bytes: vec![index as u8],
+                request_id: index.to_string(),
+                pdf: crate::latex::PublishedPdf { _output: Arc::new(output), pdf_path },
             }).await;
         }
-        assert_eq!(state.take_pdf("window", "/project", "0").await, None);
-        assert_eq!(state.take_pdf("other", "/project", "1").await, None);
-        assert_eq!(state.take_pdf("window", "/other", "1").await, None);
-        assert_eq!(state.take_pdf("window", "/project", "1").await, Some(vec![1]));
-        assert_eq!(state.take_pdf("window", "/project", "1").await, None);
-        assert_eq!(state.take_pdf("window", "/project", "2").await, Some(vec![2]));
+        assert!(state.take_pdf("window", "/project", "0").await.is_none());
+        assert!(state.take_pdf("other", "/project", "1").await.is_none());
+        assert!(state.take_pdf("window", "/other", "1").await.is_none());
+        let pdf = state.take_pdf("window", "/project", "1").await.unwrap();
+        let copy = tempfile::tempdir().unwrap();
+        let path = copy.path().join("snapshot.pdf");
+        pdf.snapshot(&path).unwrap();
+        std::fs::write(&path, [42]).unwrap();
+        assert_eq!(pdf.bytes().await.unwrap(), [1]);
+        assert!(state.take_pdf("window", "/project", "1").await.is_none());
+        assert_eq!(state.take_pdf("window", "/project", "2").await.unwrap().bytes().await.unwrap(), [2]);
     }
 
     #[test]

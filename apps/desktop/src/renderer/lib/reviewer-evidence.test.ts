@@ -1,7 +1,13 @@
 import { readFileSync } from "node:fs";
 import * as mupdf from "mupdf";
 import { describe, expect, it, vi } from "vitest";
-import { locatePdfQuote, locateReviewEvidence } from "./reviewer-evidence";
+import {
+  locatePdfQuote,
+  locateReviewEvidence,
+  prepareReviewPaper,
+  prepareReviewFiles,
+} from "./reviewer-evidence";
+import { openPdfSource, releasePdfSource } from "./mupdf/pdf-source";
 import { getMupdfClient } from "./mupdf/mupdf-client";
 import { getOrOpenDocument } from "./mupdf/pdf-doc-cache";
 import { extractStructuredText } from "./mupdf/structured-text";
@@ -9,6 +15,12 @@ import type { StructuredTextData, StructuredTextLine } from "./mupdf/types";
 
 vi.mock("./mupdf/mupdf-client");
 vi.mock("./mupdf/pdf-doc-cache");
+vi.mock("./desktop/fs", () => ({ exists: async () => true }));
+vi.mock("./mupdf/pdf-source", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./mupdf/pdf-source")>()),
+  openPdfSource: vi.fn(),
+  releasePdfSource: vi.fn(),
+}));
 
 function line(text: string, y: number): StructuredTextLine {
   return {
@@ -44,6 +56,105 @@ const page = (...lines: StructuredTextLine[]): StructuredTextData => ({
   blocks: [{ type: "text", bbox: { x: 0, y: 0, w: 200, h: 300 }, lines }],
 });
 const size = { width: 200, height: 300 };
+
+describe("review PDF extraction", () => {
+  function setup() {
+    const client = {
+      openDocument: vi.fn().mockResolvedValue(42),
+      closeDocument: vi.fn().mockResolvedValue(undefined),
+      countPages: vi.fn().mockResolvedValue(1),
+      getPageText: vi.fn().mockResolvedValue(page(line("first", 10))),
+    };
+    vi.mocked(getMupdfClient).mockReturnValue(
+      client as unknown as ReturnType<typeof getMupdfClient>,
+    );
+    vi.mocked(openPdfSource).mockImplementation(async (path) => ({
+      kind: "file",
+      id: path,
+      url: `file://${path}`,
+      byteLength: 123,
+      fingerprint: path,
+    }));
+    vi.mocked(releasePdfSource).mockClear();
+    return client;
+  }
+
+  it("keeps just page text, reuses valid papers and releases owned snapshots", async () => {
+    const client = setup();
+    client.countPages.mockResolvedValue(2);
+    const first = page(line("first", 10), line("second", 20));
+    client.getPageText
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(async () => {
+        // Simulate a worker reusing the previous structured text buffer.
+        first.blocks.length = 0;
+        return page(line("last", 10));
+      });
+    const source = await openPdfSource("/valid/main.pdf");
+    const paper = await prepareReviewPaper("/valid", "main.pdf", source);
+    expect(paper.pages).toEqual([
+      { page: 1, text: "first\nsecond" },
+      { page: 2, text: "last" },
+    ]);
+    expect(releasePdfSource).not.toHaveBeenCalled();
+    expect(await prepareReviewPaper("/valid", "main.pdf")).toBe(paper);
+    expect(client.getPageText.mock.calls).toEqual([
+      [42, 0],
+      [42, 1],
+    ]);
+    expect(client.closeDocument).toHaveBeenCalledExactlyOnceWith(42);
+    expect(releasePdfSource).toHaveBeenCalledExactlyOnceWith(source);
+  });
+
+  it("rejects the combined page count before reading any overflowing paper text", async () => {
+    const client = setup();
+    client.countPages.mockResolvedValueOnce(1).mockResolvedValueOnce(2000);
+    await expect(
+      prepareReviewFiles("/pages", ["main.pdf", "extra.pdf"]),
+    ).rejects.toThrow("2,000-page limit");
+    expect(client.getPageText).toHaveBeenCalledExactlyOnceWith(42, 0);
+    expect(client.closeDocument).toHaveBeenCalledTimes(2);
+    expect(releasePdfSource).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects a single oversized page before loading any later pages", async () => {
+    const client = setup();
+    client.countPages.mockResolvedValueOnce(2);
+    client.getPageText.mockResolvedValueOnce(
+      page({ ...line("", 10), text: "x".repeat(2_000_001) }),
+    );
+    await expect(prepareReviewPaper("/large", "main.pdf")).rejects.toThrow(
+      "UTF-8 limit",
+    );
+    expect(client.getPageText).toHaveBeenCalledExactlyOnceWith(42, 0);
+    expect(client.closeDocument).toHaveBeenCalledExactlyOnceWith(42);
+    expect(releasePdfSource).toHaveBeenCalledTimes(1);
+  });
+
+  it("charges cached UTF-8 bytes, stopping on the first overflowing page and discarding partial papers", async () => {
+    const client = setup();
+    client.getPageText.mockResolvedValueOnce(
+      page({ ...line("", 10), text: "é".repeat(999_999) }),
+    );
+    await prepareReviewPaper("/bytes", "main.pdf");
+    client.countPages.mockResolvedValueOnce(3);
+    client.getPageText.mockResolvedValueOnce(page(line("é", 10)));
+    await expect(
+      prepareReviewFiles("/bytes", ["main.pdf", "extra.pdf"]),
+    ).rejects.toThrow("UTF-8 limit");
+    expect(client.getPageText.mock.calls).toEqual([
+      [42, 0],
+      [42, 0],
+      [42, 1],
+    ]);
+    expect(client.closeDocument).toHaveBeenCalledTimes(2);
+    expect(releasePdfSource).toHaveBeenCalledTimes(3);
+    expect((await prepareReviewPaper("/bytes", "extra.pdf")).pages).toEqual([
+      { page: 1, text: "first" },
+    ]);
+    expect(client.openDocument).toHaveBeenCalledTimes(3);
+  });
+});
 
 describe("review PDF evidence", () => {
   it("anchors real paper text to bounded glyph rectangles, without LaTeX source", () => {

@@ -33,6 +33,7 @@ import {
   createDirectory,
   join,
   LARGE_FILE_THRESHOLD,
+  TextFileTooLarge,
   type ProjectFileType,
   exists,
 } from "@/lib/project-files";
@@ -393,8 +394,10 @@ async function loadProjectTree(rootPath: string): Promise<{
         try {
           projectFile.diskContent = await readTexFileContent(file.absolutePath);
           projectFile.content = normalizeDocumentText(projectFile.diskContent);
-        } catch {
-          projectFile.content = "";
+        } catch (error) {
+          if (error instanceof TextFileTooLarge)
+            projectFile.fileSize = error.size;
+          else projectFile.content = "";
         }
       }
     }
@@ -2466,8 +2469,12 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
                   updated.absolutePath,
                 );
                 updated.content = normalizeDocumentText(updated.diskContent);
-              } catch {
-                /* keep previous content */
+              } catch (error) {
+                if (error instanceof TextFileTooLarge) {
+                  updated.fileSize = error.size;
+                  updated.content = undefined;
+                  updated.diskContent = undefined;
+                }
               }
             }
           }
@@ -2496,8 +2503,8 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
           try {
             pf.diskContent = await readTexFileContent(pf.absolutePath);
             pf.content = normalizeDocumentText(pf.diskContent);
-          } catch {
-            /* skip unreadable */
+          } catch (error) {
+            if (error instanceof TextFileTooLarge) pf.fileSize = error.size;
           }
         } else if (
           pf.type === "image" &&
@@ -2956,9 +2963,19 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
             : f,
         ),
       }));
-    } catch {
+    } catch (error) {
       set((s) => ({
-        files: s.files.map((f) => (f.id === id ? { ...f, content: "" } : f)),
+        files: s.files.map((f) => {
+          if (
+            f.absolutePath !== file.absolutePath ||
+            f.content !== undefined ||
+            f.isDirty
+          )
+            return f;
+          return error instanceof TextFileTooLarge
+            ? { ...f, fileSize: error.size }
+            : { ...f, content: "" };
+        }),
       }));
     }
   },

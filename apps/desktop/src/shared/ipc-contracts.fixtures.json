@@ -20,6 +20,10 @@
       "commentWarning": null
     }
   },
+  "compiledPdf": {
+    "command": "get_compiled_pdf_snapshot",
+    "args": { "requestId": "verify-1" }
+  },
   "compile": {
     "command": "compile_latex_snapshot",
     "args": {

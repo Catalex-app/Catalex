@@ -4,7 +4,11 @@ import { FileTextIcon, LoaderCircleIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { invoke } from "@/lib/desktop/core";
 import { getFileType } from "@/lib/project-files";
-import { readFile } from "@/lib/desktop/fs";
+import {
+  openPdfSource,
+  releasePdfSource,
+  type PdfSource,
+} from "@/lib/mupdf/pdf-source";
 import type { ProjectFile } from "@/stores/document-store";
 import { ImagePreview } from "./editor/image-preview";
 import { PdfPreview } from "./preview/pdf-preview";
@@ -50,7 +54,7 @@ function CurrentPdfAsset({ file }: { file: ProjectFile }) {
   const fileKey = JSON.stringify([file.absolutePath, file.diskModifiedAt]);
   const [result, setResult] = useState<{
     key: string;
-    bytes: Uint8Array;
+    source: PdfSource;
   } | null>(null);
   const [error, setError] = useState<{ key: string; message: string } | null>(
     null,
@@ -59,13 +63,18 @@ function CurrentPdfAsset({ file }: { file: ProjectFile }) {
 
   useEffect(() => {
     let canceled = false;
+    let opened: PdfSource | null = null;
     setError(null);
     setResult(null);
-    void readFile(file.absolutePath)
-      .then((bytes) => {
-        if (canceled) return;
-        if (!bytes.byteLength) throw new Error("The PDF file is empty.");
-        setResult({ key: fileKey, bytes });
+    void openPdfSource(file.absolutePath)
+      .then((source) => {
+        if (canceled) return releasePdfSource(source);
+        if (!source.byteLength) {
+          releasePdfSource(source);
+          throw new Error("The PDF file is empty.");
+        }
+        opened = source;
+        setResult({ key: fileKey, source });
       })
       .catch((cause) => {
         if (!canceled)
@@ -76,17 +85,18 @@ function CurrentPdfAsset({ file }: { file: ProjectFile }) {
       });
     return () => {
       canceled = true;
+      releasePdfSource(opened);
     };
   }, [file.absolutePath, fileKey, retry]);
 
-  const bytes = result?.key === fileKey ? result.bytes : null;
+  const pdf = result?.key === fileKey ? result.source : null;
   const currentError = error?.key === fileKey ? error.message : null;
   const metadata = <CurrentAssetMetadata file={file} />;
-  if (bytes) {
+  if (pdf) {
     return (
       <PdfPreview
         key={fileKey}
-        standalonePdfData={bytes}
+        standalonePdfData={pdf}
         standaloneRootFileId={`current-asset:${file.absolutePath}`}
         isolatedSnapshot
         aiEnabled={false}

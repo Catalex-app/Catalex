@@ -12,6 +12,7 @@ import type {
 import {
   openPdfSource,
   pdfOpenArgument,
+  releasePdfSource,
   type PdfSource,
 } from "@/lib/mupdf/pdf-source";
 
@@ -28,7 +29,11 @@ export interface ReviewRect {
   height: number;
 }
 
-const extracted = new Map<string, ReviewPaper>();
+// Keep the aggregate limits in sync with reviewer_agent::validate_paper_files.
+const MAX_PAGES = 2_000;
+const MAX_TEXT_BYTES = 2_000_000;
+const encoder = new TextEncoder();
+const extracted = new Map<string, { paper: ReviewPaper; bytes: number }>();
 const keyFor = (root: string, file: string) => JSON.stringify([root, file]);
 
 async function reviewPdfFingerprint(snapshot: PdfSource) {
@@ -48,39 +53,74 @@ async function reviewPdfFingerprint(snapshot: PdfSource) {
   ).join("");
 }
 
+type ReviewBudget = { pages: number; bytes: number };
+
+function countPages(used: ReviewBudget, count: number) {
+  used.pages += count;
+  if (used.pages > MAX_PAGES)
+    throw new Error(
+      `Review PDFs exceed the ${MAX_PAGES.toLocaleString("en-US")}-page limit.`,
+    );
+}
+
+function countBytes(used: ReviewBudget, bytes: number) {
+  used.bytes += bytes;
+  if (used.bytes > MAX_TEXT_BYTES)
+    throw new Error(
+      `Review text exceeds the ${MAX_TEXT_BYTES.toLocaleString("en-US")}-byte UTF-8 limit.`,
+    );
+}
+
 /** Read one immutable byte snapshot: text, geometry and identity stay together. */
 export async function prepareReviewPaper(
   projectRoot: string,
   file: string,
   source?: PdfSource,
+  used: ReviewBudget = { pages: 0, bytes: 0 },
 ): Promise<ReviewPaper> {
   const snapshot = source ?? (await openPdfSource(`${projectRoot}/${file}`));
-  const documentRevision = await reviewPdfFingerprint(snapshot);
-  const key = keyFor(projectRoot, file);
-  const cached = extracted.get(key);
-  if (cached?.documentRevision === documentRevision) return cached;
-  const client = getMupdfClient();
-  const doc = await client.openDocument(pdfOpenArgument(snapshot));
   try {
-    const sizes = await client.getAllPageSizes(doc);
-    const pages: StructuredTextData[] = [];
-    for (let index = 0; index < sizes.length; index++)
-      pages.push(await client.getPageText(doc, index));
-    const paper: ReviewPaper = {
-      file,
-      documentRevision,
-      pages: pages.map((data, index) => ({
-        page: index + 1,
-        text: data.blocks
+    const documentRevision = await reviewPdfFingerprint(snapshot);
+    const key = keyFor(projectRoot, file);
+    const cached = extracted.get(key);
+    if (cached?.paper.documentRevision === documentRevision) {
+      countPages(used, cached.paper.pages.length);
+      countBytes(used, cached.bytes);
+      return cached.paper;
+    }
+    const client = getMupdfClient();
+    const doc = await client.openDocument(pdfOpenArgument(snapshot));
+    try {
+      const count = await client.countPages(doc);
+      countPages(used, count);
+      const startBytes = used.bytes;
+      const pages: ReviewPaper["pages"] = [];
+      for (let index = 0; index < count; index++) {
+        const data = await client.getPageText(doc, index);
+        const text = data.blocks
           .flatMap((block) => block.lines.map((line) => line.text))
-          .join("\n"),
-      })),
-    };
-    if (extracted.size >= 4) extracted.delete(extracted.keys().next().value!);
-    extracted.set(key, paper);
-    return paper;
+          .join("\n");
+        // UTF-8 needs at least one byte per UTF-16 code unit. Reject very
+        // large pages without allocating another page-sized byte buffer.
+        countBytes(
+          used,
+          text.length > MAX_TEXT_BYTES - used.bytes
+            ? text.length
+            : encoder.encode(text).length,
+        );
+        pages.push({ page: index + 1, text });
+      }
+      const bytes = used.bytes - startBytes;
+      if (!bytes) throw new Error(`No text found in ${file}.`);
+      const paper = { file, documentRevision, pages };
+      if (extracted.size >= 4) extracted.delete(extracted.keys().next().value!);
+      extracted.set(key, { paper, bytes });
+      return paper;
+    } finally {
+      await client.closeDocument(doc);
+    }
   } finally {
-    await client.closeDocument(doc);
+    if (!source) releasePdfSource(snapshot);
   }
 }
 
@@ -90,10 +130,11 @@ export async function prepareReviewFiles(
 ): Promise<ReviewPaper[]> {
   const [main, ...supporting] = files;
   if (!main) throw new Error("Choose the files to review first.");
-  const papers = [await prepareReviewPaper(projectRoot, main)];
+  const used = { pages: 0, bytes: 0 };
+  const papers = [await prepareReviewPaper(projectRoot, main, undefined, used)];
   for (const file of supporting) {
     if (await exists(`${projectRoot}/${file}`))
-      papers.push(await prepareReviewPaper(projectRoot, file));
+      papers.push(await prepareReviewPaper(projectRoot, file, undefined, used));
   }
   return papers;
 }
