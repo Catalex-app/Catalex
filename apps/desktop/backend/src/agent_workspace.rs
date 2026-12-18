@@ -1,5 +1,6 @@
 use crate::host::ServiceContext;
 use crate::project_storage;
+use crate::private_files::{file_digest, file_identity, DigestKind, FileIdentityStamp};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -130,32 +131,125 @@ pub struct AgentWorkspacePreview {
 
 use crate::text_merge::ConflictSegment;
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewProjectState {
     revision: String,
     git_pending: bool,
 }
 
-/// Review is bound to the whole source project, not just proposed file paths.
-/// Git index entries omit stat-cache data so a read-only status refresh is harmless.
-pub fn review_project_state(project_root: String) -> Result<ReviewProjectState, String> {
-    let root = Path::new(&project_root);
+const REVIEW_ATTEMPTS: usize = 3;
+
+type ReviewStamps = BTreeMap<String, FileIdentityStamp>;
+
+#[derive(Debug)]
+struct ReviewScan {
+    stamps: ReviewStamps,
+    files_hash: Sha1,
+    state: ReviewProjectState,
+}
+
+type ReviewBatch = Arc<OnceLock<Result<Arc<ReviewScan>, String>>>;
+
+#[derive(Default)]
+struct ReviewQueue {
+    running: Mutex<()>,
+    next: Mutex<Option<ReviewBatch>>,
+}
+
+impl ReviewQueue {
+    fn request(&self) -> Result<ReviewBatch, String> {
+        let mut next = self.next.lock().map_err(|_| "Review queue unavailable")?;
+        Ok(next.get_or_insert_with(ReviewBatch::default).clone())
+    }
+
+    fn run(&self, batch: ReviewBatch, root: &Path) -> Result<Arc<ReviewScan>, String> {
+        batch.get_or_init(|| {
+            let _running = self.running.lock().map_err(|_| "Review scan unavailable")?;
+            // Close admission before touching any files. Requests arriving during
+            // this scan share one follow-up, never a result predating the request.
+            self.next.lock().map_err(|_| "Review queue unavailable")?.take();
+            scan_review_files(root).map(Arc::new)
+        }).clone()
+    }
+}
+
+fn review_scan(project_root: &str) -> Result<Arc<ReviewScan>, String> {
+    static QUEUES: OnceLock<Mutex<HashMap<PathBuf, Arc<ReviewQueue>>>> = OnceLock::new();
+    let root = fs::canonicalize(project_root).map_err(|_| "The source project is unavailable")?;
     if !root.is_dir() {
         return Err("The source project is unavailable".into());
     }
-    let mut hash = Sha1::new();
-    let mut files = BTreeMap::new();
-    visit_inventory(root, root, &mut |path, file| {
-        files.insert(path, (file.digest, file.mode));
+    let queue = QUEUES.get_or_init(Mutex::default).lock()
+        .map_err(|_| "Review queues unavailable")?
+        .entry(root.clone()).or_default().clone();
+    queue.run(queue.request()?, &root)
+}
+
+pub fn review_project_state(project_root: String) -> Result<ReviewProjectState, String> {
+    Ok(review_scan(&project_root)?.state.clone())
+}
+
+fn review_stamps(root: &Path) -> Result<ReviewStamps, String> {
+    let mut stamps = BTreeMap::new();
+    visit_inventory_paths(root, root, &mut |relative, path| {
+        stamps.insert(relative, file_identity(path).map_err(|e| e.to_string())?);
         Ok(())
     })?;
-    for (path, (digest, mode)) in files {
+    Ok(stamps)
+}
+
+fn hash_review_files(root: &Path) -> Result<(ReviewStamps, Sha1), String> {
+    let mut files = BTreeMap::new();
+    visit_inventory_paths(root, root, &mut |relative, path| {
+        files.insert(relative, file_digest(path, DigestKind::Sha1)?);
+        Ok(())
+    })?;
+    let mut hash = Sha1::new();
+    let mut stamps = BTreeMap::new();
+    for (path, (stamp, digest)) in files {
         hash.update(path.as_bytes());
         hash.update([0]);
         hash.update(digest.as_bytes());
-        hash.update(mode.to_le_bytes());
+        hash.update(stamp.git_mode().to_le_bytes());
+        stamps.insert(path, stamp);
     }
+    Ok((stamps, hash))
+}
+
+fn scan_review_files(root: &Path) -> Result<ReviewScan, String> {
+    let lock = project_apply_lock(&root.to_string_lossy())?;
+    for attempt in 1..=REVIEW_ATTEMPTS {
+        let inventory = hash_review_files(root);
+        #[cfg(test)]
+        if let Some(edit) = tests::AFTER_HASH.take() {
+            edit(root);
+        }
+        // Wait for publication even if a file disappeared or changed mid-read.
+        // Each retry drops the guard before walking the project again.
+        let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
+        let (stamps, files_hash) = match inventory {
+            Err(_) if attempt < REVIEW_ATTEMPTS => continue,
+            result => result?,
+        };
+        if review_stamps(root)? != stamps {
+            continue;
+        }
+        let state = review_git_state(root, files_hash.clone())?;
+        return Ok(ReviewScan { stamps, files_hash, state });
+    }
+    Err("The project changed during review. Refresh the review.".into())
+}
+
+// Called with the project locked. Recheck both file identities and Git-only
+// changes before using the unlocked scan for a preview or acceptance.
+fn review_scan_matches(root: &Path, scan: &ReviewScan) -> Result<bool, String> {
+    Ok(review_stamps(root)? == scan.stamps
+        && review_git_state(root, scan.files_hash.clone())? == scan.state)
+}
+
+/// Git index entries omit stat-cache data so a read-only status refresh is harmless.
+fn review_git_state(root: &Path, mut hash: Sha1) -> Result<ReviewProjectState, String> {
     let mut git_pending = false;
     match git2::Repository::discover(root) {
         Ok(repo) => {
@@ -187,13 +281,13 @@ pub fn review_project_state(project_root: String) -> Result<ReviewProjectState, 
     })
 }
 
-fn check_review_project(project_root: &str, expected: &str) -> Result<(), String> {
-    let current = review_project_state(project_root.to_string())
+fn check_review_project(project_root: &str, expected: &str) -> Result<Arc<ReviewScan>, String> {
+    let current = review_scan(project_root)
         .map_err(|error| format!("project_changed: {error}"))?;
-    if current.git_pending || current.revision != expected {
+    if current.state.git_pending || current.state.revision != expected {
         return Err("project_changed: The project changed outside this review".into());
     }
-    Ok(())
+    Ok(current)
 }
 
 pub(crate) fn project_apply_lock(project_root: &str) -> Result<Arc<Mutex<()>>, String> {
@@ -242,33 +336,59 @@ pub fn preview_agent_workspace(
     session_id: String,
     decisions: Option<Vec<AgentWorkspaceDecision>>,
 ) -> Result<AgentWorkspacePreview, String> {
-    let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
-    let lock = project_apply_lock(&project_root)?;
-    let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
-    let _history = crate::history::lock_history_operations();
-    let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
-    let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
-    let mut session = load_project_session(&session_dir, &project_root, &storage)?;
-    // Never while the agent is writing its draft. The review still opens if
-    // this fails; those files then show the version the draft has.
-    if session.status != "active" {
-        if let Err(error) =
-            git_storage::follow_project_in_untouched_files(&session_dir, &mut session)
-        {
-            session.warnings.push(format!(
-                "Files the agent did not change may show an older version: {error}"
-            ));
+    for _ in 0..REVIEW_ATTEMPTS {
+        let scan = review_scan(&project_root)?;
+        #[cfg(test)]
+        if let Some(edit) = tests::BEFORE_PREVIEW_LOCK.take() {
+            edit(Path::new(&project_root));
         }
+        let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
+        let lock = project_apply_lock(&project_root)?;
+        let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
+        let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
+        let _history = crate::history::lock_history_operations();
+        let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
+        let mut session = load_project_session(&session_dir, &project_root, &storage)?;
+        // Never while the agent is writing its draft. The review still opens if
+        // this fails; those files then show the version the draft has.
+        if session.status != "active" {
+            if let Err(error) =
+                git_storage::follow_project_in_untouched_files(&session_dir, &mut session)
+            {
+                session.warnings.push(format!(
+                    "Files the agent did not change may show an older version: {error}"
+                ));
+            }
+        }
+        if review_scan_matches(Path::new(&project_root), &scan)? {
+            return preview_with_revision(
+                &session_dir,
+                session,
+                decisions.as_deref().unwrap_or_default(),
+                scan.state.revision.clone(),
+            );
+        }
+        // Release all guards before requesting a fresh scan.
     }
-    preview_workspace(&session_dir, session, &decisions.unwrap_or_default())
+    Err("The project changed outside this review".into())
 }
 
+#[cfg(test)]
 fn preview_workspace(
     session_dir: &Path,
     session: AgentWorkspaceSession,
     decisions: &[AgentWorkspaceDecision],
 ) -> Result<AgentWorkspacePreview, String> {
-    let project_revision = review_project_state(session.project_root.clone())?.revision;
+    let revision = review_project_state(session.project_root.clone())?.revision;
+    preview_with_revision(session_dir, session, decisions, revision)
+}
+
+fn preview_with_revision(
+    session_dir: &Path,
+    session: AgentWorkspaceSession,
+    decisions: &[AgentWorkspaceDecision],
+    project_revision: String,
+) -> Result<AgentWorkspacePreview, String> {
     let records = reconcile_records(session_dir)?;
     let source_root = Path::new(&session.project_root);
     let source_snapshot =
@@ -462,8 +582,8 @@ pub fn resume_agent_workspace(
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
-    let _history = crate::history::lock_history_operations();
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
+    let _history = crate::history::lock_history_operations();
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     load_project_session(&dir, &project_root, &storage)?;
     resume_workspace(&dir, &project_root, &tab_id, shared_session_id.as_deref())
@@ -514,8 +634,8 @@ pub fn set_agent_workspace_backup(
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
-    let _history = crate::history::lock_history_operations();
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
+    let _history = crate::history::lock_history_operations();
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let mut session = load_project_session(&dir, &project_root, &storage)?;
     if !matches!(session.status.as_str(), "active" | "resume-backup") {
@@ -534,8 +654,8 @@ pub fn inspect_paused_workspace(
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
-    let _history = crate::history::lock_history_operations();
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
+    let _history = crate::history::lock_history_operations();
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let session = load_project_session(&dir, &project_root, &storage)?;
     // The baseline includes editor buffers supplied when this run started.
@@ -588,8 +708,8 @@ pub fn agent_workspace_source_changed(
     session_id: String,
 ) -> Result<bool, String> {
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
-    let _history = crate::history::lock_history_operations();
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
+    let _history = crate::history::lock_history_operations();
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let session = load_project_session(&dir, &project_root, &storage)?;
     let before = git_storage::snapshot(&dir, &session.source_commit)?;
@@ -609,8 +729,8 @@ pub fn reconcile_agent_workspace(
     outcome: String,
 ) -> Result<AgentWorkspaceReconciliation, String> {
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
-    let _history = crate::history::lock_history_operations();
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
+    let _history = crate::history::lock_history_operations();
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     let mut session = load_project_session(&session_dir, &project_root, &storage)?;
     git_storage::checkpoint(&session_dir)?;
@@ -701,14 +821,20 @@ pub fn apply_agent_workspace(
     expected_source_revision: Option<String>,
     expected_project_revision: Option<String>,
 ) -> Result<AgentWorkspaceApplyResult, String> {
+    let scan = expected_project_revision.as_deref()
+        .map(|expected| check_review_project(&project_root, expected)).transpose()?;
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
     let lock = project_apply_lock(&project_root)?;
     let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
-    let _history = crate::history::lock_history_operations();
-    if let Some(expected) = &expected_project_revision {
-        check_review_project(&project_root, expected)?;
-    }
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
+    if let Some(scan) = scan {
+        if !review_scan_matches(Path::new(&project_root), &scan)
+            .map_err(|error| format!("project_changed: {error}"))?
+        {
+            return Err("project_changed: The project changed outside this review".into());
+        }
+    }
+    let _history = crate::history::lock_history_operations();
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     // Finish an interrupted settlement before checking its history marker.
     let previous = load_session(&session_dir)?;
@@ -764,6 +890,24 @@ pub fn apply_agent_workspace(
                         .map(|warning| format!("{warning}\n"))
                         .unwrap_or_default()
                 ))
+            }
+        }
+    }
+    // Settlement is committed. If either inventory read fails or they disagree,
+    // keep the draft with an empty revision so the next review detects drift.
+    let stamps = result.remaining_preview.as_ref()
+        .and_then(|_| review_stamps(Path::new(&project_root)).ok());
+    drop(_history);
+    drop(_guard);
+    drop(_comments);
+    if let (Some(preview), Some(stamps)) = (&mut result.remaining_preview, stamps) {
+        #[cfg(test)]
+        if let Some(edit) = tests::AFTER_SETTLEMENT.take() {
+            edit(Path::new(&project_root));
+        }
+        if let Ok(scan) = review_scan(&project_root) {
+            if scan.stamps == stamps {
+                preview.project_revision.clone_from(&scan.state.revision);
             }
         }
     }
@@ -861,8 +1005,12 @@ fn apply_workspace_with_comments(
     comment_storage: Option<&Path>, session_dir: &Path, project_root: &str,
     decisions: Vec<AgentWorkspaceDecision>, expected_source_revision: Option<String>,
 ) -> Result<AgentWorkspaceApplyResult, String> {
-    apply_workspace_with_role(comment_storage, session_dir, project_root, decisions,
-        expected_source_revision, project_storage::ProjectRole::Author)
+    let mut result = apply_workspace_with_role(comment_storage, session_dir, project_root, decisions,
+        expected_source_revision, project_storage::ProjectRole::Author)?;
+    if let Some(preview) = &mut result.remaining_preview {
+        preview.project_revision = review_project_state(project_root.to_owned())?.revision;
+    }
+    Ok(result)
 }
 
 fn apply_workspace_with_role(
@@ -873,9 +1021,9 @@ fn apply_workspace_with_role(
     expected_source_revision: Option<String>,
     role: project_storage::ProjectRole,
 ) -> Result<AgentWorkspaceApplyResult, String> {
-    let mut session = load_session(&session_dir)?;
-    ensure_session_project(&session, &project_root)?;
-    let mut records = reconcile_records(&session_dir)?;
+    let mut session = load_session(session_dir)?;
+    ensure_session_project(&session, project_root)?;
+    let mut records = reconcile_records(session_dir)?;
     let decisions_by_id: HashMap<_, _> = decisions
         .into_iter()
         .map(|decision| (decision.change_id.clone(), decision))
@@ -885,7 +1033,7 @@ fn apply_workspace_with_role(
     // draft again, so the revision checks below judge its real content.
     if !decided_files_match_draft(session_dir, &records, &decisions_by_id)? {
         git_storage::forget_scan(session_dir);
-        records = reconcile_records(&session_dir)?;
+        records = reconcile_records(session_dir)?;
     }
 
     if role == project_storage::ProjectRole::Reviewer {
@@ -953,10 +1101,10 @@ fn apply_workspace_with_role(
                 || !decision.resolved_conflict
                 || decision.delete_file
                 || decision.content.is_none()
-                || !record
+                || record
                     .candidate
                     .as_ref()
-                    .is_some_and(|file| text_content(&file.bytes).is_some()))
+                    .is_none_or(|file| text_content(&file.bytes).is_none()))
         {
             return Err("Partial review requires an explicit reviewed text result".into());
         }
@@ -1079,7 +1227,7 @@ fn apply_workspace_with_role(
     if !conflicts.is_empty() {
         session.status = "conflict".to_string();
         session.updated_at = now_millis();
-        save_session(&session_dir, &session)?;
+        save_session(session_dir, &session)?;
         return Ok(AgentWorkspaceApplyResult {
             comment_patches: Vec::new(),
             remaining_preview: None,
@@ -1136,7 +1284,7 @@ fn apply_workspace_with_role(
         &operations,
         comment_storage,
     )?;
-    let changed_paths = git_storage::apply_settlement_files(&session_dir)?;
+    let changed_paths = git_storage::apply_settlement_files(session_dir)?;
     let comment_warning = git_storage::recover_settlement(session_dir, &mut session)?;
     let mut comment_patches = before_comments.zip(comment_storage).and_then(|(before, storage)| {
         crate::comments::stored_document_comments(storage, &comment_paths).ok().map(|after| crate::comments::document_comment_notifications(before, after))
@@ -1158,7 +1306,8 @@ fn apply_workspace_with_role(
     let remaining_preview = if session.status == "settled" {
         None
     } else {
-        Some(preview_workspace(session_dir, session.clone(), &[])?)
+        // The caller fills in the revision after releasing the publication locks.
+        Some(preview_with_revision(session_dir, session.clone(), &[], String::new())?)
     };
     Ok(AgentWorkspaceApplyResult {
         comment_patches,
@@ -1177,10 +1326,11 @@ pub fn discard_agent_workspace(
     session_id: String,
 ) -> Result<(), String> {
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
-    let _history = crate::history::lock_history_operations();
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
+    let _history = crate::history::lock_history_operations();
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
     if !session_dir.exists() {
+        drop(_history);
         project_storage::cleanup_missing_draft_storage(&app, &storage);
         return Ok(());
     }
@@ -1196,6 +1346,7 @@ pub fn discard_agent_workspace(
             session_dir.display()
         )
     })?;
+    drop(_history);
     project_storage::cleanup_missing_draft_storage(&app, &storage);
     Ok(())
 }
@@ -1267,9 +1418,10 @@ pub fn list_agent_workspaces(
     project_root: String,
 ) -> Result<Vec<AgentWorkspaceSession>, String> {
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
-    let _history = crate::history::lock_history_operations();
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
+    let _history = crate::history::lock_history_operations();
     if !storage.agent_workspaces_dir.exists() {
+        drop(_history);
         project_storage::cleanup_missing_draft_storage(&app, &storage);
         return Ok(Vec::new());
     }
@@ -1368,6 +1520,7 @@ pub fn list_agent_workspaces(
         }
     }
 
+    drop(_history);
     project_storage::cleanup_missing_draft_storage(&app, &storage);
     sessions.sort_by(|a, b| a.session_id.cmp(&b.session_id));
     sessions.dedup_by(|a, b| a.session_id == b.session_id);
@@ -2092,6 +2245,111 @@ mod tests {
 
     use tempfile::TempDir;
 
+    // Inject a competing write at a precise unlocked boundary on this test's thread.
+    type ReviewEdit = std::cell::Cell<Option<fn(&Path)>>;
+    thread_local! {
+        pub(super) static AFTER_HASH: ReviewEdit = const { ReviewEdit::new(None) };
+        pub(super) static BEFORE_PREVIEW_LOCK: ReviewEdit = const { ReviewEdit::new(None) };
+        pub(super) static AFTER_SETTLEMENT: ReviewEdit = const { ReviewEdit::new(None) };
+    }
+
+    fn review_draft(temp: &TempDir) -> (ServiceContext, String, String) {
+        let source = temp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let root = source.to_str().unwrap().to_owned();
+        let app = crate::host::ServiceState::with_storage(
+            temp.path().join("data"), temp.path().join("cache"), temp.path().join("resources"),
+        );
+        let session = prepare_agent_workspace(
+            app.clone(), root.clone(), "tab".into(), None, "ask".into(), vec![],
+        ).unwrap();
+        for file in ["accepted.tex", "pending.tex"] {
+            fs::write(Path::new(&session.candidate_root).join(file), "proposal").unwrap();
+        }
+        let id = session.session_id;
+        reconcile_agent_workspace(app.clone(), root.clone(), id.clone(), "success".into()).unwrap();
+        (app, root, id)
+    }
+
+    #[test]
+    fn review_scan_retries_drift_during_hashing() {
+        let temp = TempDir::new().unwrap();
+        AFTER_HASH.set(Some(|root| fs::write(root.join("other.tex"), "published").unwrap()));
+        let scan = scan_review_files(temp.path()).unwrap();
+        assert!(scan.stamps.contains_key("other.tex"));
+        assert_eq!(scan.state, scan_review_files(temp.path()).unwrap().state);
+    }
+
+    #[test]
+    fn preview_retries_drift_before_locking_but_apply_rejects_the_old_revision() {
+        let temp = TempDir::new().unwrap();
+        let (app, root, id) = review_draft(&temp);
+        let before = review_project_state(root.clone()).unwrap();
+        BEFORE_PREVIEW_LOCK.set(Some(|root| {
+            fs::write(root.join("other.tex"), "first").unwrap();
+            BEFORE_PREVIEW_LOCK.set(Some(|root| fs::write(root.join("other.tex"), "second").unwrap()));
+        }));
+        let preview = preview_agent_workspace(app.clone(), root.clone(), id.clone(), None).unwrap();
+        assert_eq!(fs::read_to_string(Path::new(&root).join("other.tex")).unwrap(), "second");
+        assert_eq!(preview.project_revision, review_project_state(root.clone()).unwrap().revision);
+        assert_ne!(preview.project_revision, before.revision);
+        let error = apply_agent_workspace(app, root, id, vec![], None, Some(before.revision)).unwrap_err();
+        assert!(error.starts_with("project_changed:"));
+    }
+
+    fn accept_first_file(temp: &TempDir, edit: Option<fn(&Path)>) -> AgentWorkspacePreview {
+        let (app, root, id) = review_draft(temp);
+        let preview = preview_agent_workspace(app.clone(), root.clone(), id.clone(), None).unwrap();
+        let accepted = preview.changes.iter().find(|c| c.file_path == "accepted.tex").unwrap();
+        let decision = AgentWorkspaceDecision {
+            change_id: accepted.id.clone(),
+            accept: true,
+            ..Default::default()
+        };
+        AFTER_SETTLEMENT.set(edit);
+        let result = apply_agent_workspace(
+            app, root, id, vec![decision], Some(preview.source_revision),
+            Some(preview.project_revision),
+        ).unwrap();
+        assert!(result.applied);
+        assert_eq!(result.changed_paths, ["accepted.tex"]);
+        let remaining = result.remaining_preview.unwrap();
+        assert_eq!(remaining.changes.len(), 1);
+        assert_eq!(remaining.changes[0].file_path, "pending.tex");
+        remaining
+    }
+
+    #[test]
+    fn post_settlement_drift_keeps_committed_apply_and_remaining_draft() {
+        let temp = TempDir::new().unwrap();
+        let remaining = accept_first_file(&temp, Some(|root| {
+            fs::write(root.join("pending.tex"), "external").unwrap();
+        }));
+        let root = Path::new(&remaining.session.project_root);
+        assert_eq!(fs::read_to_string(root.join("accepted.tex")).unwrap(), "proposal");
+        assert_eq!(fs::read_to_string(root.join("pending.tex")).unwrap(), "external");
+        assert!(remaining.project_revision.is_empty());
+        assert!(check_review_project(&remaining.session.project_root, &remaining.project_revision).is_err());
+    }
+
+    #[test]
+    fn post_settlement_scan_failure_keeps_the_remaining_draft() {
+        let temp = TempDir::new().unwrap();
+        let remaining = accept_first_file(&temp, Some(|root| {
+            fs::rename(root, root.with_file_name("moved")).unwrap();
+        }));
+        assert_eq!(fs::read_to_string(temp.path().join("moved/accepted.tex")).unwrap(), "proposal");
+        assert!(remaining.project_revision.is_empty());
+    }
+
+    #[test]
+    fn post_settlement_stable_scan_sets_the_remaining_revision() {
+        let temp = TempDir::new().unwrap();
+        let remaining = accept_first_file(&temp, None);
+        let current = review_project_state(remaining.session.project_root).unwrap();
+        assert_eq!(remaining.project_revision, current.revision);
+    }
+
     #[test]
     fn reviewer_round_acceptance_preserves_shared_comments_and_history() {
         let temp = TempDir::new().unwrap();
@@ -2156,6 +2414,61 @@ mod tests {
         let human: serde_json::Value = serde_json::from_str(metadata["human"].as_str().unwrap()).unwrap();
         assert_eq!(human["files"]["summary.md"][0]["text"], "Source note");
         assert_eq!(human["files"]["paper.pdf"][0]["text"], "PDF note");
+    }
+
+    #[test]
+    fn streaming_revision_matches_original_inventory_on_cold_and_warm_scans() {
+        let project = TempDir::new().unwrap();
+        let root = project.path();
+        fs::create_dir(root.join("assets")).unwrap();
+        let binary = root.join("assets/data.bin");
+        fs::write(&binary, vec![0xab; 600_001]).unwrap();
+        fs::File::options().write(true).open(&binary).unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(10)).unwrap();
+        fs::write(root.join("main.tex"), b"Hello!").unwrap();
+        fs::write(root.join("main.aux"), b"ignored").unwrap();
+        let mut original = Sha1::new();
+        for (path, entry) in inventory(root).unwrap() {
+            original.update(path.as_bytes());
+            original.update([0]);
+            original.update(entry.digest.as_bytes());
+            original.update(entry.mode.to_le_bytes());
+        }
+        let expected = format!("{:x}", original.finalize());
+        for _ in 0..2 {
+            let state = review_project_state(root.to_string_lossy().into_owned()).unwrap();
+            assert_eq!(state.revision, expected);
+        }
+    }
+
+    #[test]
+    fn requests_during_review_share_one_fresh_follow_up() {
+        let project = TempDir::new().unwrap();
+        let root = project.path();
+        let path = root.join("main.tex");
+        fs::write(&path, "before").unwrap();
+        let queue = ReviewQueue::default();
+        let first = queue.request().unwrap();
+        let lock = project_apply_lock(root.to_str().unwrap()).unwrap();
+        std::thread::scope(|scope| {
+            // Hold the first scan at publication until the later requests queue.
+            let guard = lock.lock().unwrap();
+            let worker = scope.spawn(|| queue.run(first, root).unwrap());
+            while queue.next.lock().unwrap().is_some() {
+                std::thread::yield_now();
+            }
+            let a = queue.request().unwrap();
+            let b = queue.request().unwrap();
+            drop(guard);
+            let initial = worker.join().unwrap();
+            fs::write(&path, "after").unwrap();
+            let left = scope.spawn(|| queue.run(a, root).unwrap());
+            let right = queue.run(b, root).unwrap();
+            assert!(Arc::ptr_eq(&left.join().unwrap(), &right));
+            assert_ne!(right.state, initial.state);
+            assert!(!review_scan_matches(root, &initial).unwrap());
+            assert_eq!(right.state, review_project_state(root.to_string_lossy().into_owned()).unwrap());
+        });
     }
 
     #[test]

@@ -16,6 +16,7 @@ const PROJECT_METADATA_FILE_NAME: &str = "project.json";
 pub(crate) static COMPILATION_STORAGE_GATE: tokio::sync::RwLock<()> =
     tokio::sync::RwLock::const_new(());
 
+// Order: comments -> project apply -> registry (release before History) -> History.
 static REGISTRY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +265,12 @@ fn known_project_files(data_dir: &Path, role: ProjectRole) -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_HISTORY_LOOKUP: std::cell::Cell<Option<std::sync::Arc<std::sync::Barrier>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn relocate_project_in_roots(
     app_data_dir: &Path,
     from: &str,
@@ -271,12 +278,6 @@ fn relocate_project_in_roots(
     role: ProjectRole,
     force: bool,
 ) -> Result<(Relocation, Vec<String>, String, String), String> {
-    let _guard = REGISTRY_LOCK
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .map_err(|_| {
-            concat!(env!("APP_BRAND_NAME"), " project registry lock is poisoned").to_string()
-        })?;
     let target = canonical_project_path(to)?;
     if !target.is_dir() {
         return Err("The new project folder is not a directory".into());
@@ -291,24 +292,39 @@ fn relocate_project_in_roots(
     }
 
     let registry_path = app_data_dir.join(REGISTRY_FILE_NAME);
-    let mut registry = load_registry(&registry_path)?;
-    if registry.version != STORAGE_SCHEMA_VERSION {
-        return Err("Unsupported project registry version".into());
-    }
-    let repaired = repair_roles_for_paths(app_data_dir, &mut registry, &[&source, &target])?;
-    if registry
-        .projects
-        .iter()
-        .any(|entry| entry.role == role && entry.paths.contains(&target))
-    {
-        return Err("That folder is already a project in this role".into());
-    }
-    let moved = registry
-        .projects
-        .iter()
-        .filter(|entry| entry.role == role && entry.paths.contains(&source))
-        .map(|entry| entry.id.clone())
-        .collect::<Vec<_>>();
+    let registry_lock = REGISTRY_LOCK.get_or_init(|| Mutex::new(()));
+    let snapshot = || {
+        let guard = registry_lock.lock()
+            .map_err(|_| format!("{PRODUCT_NAME} project registry lock is poisoned"))?;
+        let mut registry = load_registry(&registry_path)?;
+        if registry.version != STORAGE_SCHEMA_VERSION {
+            return Err("Unsupported project registry version".into());
+        }
+        let repaired = repair_roles_for_paths(app_data_dir, &mut registry, &[&source, &target])?;
+        if registry
+            .projects
+            .iter()
+            .any(|entry| entry.role == role && entry.paths.contains(&target))
+        {
+            return Err("That folder is already a project in this role".into());
+        }
+        let moved = registry
+            .projects
+            .iter()
+            .filter(|entry| entry.role == role && entry.paths.contains(&source))
+            .map(|entry| entry.id.clone())
+            .collect::<Vec<_>>();
+        Ok::<_, String>((guard, registry, repaired, moved))
+    };
+    // Never wait for History with the registry locked. Discard the first
+    // registry so an unrelated project opened during lookup is preserved.
+    let moved = snapshot()?.3;
+    #[cfg(test)]
+    BEFORE_HISTORY_LOOKUP.with(|hook| {
+        if let Some(barrier) = hook.take() {
+            barrier.wait();
+        }
+    });
     // A renamed or moved folder still has some of the project's files. One with
     // none of them is probably another project, so it needs a deliberate choice.
     let known = moved
@@ -321,6 +337,10 @@ fn relocate_project_in_roots(
         && !known
             .iter()
             .any(|file| Path::new(&target).join(file).exists());
+    let (_guard, mut registry, repaired, current) = snapshot()?;
+    if current != moved {
+        return Err("The project location changed during relocation. Try again.".into());
+    }
     if moved.is_empty() || mismatch {
         if repaired {
             write_json(&registry_path, &registry)?;
@@ -690,14 +710,15 @@ fn promote_legacy_reviewer(
             .map_err(|e| format!("Cannot preserve reviewer manifest: {e}"))?;
     }
     let old_cache = cache.join("projects").join(source_id).join("reviewer");
-    let new_cache = cache.join("projects").join(id).join("reviews");
+    let project_cache = cache.join("projects").join(id);
+    let new_cache = project_cache.join("reviews");
     if old_cache.try_exists().map_err(|e| e.to_string())? {
         if new_cache.try_exists().map_err(|e| e.to_string())? {
             return Err(
                 "Both old and new reviewer caches exist; refusing to overwrite either".into(),
             );
         }
-        fs::create_dir_all(new_cache.parent().unwrap()).map_err(|e| e.to_string())?;
+        fs::create_dir_all(project_cache).map_err(|e| e.to_string())?;
         fs::rename(old_cache, new_cache)
             .map_err(|e| format!("Cannot promote reviewer cache: {e}"))?;
     }
@@ -888,6 +909,41 @@ mod tests {
     use super::*;
     use git2::{Repository, RepositoryInitOptions, Signature};
     use tempfile::TempDir;
+
+    #[test]
+    fn relocation_releases_registry_before_history_and_rechecks_target() {
+        use std::sync::{mpsc, Arc, Barrier};
+        let temp = TempDir::new().unwrap();
+        let data = temp.path().join("data");
+        let cache = temp.path().join("cache");
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&target).unwrap();
+        let source = source.to_str().unwrap();
+        let target = target.to_str().unwrap();
+        let original = resolve_project_storage_in_roots(&data, &cache, source).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let (tx, rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let history = crate::history::lock_history_operations();
+            let relocation = scope.spawn(|| {
+                BEFORE_HISTORY_LOOKUP.with(|hook| hook.set(Some(barrier.clone())));
+                relocate_project_in_roots(&data, source, target, ProjectRole::Author, false)
+            });
+            barrier.wait();
+            // Claim the target while relocation waits for History. Bound the
+            // wait so a regression releases History and fails instead of hanging.
+            scope.spawn(|| {
+                tx.send(resolve_project_storage_in_roots(&data, &cache, target)).unwrap();
+            });
+            let claimed = rx.recv_timeout(std::time::Duration::from_secs(10));
+            drop(history);
+            assert_ne!(claimed.unwrap().unwrap().project_id, original.project_id);
+            assert!(relocation.join().unwrap().unwrap_err().contains("already a project"));
+        });
+        assert_eq!(resolve_project_storage_in_roots(&data, &cache, source).unwrap(), original);
+    }
 
     #[test]
     fn roles_dropped_from_the_registry_are_restored_from_project_metadata() {

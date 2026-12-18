@@ -83,3 +83,6 @@ pub(crate) fn is_recorded_pdf_output(workdir: &Path, path: &Path) -> bool {
             .any(|candidate| expected.is_some() && candidate.canonicalize().ok() == expected)
         })
 }
+
+mod large;
+pub(crate) use large::*;
