@@ -816,9 +816,16 @@ test("Duet stage saves use Author's external change review @release", async ({
     bar.getByRole("button", { name: "Use disk version" }),
   ).toBeVisible();
 
-  await view.editor.fill("Reviewer wording.");
+  const replaceMergeText = async (text: string) => {
+    await view.editor.locator(".cm-line").first().click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.insertText(text);
+    await expect(view.editor.locator(".cm-line")).toHaveText(text);
+  };
+  await replaceMergeText("Reviewer wording.");
   await expect(bar).toBeVisible();
-  await view.editor.fill("Reviewed wording.");
+  await replaceMergeText("Reviewed wording.");
   expect((await stageTextAndDecision(page)).text).toBe(
     "This wording was saved on disk.",
   );

@@ -154,7 +154,6 @@ test("delayed Locate highlights the destination once without per-frame native ma
     .click();
   await page.clock.runFor(700);
   await editorSamples();
-  await page.clock.resume();
   await expect(
     page.locator('[data-navigation-highlight="editor"]'),
   ).toBeInViewport();
@@ -165,10 +164,12 @@ test("delayed Locate highlights the destination once without per-frame native ma
   await saveEvidence(page, test.info().outputPath("located-editor.png"));
 
   const editorHighlight = page.locator('[data-navigation-highlight="editor"]');
+  await page.clock.runFor(1200);
   await expect(editorHighlight).toHaveCount(0);
   await pdf
     .locator('[data-page-number="7"]')
     .dblclick({ position: { x: 110, y: 110 } });
+  await page.clock.runFor(500);
   await expect(editorHighlight).toBeInViewport();
   await expect(page.getByTestId("synctex-edit-calls")).toHaveText(
     String(editsBefore + 2),
@@ -177,6 +178,7 @@ test("delayed Locate highlights the destination once without per-frame native ma
     page,
     test.info().outputPath("double-click-located-editor.png"),
   );
+  await page.clock.resume();
 });
 
 test("reduced motion locates the PDF immediately", async ({ page }) => {
