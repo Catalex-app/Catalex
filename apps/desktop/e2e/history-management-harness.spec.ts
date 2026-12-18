@@ -123,3 +123,38 @@ test("the history panel keeps intermediate versions visible after a restore", as
   await expect(page.getByText("Initial", { exact: true })).toBeVisible();
   await saveEvidence(page, test.info().outputPath("restored-history.png"));
 });
+
+for (const style of ["modern", "classic"]) {
+  for (const theme of ["light", "dark"]) {
+    test(`outside History storage disclosure in ${style} ${theme}`, async ({
+      page,
+    }) => {
+      await page.goto(
+        `/?debug=history-management&outside&style=${style}&theme=${theme}`,
+      );
+      await expect(page.locator("#loading-screen")).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "Manage automatic history" })
+        .click();
+      const dialog = page.getByRole("dialog", {
+        name: "Manage automatic history",
+      });
+      const summary = dialog.locator("summary");
+      await expect(summary).toContainText(
+        "2 files over 12.0 MB outside History · 61.0 MB",
+      );
+      await expect(dialog.getByText("data/results.csv")).toBeHidden();
+      await saveEvidence(dialog, {
+        path: `test-results/storage-${style}-${theme}-collapsed.png`,
+        animations: "disabled",
+      });
+      await summary.click();
+      await expect(dialog.getByText("data/results.csv")).toBeVisible();
+      await expect(dialog.getByText("19.0 MB")).toBeVisible();
+      await saveEvidence(dialog, {
+        path: `test-results/storage-${style}-${theme}-expanded.png`,
+        animations: "disabled",
+      });
+    });
+  }
+}

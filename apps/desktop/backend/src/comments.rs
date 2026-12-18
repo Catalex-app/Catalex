@@ -33,7 +33,7 @@ use std::{
 use tokio::sync::{oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 
-const MAX_BYTES: u64 = 8 * 1024 * 1024;
+use crate::private_files::DEFAULT_LARGE_FILE_LIMIT_BYTES as MAX_BYTES;
 pub type Comments = BTreeMap<String, Vec<Comment>>;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -160,12 +160,14 @@ struct AuthorSnapshot {
     scope: Option<std::collections::BTreeSet<String>>,
 }
 
+type PendingConfirmations = Arc<Mutex<BTreeMap<String, (String, oneshot::Sender<bool>)>>>;
+
 #[derive(Default)]
 pub struct CommentService {
     pdf_requests: pdf::PdfRequests,
     gates: std::sync::Mutex<BTreeMap<PathBuf, std::sync::Weak<Mutex<()>>>>,
     clear_versions: std::sync::Mutex<BTreeMap<String, u64>>,
-    confirmations: Arc<Mutex<BTreeMap<String, (String, oneshot::Sender<bool>)>>>,
+    confirmations: PendingConfirmations,
 }
 
 impl CommentService {
@@ -196,7 +198,7 @@ impl CommentService {
 }
 
 struct ConfirmationGuard {
-    pending: Arc<Mutex<BTreeMap<String, (String, oneshot::Sender<bool>)>>>,
+    pending: PendingConfirmations,
     request_id: String,
 }
 
@@ -286,7 +288,7 @@ pub(crate) struct HistoryComments {
 pub(crate) fn capture_reconciled_history(root: &Path, storage: &Path) -> Result<HistoryComments, String> {
     recovery::recover(root, storage)?;
     paths::recover(root, storage)?;
-    match identity::reconcile(root, storage) {
+    match identity::reconcile_history(root, storage) {
         Ok(_) => capture_history(storage),
         Err(error) if error.starts_with("invalid_comments_file:") => {
             // This also enforces regular-file, size, UTF-8 and I/O checks.
@@ -302,7 +304,7 @@ pub(crate) fn capture_reconciled_history(root: &Path, storage: &Path) -> Result<
             }
             // One malformed author must not let the other author's stale
             // anchors enter history. Reuse the same identity rules in memory.
-            identity::reconcile_snapshots(root, &mut valid)?;
+            identity::reconcile_history_sides(root, &mut valid)?;
             for (agent, side) in authors.into_iter().zip(valid) {
                 let value = if agent { &mut snapshot.agent } else { &mut snapshot.human };
                 if value.is_some() {
@@ -340,6 +342,77 @@ pub(crate) fn validate_history(storage: &Path, snapshot: &HistoryComments) -> Re
         if value.len() as u64 > MAX_BYTES { return Err("Comment path history exceeds storage limit".into()); }
         let changes: Vec<CommentPathChange> = serde_json::from_str(value).map_err(|error| error.to_string())?;
         for change in changes { relative_path(&change.old_path)?; relative_path(&change.new_path)?; }
+    }
+    Ok(())
+}
+
+// Merge logical groups before touching disk. Keep both authors' disconnected
+// groups, anchor sources and counters for paths omitted from the rewind.
+pub(crate) fn preserve_skipped(
+    target: &mut HistoryComments,
+    live: &HistoryComments,
+    skipped: &std::collections::BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    if skipped.is_empty() {
+        return Ok(());
+    }
+    let keep = |key: &str| {
+        skipped.contains(Path::new(key))
+            || key
+                .rsplit_once(" [disconnected ")
+                .is_some_and(|(path, suffix)| {
+                    suffix
+                        .strip_suffix(']')
+                        .is_some_and(|n| n.parse::<usize>().is_ok())
+                        && skipped.contains(Path::new(path))
+                })
+    };
+    let parse = |raw: &Option<String>| -> Result<AuthorSnapshot, String> {
+        raw.as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map(|side| side.unwrap_or_else(store::empty))
+            .map_err(|e| format!("Cannot merge comment history: {e}"))
+    };
+    for (dest, source) in [
+        (&mut target.human, &live.human),
+        (&mut target.agent, &live.agent),
+    ] {
+        if dest == source {
+            continue;
+        }
+        let mut side = parse(dest)?;
+        let current = parse(source)?;
+        side.counter = side.counter.max(current.counter);
+        side.files.retain(|key, _| !keep(key));
+        side.orphaned.retain(|key, _| !keep(key));
+        side.revisions.retain(|key, _| !keep(key));
+        side.orphaned_revisions.retain(|key, _| !keep(key));
+        side.files
+            .extend(current.files.into_iter().filter(|(key, _)| keep(key)));
+        side.orphaned
+            .extend(current.orphaned.into_iter().filter(|(key, _)| keep(key)));
+        side.revisions
+            .extend(current.revisions.into_iter().filter(|(key, _)| keep(key)));
+        side.orphaned_revisions.extend(
+            current
+                .orphaned_revisions
+                .into_iter()
+                .filter(|(key, _)| keep(key)),
+        );
+        let mut ids = std::collections::BTreeSet::new();
+        if side
+            .files
+            .values()
+            .chain(side.orphaned.values())
+            .flatten()
+            .any(|comment| !ids.insert(&comment.id))
+        {
+            return Err("Cannot merge conflicting comment IDs".into());
+        }
+        side.sources.extend(current.sources);
+        identity::prune_sources(&mut side);
+        *dest = Some(serde_json::to_string(&side).map_err(|e| e.to_string())?);
     }
     Ok(())
 }
@@ -569,7 +642,8 @@ fn apply_patch_on(
         .as_ref()
         .or(patch.after.as_ref())
         .is_some_and(|c| c.origin.is_some());
-    let mut snapshot = sides.into_iter().nth(usize::from(agent)).unwrap();
+    let [human, assistant] = sides;
+    let mut snapshot = if agent { assistant } else { human };
     if snapshot
         .orphaned
         .values()
@@ -972,7 +1046,7 @@ fn apply_anchor_batch_on(root: &Path, storage: &Path, db: &store::Connection, pa
             continue;
         }
         let mut patch = patch.clone();
-        let agent = patch.before.as_ref().unwrap().origin.is_some();
+        let agent = patch.before.as_ref().ok_or("Missing previous comment")?.origin.is_some();
         let location = locations.get(&(agent, patch.id.clone()));
         if let Some((path, _)) = location { patch.file_path = path.clone(); }
         relative_path(&patch.file_path)?;
@@ -1102,7 +1176,8 @@ fn replay_patch_on(root: &Path, storage: &Path, db: &store::Connection, patch: C
         .or(patch.after.as_ref())
         .ok_or("Empty comment history entry")?;
     let agent = value.origin.is_some();
-    let mut snapshot = sides.into_iter().nth(usize::from(agent)).unwrap();
+    let [human, assistant] = sides;
+    let mut snapshot = if agent { assistant } else { human };
     if snapshot.orphaned.values().flatten().any(|comment| comment.id == patch.id) {
         return Err("comment_orphaned: original metadata is preserved; this path no longer identifies that file".into());
     }
@@ -1171,7 +1246,7 @@ fn replay_patch_on(root: &Path, storage: &Path, db: &store::Connection, patch: C
             snapshot.counter = next_number(snapshot.counter)?;
             after.number = Some(snapshot.counter);
         }
-        snapshot.counter = snapshot.counter.max(after.number.unwrap());
+        if let Some(number) = after.number { snapshot.counter = snapshot.counter.max(number); }
     }
     let items = snapshot.files.entry(patch.file_path.clone()).or_default();
     items.retain(|c| c.id != patch.id);
@@ -1191,7 +1266,7 @@ fn comment_revision(comment: &Comment) -> String {
     {
         let mut accepted = comment.clone();
         accepted.proposal = None;
-        format!("{:x}", Sha1::digest(serde_json::to_vec(&accepted).unwrap()))
+        format!("{:x}", Sha1::digest(serde_json::to_vec(&accepted).unwrap_or_default()))
     }
 }
 
@@ -1329,7 +1404,7 @@ fn manage_comment_on(root: &Path, storage: &Path, db: &store::Connection, sessio
     if matches.len() != 1 {
         return Err("comment_not_found: expected one comment with this id in this file".into());
     }
-    let before = matches.into_iter().next().unwrap();
+    let before = matches.into_iter().next().ok_or("Missing comment")?;
     if comment_revision(&before) != revision {
         return Err(
             "comment_conflict: comment changed; list comments and reconsider before retrying"
@@ -1472,10 +1547,10 @@ fn authorized_comment(
     let mut original = input.clone();
     original.reviewed_paragraph = None;
     let normal = anchored_comment(source, draft, &original, origin.clone());
-    if normal.is_ok() {
-        return normal;
-    }
-    let error = normal.unwrap_err();
+    let error = match normal {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
     if error.starts_with("invalid_")
         || (source == draft
             && (error.starts_with("ambiguous_passage:")
@@ -1497,7 +1572,7 @@ fn read_document(root: &Path, relative: &Path) -> Result<String, String> {
         .map_err(|_| "missing_document: document does not exist".to_string())?;
     let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
     if !path.starts_with(root) || !metadata.is_file() || metadata.len() > MAX_BYTES {
-        return Err("invalid_path: document leaves the project or exceeds 8 MiB".into());
+        return Err("invalid_path: document leaves the project or exceeds the file size limit".into());
     }
     fs::read_to_string(path)
         .map(|text| catalex_document_core::normalize_document_text(&text))
@@ -1509,7 +1584,7 @@ fn passage_offset(source: &str, passage: &str, line_hint: Option<usize>) -> Resu
         let first = source
             .find(passage)
             .ok_or("missing_passage: the exact passage was not found at the requested location")?;
-        let next = first + source[first..].chars().next().unwrap().len_utf8();
+        let next = first + passage.chars().next().map_or(0, char::len_utf8);
         if source[next..].contains(passage) {
             return Err("ambiguous_passage: include more text or a start-line hint".into());
         }
@@ -1530,11 +1605,7 @@ fn passage_offset(source: &str, passage: &str, line_hint: Option<usize>) -> Resu
         .collect();
     match offsets.as_slice() {
         [offset] => Ok(*offset),
-        [] => {
-            return Err(
-                "missing_passage: the exact passage was not found at the requested location".into(),
-            )
-        }
+        [] => Err("missing_passage: the exact passage was not found at the requested location".into()),
         _ => Err("ambiguous_passage: include more text or a start-line hint".into()),
     }
 }
@@ -1702,10 +1773,9 @@ pub async fn confirm_comment_source(
     Err("stale_session: source confirmation expired or belongs to another window".into())
 }
 
-pub async fn create_agent_comment(
+async fn create_agent_comment(
     window: &WindowContext,
-    source_root: &str,
-    draft_root: &str,
+    (source_root, draft_root): (&str, &str),
     tab_id: &str,
     origin: &AgentOrigin,
     args: Value,
@@ -1899,7 +1969,7 @@ fn run_manage_comment(call: crate::workspace_mcp::ToolCall) -> crate::workspace_
 fn run_create_comment(call: crate::workspace_mcp::ToolCall) -> crate::workspace_mcp::ToolFuture {
     Box::pin(async move {
         crate::workspace_mcp::tool_result(
-            create_agent_comment(&call.window, &call.source_root, &call.scope.project_path, &call.tab_id, &call.origin, call.arguments, &call.scope.cancelled, &call.scope.review_choice).await,
+            create_agent_comment(&call.window, (&call.source_root, &call.scope.project_path), &call.tab_id, &call.origin, call.arguments, &call.scope.cancelled, &call.scope.review_choice).await,
         )
     })
 }
@@ -2033,7 +2103,7 @@ mod tests {
             update_project_comment_anchored(window.clone(), stage_root.clone(), new.clone(), text.clone()).await.unwrap_err(),
             update_project_comment_anchors(window.clone(), stage_root.clone(), vec![anchor], text.clone()).await.unwrap_err(),
             replay_project_comment(window.clone(), stage_root.clone(), new.clone()).await.unwrap_err(),
-            create_agent_comment(&window, &stage_root, draft_root, "tab", &origin,
+            create_agent_comment(&window, (&stage_root, draft_root), "tab", &origin,
                 json!({"filePath":"summary.md","passage":text,"text":"Agent note"}), &cancelled, &choice).await.unwrap_err(),
             manage_agent_comment(&window, &stage_root, draft_root, "tab", "edit_comment",
                 json!({"filePath":"summary.md","id":"note","revision":"fixture","text":"Edited note"}), &cancelled).await.unwrap_err(),

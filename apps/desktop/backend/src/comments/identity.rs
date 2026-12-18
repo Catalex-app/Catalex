@@ -45,7 +45,7 @@ pub(super) fn project_source(root: &Path, path: &str) -> Result<Option<String>, 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
-    if !metadata.is_file() || !exact_spelling(root, path) {
+    if !metadata.is_file() || (!is_pdf(&candidate) && metadata.len() > MAX_BYTES) || !exact_spelling(root, path) {
         return Ok(None);
     }
     let canonical_root = fs::canonicalize(root).map_err(|e| e.to_string())?;
@@ -72,7 +72,7 @@ impl<'a> SourceIndex<'a> {
         let mut checkpoints = vec![(0, 0)];
         let mut units = 0;
         for (offset, ch) in text.char_indices() {
-            if units - checkpoints.last().unwrap().1 >= 256 { checkpoints.push((offset, units)); }
+            if units - checkpoints.last().map_or(0, |(_, units)| *units) >= 256 { checkpoints.push((offset, units)); }
             units += ch.len_utf16();
             if ch == '\n' {
                 lines.push((offset + 1, units));
@@ -349,6 +349,32 @@ fn scan(
     }
     Ok(())
 }
+// History must not fingerprint excluded PDFs. Keep their live anchors
+// intact, leaving normal PDF validation to the viewer.
+pub(super) fn reconcile_history(root: &Path, storage: &Path) -> Result<(), String> {
+    let mut sides = read_both(root, storage)?;
+    if reconcile_history_sides(root, &mut sides)?.0 {
+        commit(storage, &sides)?;
+    }
+    Ok(())
+}
+
+pub(super) fn reconcile_history_sides(
+    root: &Path,
+    sides: &mut [AuthorSnapshot],
+) -> Result<(bool, Vec<CommentPathChange>), String> {
+    let known = sides
+        .iter()
+        .flat_map(|s| s.files.keys().cloned())
+        .filter(|path| {
+            !is_pdf(Path::new(path))
+                || !fs::symlink_metadata(root.join(path)).is_ok_and(|m| m.len() > MAX_BYTES)
+        })
+        .collect();
+    reconcile_selected(root, sides, known, &BTreeSet::new())
+}
+
+#[cfg(test)]
 pub(super) fn reconcile(root: &Path, storage: &Path) -> Result<Vec<CommentPathChange>, String> {
     Ok(read_reconciled(root, storage)?.1)
 }
@@ -519,8 +545,8 @@ fn reconcile_selected(
                 let revisions: Vec<_> = current.clone().into_iter().collect();
                 changed |= side.revisions.get(&path) != Some(&revisions);
                 side.revisions.insert(path.clone(), revisions);
-                if let Some(source) = &source {
-                    let rev = current.as_ref().unwrap().0.clone();
+                if let (Some(source), Some(revision)) = (&source, &current) {
+                    let rev = revision.0.clone();
                     // The last disk version is also the fingerprint used to
                     // find this file after an external rename. Anchor versions
                     // can lag it while an editor save is still in flight.
@@ -641,8 +667,7 @@ pub async fn manage_comment_files(
     selection: Vec<FileCommentSelection>,
     author: String,
     action: String,
-    target: String,
-    pdf_anchors: PdfAnchors,
+    (target, pdf_anchors): (String, PdfAnchors),
     preview: bool,
 ) -> Result<Value, String> {
     let _guard = window.service.comments.lock_project(&project_root).await?;
@@ -950,13 +975,13 @@ fn prepare_file_groups(
                     }
                 }
                 for c in side.orphaned.get(&group.path).into_iter().flatten() {
-                    if let Some(source) =
-                        c.anchor_revision.as_ref().and_then(|r| side.sources.get(r))
+                    let Some(anchor) = c.anchor_revision.as_ref() else { continue; };
+                    if let Some(source) = side.sources.get(anchor)
                     {
-                        remember_size(c.anchor_revision.as_ref().unwrap(), source);
+                        remember_size(anchor, source);
                         revisions.insert(
                             reference_hashes
-                                .entry(c.anchor_revision.as_ref().unwrap())
+                                .entry(anchor)
                                 .or_insert_with(|| revision(source))
                                 .clone(),
                         );

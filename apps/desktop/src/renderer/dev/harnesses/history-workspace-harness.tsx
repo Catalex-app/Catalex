@@ -137,6 +137,7 @@ declare global {
       diffRequests: number;
       settledDiffRequests: number;
       restoreRequests: number;
+      outsideReads: number;
       mediaReadRequests: {
         path: string;
         status: "pending" | "succeeded" | "failed";
@@ -194,6 +195,7 @@ function installHistoryWorkspaceMocks() {
     diffRequests: 0,
     settledDiffRequests: 0,
     restoreRequests: 0,
+    outsideReads: 0,
     mediaReadRequests: [],
     settledMediaReadRequests: 0,
     allowMediaReads: () => {
@@ -257,6 +259,7 @@ function installHistoryWorkspaceMocks() {
   if (!internals?.invoke) return;
   const fallbackInvoke = internals.invoke.bind(internals);
   const params = new URLSearchParams(window.location.search);
+  document.documentElement.dataset.uiTheme = params.get("style") ?? "modern";
   const mixedSnapshots: SnapshotInfo[] = [
     ...(params.has("commentCheckpoints")
       ? [
@@ -471,11 +474,24 @@ ${
             new_content: after[filePath] ?? null,
           });
         }
+        if (params.has("outside"))
+          changes.push({
+            file_path: "survey.pdf",
+            status: "modified",
+            outsideHistory: true,
+            old_content: null,
+            new_content: null,
+          });
         return changes;
       } finally {
         harnessState.settledDiffRequests += 1;
       }
     }
+    if (
+      (command === "history_file_bytes" || command === "history_file_at") &&
+      args.filePath === "survey.pdf"
+    )
+      harnessState.outsideReads++;
     if (command === "history_file_bytes") {
       if (args.filePath === "archived.svg") {
         const color = args.snapshotId === "older" ? "#e87932" : "#2563eb";
@@ -489,12 +505,28 @@ ${
       );
     }
     if (command === "history_snapshot_files") {
-      return [
+      const files = [
         ...Object.keys(CONTENTS[String(args.snapshotId)] ?? {}),
         ...(params.has("recordedAssets")
           ? ["archived.svg", "report.pdf", "dataset.zip"]
           : []),
       ];
+      if (!args.includeCoverage || !params.has("outside")) return files;
+      return {
+        files: [...files, "survey.pdf"],
+        fileSizeLimitBytes: 12 * 1024 * 1024,
+        excludedFiles: [
+          {
+            path: "survey.pdf",
+            sizeBytes: 19 * 1024 * 1024,
+            reason: "size_limit",
+          },
+        ],
+        skippedPaths: args.previewRestore
+          ? ["data/results.csv", "survey.pdf"]
+          : [],
+        largeFileCount: 2,
+      };
     }
     if (
       command === "plugin:fs|read_file" &&

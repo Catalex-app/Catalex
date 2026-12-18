@@ -54,7 +54,29 @@ function installHistoryManagementMocks() {
       changed_files: [],
     },
   ];
+  const params = new URLSearchParams(window.location.search);
+  const excludedFiles = params.has("outside")
+    ? [
+        {
+          path: "data/results.csv",
+          sizeBytes: 42 * 1024 * 1024,
+          reason: "size_limit",
+        },
+        {
+          path: "figures/survey.pdf",
+          sizeBytes: 19 * 1024 * 1024,
+          reason: "size_limit",
+        },
+      ]
+    : [];
   let storageInfo: HistoryStorageInfo = {
+    fileSizeLimitBytes: 12 * 1024 * 1024,
+    excludedFiles,
+    excludedFileCount: excludedFiles.length,
+    excludedTotalBytes: excludedFiles.reduce(
+      (total, file) => total + file.sizeBytes,
+      0,
+    ),
     usageBytes: 42 * 1024 * 1024,
     limitBytes: 250 * 1024 * 1024,
     snapshotCount: 14,
@@ -101,6 +123,12 @@ export function HistoryManagementHarness() {
   installHistoryManagementMocks();
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    document.documentElement.classList.toggle(
+      "dark",
+      params.get("theme") === "dark",
+    );
+    document.documentElement.dataset.uiTheme = params.get("style") ?? "modern";
     useHistoryStore.getState().reset();
     useDocumentStore.setState((state) => ({
       ...state,

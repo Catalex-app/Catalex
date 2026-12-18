@@ -1793,3 +1793,43 @@ test("comment checkpoints share automatic label visuals and restrictions", async
     animations: "disabled",
   });
 });
+
+for (const style of ["modern", "classic"]) {
+  for (const theme of ["light", "dark"]) {
+    test(`outside History preview and restore disclosure in ${style} ${theme}`, async ({
+      page,
+    }) => {
+      const dialog = await openHistory(
+        page,
+        `&outside&style=${style}&theme=${theme}`,
+      );
+      await dialog.getByTestId("history-snapshot-older").click();
+      const card = dialog.getByTestId("history-front-card");
+      const file = card.getByTestId("history-file-survey.pdf");
+      await expect(file).toContainText("Outside");
+      await file.click();
+      await expect(card).toContainText("survey.pdf · 19.0 MB");
+      await expect(card).toContainText("Outside History (over 12.0 MB)");
+      await card
+        .getByRole("button", { name: "Restore project version" })
+        .click();
+      const skipped = card.getByRole("button", {
+        name: "2 large files stay unchanged",
+      });
+      await expect(skipped).toBeVisible();
+      await saveEvidence(card, {
+        path: `test-results/rewind-${style}-${theme}.png`,
+        animations: "disabled",
+      });
+      await skipped.click();
+      await expect(
+        page.getByText("data/results.csv", { exact: true }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(
+          () => window.__historyWorkspaceHarness?.outsideReads,
+        ),
+      ).toBe(0);
+    });
+  }
+}

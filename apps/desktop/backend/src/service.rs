@@ -769,6 +769,14 @@ async fn dispatch(
             result(history::git_ignored_paths(argument(&args, "projectRoot")?))
         }),
         "history_snapshot_files" => tokio::task::block_in_place(|| {
+            if args.get("includeCoverage").and_then(Value::as_bool) == Some(true) {
+                return result(history::history_snapshot_coverage(
+                    service.clone(),
+                    argument(&args, "projectRoot")?,
+                    argument(&args, "snapshotId")?,
+                    args.get("previewRestore").and_then(Value::as_bool) == Some(true),
+                ));
+            }
             result(history::history_snapshot_files(
                 service.clone(),
                 argument(&args, "projectRoot")?,
@@ -834,8 +842,10 @@ async fn dispatch(
                 argument(&args, "selection")?,
                 argument(&args, "author")?,
                 argument(&args, "action")?,
-                argument(&args, "target")?,
-                argument::<Option<_>>(&args, "pdfAnchors")?.unwrap_or_default(),
+                (
+                    argument(&args, "target")?,
+                    argument::<Option<_>>(&args, "pdfAnchors")?.unwrap_or_default(),
+                ),
                 argument(&args, "preview")?,
             )
             .await,
@@ -1090,10 +1100,9 @@ pub async fn run() -> Result<(), String> {
                 match serde_json::from_value::<String>(request.args["projectRoot"].clone()) {
                     Ok(root) => reviewer_project::reviewer_context(service.clone(), root),
                     Err(error) => Err(error.to_string()),
-                }.map(|scope| {
+                }.inspect(|scope| {
                     reviewer_sources.insert(request.window_id.clone(), scope.project_root.clone());
                     reviewer_services.insert(request.window_id.clone(), scope.bind(&service, false));
-                    scope
                 })
             };
             let message = match registered {

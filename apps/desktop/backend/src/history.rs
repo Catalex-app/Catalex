@@ -1,10 +1,10 @@
 use git2::{
-    DiffOptions, IndexAddOption, ObjectType, Oid, Repository, RepositoryState, Signature,
+    DiffOptions, ObjectType, Oid, Repository, RepositoryState, Signature,
     StatusOptions,
 };
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::private_files::{DEFAULT_LARGE_FILE_LIMIT_BYTES as FILE_LIMIT, is_large_file, file_identity};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -42,6 +42,10 @@ pub struct HistoryStorageInfo {
     pub limit_bytes: u64,
     pub snapshot_count: u64,
     pub protected_snapshot_count: u64,
+    pub file_size_limit_bytes: u64,
+    pub excluded_file_count: usize,
+    pub excluded_total_bytes: u64,
+    pub excluded_files: Vec<ExcludedFile>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -85,6 +89,12 @@ pub struct FileDiff {
     pub status: String, // "added" | "modified" | "deleted"
     pub old_content: Option<String>,
     pub new_content: Option<String>,
+    #[serde(rename = "outsideHistory")]
+    pub outside_history: bool,
+    #[serde(rename = "oldSizeBytes")]
+    pub old_size_bytes: Option<u64>,
+    #[serde(rename = "newSizeBytes")]
+    pub new_size_bytes: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -221,25 +231,25 @@ pub struct GitBranchInfo {
 
 fn open_repo_at(project_root: &str, paths: &ProjectStoragePaths) -> Result<Repository, String> {
     let repo = Repository::open(&paths.history_dir)
-        .map_err(|e| format!("Failed to open history repo: {}", e))?;
+        .map_err(|e| format!("Failed to open history repo: {e}"))?;
     repo.set_workdir(Path::new(project_root), false)
-        .map_err(|e| format!("Failed to bind history repo to project: {}", e))?;
+        .map_err(|e| format!("Failed to bind history repo to project: {e}"))?;
     // Record names exactly as they are on disk. With case folding, an index
     // updated in place would keep the old name after a case-only rename.
     let mut config = repo
         .config()
-        .map_err(|e| format!("Failed to read history configuration: {}", e))?;
+        .map_err(|e| format!("Failed to read history configuration: {e}"))?;
     if config.get_bool("core.ignorecase").unwrap_or(false) {
         config
             .set_bool("core.ignorecase", false)
-            .map_err(|e| format!("Failed to update history configuration: {}", e))?;
+            .map_err(|e| format!("Failed to update history configuration: {e}"))?;
     }
     Ok(repo)
 }
 
 fn open_project_repo(project_root: &str) -> Result<Repository, String> {
     Repository::discover(project_root)
-        .map_err(|e| format!("Failed to open project git repo: {}", e))
+        .map_err(|e| format!("Failed to open project git repo: {e}"))
 }
 
 fn repository_operation(state: RepositoryState) -> Option<&'static str> {
@@ -318,7 +328,7 @@ fn repository_conflicted_paths(repo: &Repository) -> Result<Vec<String>, String>
         .renames_index_to_workdir(true);
     let statuses = repo
         .statuses(Some(&mut opts))
-        .map_err(|e| format!("Failed to read git conflicts: {}", e))?;
+        .map_err(|e| format!("Failed to read git conflicts: {e}"))?;
     let mut paths: Vec<String> = statuses
         .iter()
         .filter(|entry| entry.status().is_conflicted())
@@ -371,7 +381,7 @@ fn run_git_without_editor(
         .env("GIT_SEQUENCE_EDITOR", "true")
         .args(args)
         .output()
-        .map_err(|e| format!("Failed to run git {:?}: {}", args, e))
+        .map_err(|e| format!("Failed to run git {args:?}: {e}"))
 }
 
 fn parse_overleaf_clone_command(command: &str) -> Result<(String, String), String> {
@@ -452,7 +462,7 @@ fn delta_project_relative_path(
 
 fn default_signature() -> Result<Signature<'static>, String> {
     Signature::now(env!("APP_BRAND_NAME"), "history@catalex.local")
-        .map_err(|e| format!("Failed to create signature: {}", e))
+        .map_err(|e| format!("Failed to create signature: {e}"))
 }
 
 /// Files recorded in a project's latest snapshot, read without its folder.
@@ -470,8 +480,8 @@ pub(crate) fn latest_snapshot_paths(history_dir: &Path) -> Vec<PathBuf> {
     else {
         return Vec::new();
     };
-    tree_history_files(&repo, &tree, history_tracks_assets(&repo, &tree))
-        .map(|files| files.into_keys().collect())
+    snapshot_files(&repo, &tree)
+        .map(|files| files.paths().cloned().collect())
         .unwrap_or_default()
 }
 
@@ -483,11 +493,11 @@ pub(crate) fn record_folder_change(history_dir: &Path, from: &str, to: &str) -> 
         return Ok(());
     }
     let repo = Repository::open(history_dir)
-        .map_err(|e| format!("Failed to open history repo: {}", e))?;
+        .map_err(|e| format!("Failed to open history repo: {e}"))?;
     let Some(parent) = repo.head().ok().and_then(|head| head.peel_to_commit().ok()) else {
         return Ok(());
     };
-    let tree = parent.tree().map_err(|e| format!("Tree error: {}", e))?;
+    let tree = parent.tree().map_err(|e| format!("Tree error: {e}"))?;
     let sig = default_signature()?;
     repo.commit(
         Some("HEAD"),
@@ -497,7 +507,7 @@ pub(crate) fn record_folder_change(history_dir: &Path, from: &str, to: &str) -> 
         &tree,
         &[&parent],
     )
-    .map_err(|e| format!("Failed to record the folder change: {}", e))?;
+    .map_err(|e| format!("Failed to record the folder change: {e}"))?;
     Ok(())
 }
 
@@ -533,7 +543,7 @@ fn label_name(label: &str, oid: Oid) -> String {
     let chunks = encoded
         .as_bytes()
         .chunks(120)
-        .map(|chunk| std::str::from_utf8(chunk).expect("hex is ASCII"))
+        .map(|chunk| String::from_utf8_lossy(chunk))
         .collect::<Vec<_>>()
         .join("/");
     format!("{LABEL_PREFIX}{chunks}/at/{oid}")
@@ -612,26 +622,130 @@ fn has_text_editor_path(path: &Path) -> bool {
 // Stored only in the private snapshot tree, never written into the project.
 const HISTORY_COVERAGE_PATH: &str = ".catalex/history-format";
 const HISTORY_COMMENTS_PATH: &str = ".catalex/comments.json";
-const HISTORY_COVERAGE: &[u8] = b"project-assets-v1\n";
+const HISTORY_COVERAGE: &[u8] = b"project-assets-v2\n";
+const COVERAGE_JSON: &str = ".catalex/coverage.json";
 
-fn is_history_internal_path(path: &Path) -> bool { crate::private_files::internal(path) }
-
-fn history_tracks_assets(repo: &Repository, tree: &git2::Tree<'_>) -> bool {
-    tree.get_path(Path::new(HISTORY_COVERAGE_PATH))
-        .ok()
-        .and_then(|entry| repo.find_blob(entry.id()).ok())
-        .is_some_and(|blob| blob.content() == HISTORY_COVERAGE)
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Outside {
+    size_bytes: u64,
+    reason: String,
 }
 
-fn index_entry_path(entry: &git2::IndexEntry) -> Option<PathBuf> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        Some(PathBuf::from(std::ffi::OsStr::from_bytes(&entry.path)))
+#[derive(Debug, Serialize)]
+pub struct ExcludedFile {
+    path: String,
+    #[serde(flatten)]
+    details: Outside,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Coverage {
+    version: u8,
+    limit_bytes: u64,
+    outside: BTreeMap<PathBuf, Outside>,
+}
+
+impl Coverage {
+    fn empty() -> Self {
+        Self {
+            version: 1,
+            limit_bytes: FILE_LIMIT,
+            outside: BTreeMap::new(),
+        }
     }
-    #[cfg(not(unix))]
-    {
-        std::str::from_utf8(&entry.path).ok().map(PathBuf::from)
+
+    fn exclude(&mut self, path: &Path, size_bytes: u64) {
+        self.outside.insert(
+            path.to_owned(),
+            Outside {
+                size_bytes,
+                reason: "size_limit".into(),
+            },
+        );
+    }
+
+    fn files(&self) -> Vec<ExcludedFile> {
+        self.outside
+            .iter()
+            .map(|(path, details)| ExcludedFile {
+                path: display_path(path),
+                details: details.clone(),
+            })
+            .collect()
+    }
+}
+
+fn display_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
+fn is_history_internal_path(path: &Path) -> bool {
+    crate::private_files::internal(path)
+}
+
+fn valid_history_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && !is_history_internal_path(path)
+        && path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+fn blob_size(repo: &Repository, id: Oid) -> Result<u64, String> {
+    let (size, kind) = repo
+        .odb()
+        .and_then(|odb| odb.read_header(id))
+        .map_err(|e| e.to_string())?;
+    if kind != ObjectType::Blob {
+        return Err("Expected a history blob".into());
+    }
+    Ok(size as u64)
+}
+
+fn project_blob(repo: &Repository, id: Oid) -> Result<git2::Blob<'_>, String> {
+    if is_large_file(blob_size(repo, id)?, FILE_LIMIT) {
+        return Err("File exceeds the History size limit".into());
+    }
+    repo.find_blob(id).map_err(|e| e.to_string())
+}
+
+// Missing markers denote text-only history. Never infer absence from an
+// unreadable manifest or an unfamiliar format.
+fn read_coverage(repo: &Repository, tree: &git2::Tree<'_>) -> Result<Option<Coverage>, String> {
+    let marker = match tree.get_path(Path::new(HISTORY_COVERAGE_PATH)) {
+        Ok(entry) => entry.id(),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    if blob_size(repo, marker)? != HISTORY_COVERAGE.len() as u64 {
+        return Err("Unsupported history format".into());
+    }
+    match repo.find_blob(marker).map_err(|e| e.to_string())?.content() {
+        b"project-assets-v1\n" => Ok(Some(Coverage::empty())),
+        HISTORY_COVERAGE => {
+            let blob = tree
+                .get_path(Path::new(COVERAGE_JSON))
+                .and_then(|e| repo.find_blob(e.id()))
+                .map_err(|e| format!("Missing history coverage: {e}"))?;
+            let coverage: Coverage = serde_json::from_slice(blob.content())
+                .map_err(|e| format!("Invalid history coverage: {e}"))?;
+            if coverage.version != 1
+                || coverage.limit_bytes == 0
+                || coverage.outside.iter().any(|(p, info)| {
+                    !valid_history_path(p)
+                        || info.reason != "size_limit"
+                        || info.size_bytes <= coverage.limit_bytes
+                        || tree.get_path(p).is_ok()
+                })
+            {
+                return Err("Invalid history coverage".into());
+            }
+            Ok(Some(coverage))
+        }
+        _ => Err("Unsupported history format".into()),
     }
 }
 
@@ -664,194 +778,171 @@ fn verify_history_index_once(project_root: &str, paths: &ProjectStoragePaths) {
     }
 }
 
-/// Reads and adds every selected file under `folder`. Used for folders the
-/// index update cannot enter; their files are read on every update.
+// Walk ordinary and nested Git folders identically. Classification happens
+// before any Git workdir API could hash the file (including tracked files).
 fn add_folder_files(
-    repo: &Repository,
-    index: &mut git2::Index,
-    workdir: &Path,
+    root: &Path,
     folder: &Path,
-    included: &dyn Fn(&Path) -> bool,
+    coverage: &mut Coverage,
+    visit: &mut impl FnMut(&Path, &fs::Metadata) -> Result<(), String>,
 ) -> Result<(), String> {
-    let failed = |path: &Path, error: std::io::Error| {
-        format!("Failed to add {} to automatic history: {error}", path.display())
-    };
-    let entries = match fs::read_dir(workdir.join(folder)) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(failed(folder, error)),
-    };
-    for entry in entries {
-        let relative_path = folder.join(entry.map_err(|error| failed(folder, error))?.file_name());
-        if !included(&relative_path) {
+    for entry in fs::read_dir(root.join(folder)).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = folder.join(entry.file_name());
+        if crate::private_files::excluded(root, &path) {
             continue;
         }
-        let full_path = workdir.join(&relative_path);
-        let metadata = match fs::symlink_metadata(&full_path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(failed(&relative_path, error)),
-        };
+        let metadata = entry.metadata().map_err(|e| e.to_string())?;
         if metadata.is_dir() {
-            add_folder_files(repo, index, workdir, &relative_path, included)?;
-            continue;
+            add_folder_files(root, &path, coverage, visit)?;
+        } else if metadata.is_file() {
+            if is_large_file(metadata.len(), FILE_LIMIT) {
+                coverage.exclude(&path, metadata.len());
+            } else {
+                visit(&path, &metadata)?;
+            }
         }
-        let bytes = match fs::read(&full_path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(failed(&relative_path, error)),
-        };
-        #[cfg(unix)]
-        let (path, mode) = {
-            use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
-            (
-                relative_path.as_os_str().as_bytes().to_vec(),
-                if metadata.permissions().mode() & 0o111 != 0 { 0o100755 } else { 0o100644 },
-            )
-        };
-        #[cfg(not(unix))]
-        let (path, mode) = (
-            relative_path
-                .to_str()
-                .ok_or("History cannot record a file name that is not Unicode")?
-                .replace('\\', "/")
-                .into_bytes(),
-            0o100644,
-        );
-        let id = repo.blob(&bytes).map_err(|error| error.to_string())?;
-        index
-            .add(&git2::IndexEntry {
-                ctime: git2::IndexTime::new(0, 0),
-                mtime: git2::IndexTime::new(0, 0),
+    }
+    Ok(())
+}
+
+fn index_times(metadata: &fs::Metadata) -> (git2::IndexTime, git2::IndexTime) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (
+            git2::IndexTime::new(metadata.ctime() as i32, metadata.ctime_nsec() as u32),
+            git2::IndexTime::new(metadata.mtime() as i32, metadata.mtime_nsec() as u32),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        (git2::IndexTime::new(0, 0), git2::IndexTime::new(0, 0))
+    }
+}
+
+fn read_small_file(path: &Path, size: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    if is_large_file(size, FILE_LIMIT) {
+        return Err("File exceeds History limit".into());
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    options
+        .open(path)
+        .and_then(|f| f.take(size + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 != size {
+        return Err(format!("File changed during scan: {}", path.display()));
+    }
+    Ok(bytes)
+}
+
+fn update_history_index(
+    repo: &Repository,
+    workdir: &Path,
+    rebuild: bool,
+) -> Result<(Oid, Coverage), String> {
+    let mut index = repo.index().map_err(|e| e.to_string())?;
+    let odb = repo.odb().map_err(|e| e.to_string())?;
+    let mut coverage = Coverage::empty();
+    // Reconstruct the set of entries so stale paths cannot survive a size
+    // transition. Reuse previously verified blobs for unchanged files.
+    let mut entries = Vec::new();
+    add_folder_files(
+        workdir,
+        Path::new(""),
+        &mut coverage,
+        &mut |relative, metadata| {
+            let path = workdir.join(relative);
+            let stamp = file_identity(&path).map_err(|e| e.to_string())?;
+            let mode = stamp.git_mode();
+            let (ctime, mtime) = index_times(metadata);
+            let file_size = metadata.len() as u32;
+            if !rebuild && cfg!(unix) {
+                if let Some(entry) = index.get_path(relative, 0).filter(|entry| {
+                    entry.ctime == ctime
+                        && entry.mtime == mtime
+                        && entry.mode == mode
+                        && entry.file_size == file_size
+                        && entry.path == display_path(relative).as_bytes()
+                }) {
+                    if !odb.exists(entry.id) {
+                        return Err(format!("Missing stored content for {}", relative.display()));
+                    }
+                    entries.push(entry);
+                    return Ok(());
+                }
+            }
+            let bytes = read_small_file(&path, metadata.len())?;
+            if file_identity(&path).map_err(|e| e.to_string())? != stamp {
+                return Err(format!("File changed during scan: {}", relative.display()));
+            }
+            let id = repo.blob(&bytes).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            let path = {
+                use std::os::unix::ffi::OsStrExt;
+                relative.as_os_str().as_bytes().to_vec()
+            };
+            #[cfg(not(unix))]
+            let path = display_path(relative).into_bytes();
+            entries.push(git2::IndexEntry {
+                ctime,
+                mtime,
                 dev: 0,
                 ino: 0,
                 mode,
                 uid: 0,
                 gid: 0,
-                file_size: bytes.len().min(u32::MAX as usize) as u32,
+                file_size,
                 id,
                 flags: 0,
                 flags_extended: 0,
                 path,
-            })
-            .map_err(|error| format!("Failed to add {} to automatic history: {error}", relative_path.display()))?;
-    }
-    Ok(())
-}
-
-/// Brings the history index up to date with the project files. Entries whose
-/// file metadata is unchanged keep their stored content without being read;
-/// `rebuild` starts from an empty index and reads every file.
-fn update_history_index(repo: &Repository, workdir: &Path, rebuild: bool) -> Result<Oid, String> {
-    let mut index = repo
-        .index()
-        .map_err(|error| format!("Failed to get automatic history index: {error}"))?;
-    if rebuild {
-        index
-            .clear()
-            .map_err(|error| format!("Failed to reset automatic history index: {error}"))?;
-    }
-    let included = |relative_path: &Path| {
-        !crate::private_files::excluded(workdir, relative_path)
-            && fs::symlink_metadata(workdir.join(relative_path)).is_ok_and(|metadata| {
-                !metadata.file_type().is_symlink() && (metadata.is_file() || metadata.is_dir())
-            })
-    };
-    // The index update treats a folder with its own Git data as one opaque
-    // item and cannot add it. Skip such folders there and add their files
-    // below, so they are recorded like any other project file.
-    let checked: RefCell<HashMap<PathBuf, bool>> = RefCell::new(HashMap::new());
-    let nested: RefCell<BTreeSet<PathBuf>> = RefCell::new(BTreeSet::new());
-    let nested_repository = |relative_path: &Path, include_self: bool| -> Option<PathBuf> {
-        let count = relative_path.components().count();
-        let mut folder = PathBuf::new();
-        for (position, part) in relative_path.components().enumerate() {
-            if position + 1 == count && !include_self {
-                break;
-            }
-            folder.push(part);
-            let found = *checked.borrow_mut().entry(folder.clone()).or_insert_with(|| {
-                fs::symlink_metadata(workdir.join(&folder).join(".git")).is_ok()
             });
-            if found {
-                return Some(folder);
-            }
-        }
-        None
-    };
-    let mut include_project_files = |relative_path: &Path, _pathspec: &[u8]| {
-        if let Some(folder) = nested_repository(relative_path, true) {
-            nested.borrow_mut().insert(folder);
-            1
-        } else if included(relative_path) {
-            0
-        } else {
-            1
-        }
-    };
-    index
-        .add_all(
-            ["*"].iter(),
-            IndexAddOption::FORCE,
-            Some(&mut include_project_files),
-        )
-        .map_err(|error| format!("Failed to add project files to automatic history: {error}"))?;
-    if !rebuild {
-        // Skipped paths keep their old entries: remove deleted files and files
-        // the selection now excludes. Stored content must still exist.
-        let odb = repo.odb().map_err(|error| error.to_string())?;
-        let mut stale = Vec::new();
-        for entry in index.iter() {
-            let path = index_entry_path(&entry).ok_or("History index contains an invalid path")?;
-            if let Some(folder) = nested_repository(&path, false) {
-                nested.borrow_mut().insert(folder);
-            }
-            if !included(&path) {
-                stale.push(path);
-            } else if !odb.exists(entry.id) {
-                return Err(format!("History is missing stored content for {}", path.display()));
-            }
-        }
-        for path in stale {
-            index
-                .remove_path(&path)
-                .map_err(|error| format!("Failed to update automatic history index: {error}"))?;
-        }
+            Ok(())
+        },
+    )?;
+    index.clear().map_err(|e| e.to_string())?;
+    for entry in entries {
+        index.add(&entry).map_err(|e| e.to_string())?;
     }
-    for folder in nested.into_inner() {
-        if included(&folder) {
-            add_folder_files(repo, &mut index, workdir, &folder, &included)?;
-        }
-    }
-    index
-        .write()
-        .map_err(|error| format!("Failed to write automatic history index: {error}"))?;
-    let tree = index
-        .write_tree()
-        .map_err(|error| format!("Failed to write automatic history tree: {error}"))?;
+    index.write().map_err(|e| e.to_string())?;
+    let tree = index.write_tree().map_err(|e| e.to_string())?;
     if rebuild {
         if let Ok(mut verified) = verified_history_indexes().lock() {
             verified.insert(repo.path().to_path_buf());
         }
     }
-    Ok(tree)
+    Ok((tree, coverage))
 }
 
 fn rebuild_history_index(repo: &Repository, paths: &ProjectStoragePaths) -> Result<Oid, String> {
+    build_snapshot_tree(repo, paths, false)
+}
+
+fn build_snapshot_tree(
+    repo: &Repository,
+    paths: &ProjectStoragePaths,
+    verify: bool,
+) -> Result<Oid, String> {
     let workdir = repo.workdir().ok_or("No automatic history workdir")?;
     // The first update of an app session, and an index that cannot be updated
     // in place, read every file.
-    let updated = if history_index_verified(repo) {
-        update_history_index(repo, workdir, false)
+    let (tree_oid, coverage) = if verify || !history_index_verified(repo) {
+        update_history_index(repo, workdir, true)?
     } else {
-        Err("not yet checked in this session".to_string())
-    };
-    let tree_oid = match updated {
-        Ok(oid) => oid,
-        Err(error) => {
+        update_history_index(repo, workdir, false).or_else(|error| {
             eprintln!("[history] Rebuilding the history index: {error}");
-            update_history_index(repo, workdir, true)?
-        }
+            update_history_index(repo, workdir, true)
+        })?
     };
     let tree = repo
         .find_tree(tree_oid)
@@ -863,6 +954,11 @@ fn rebuild_history_index(repo: &Repository, paths: &ProjectStoragePaths) -> Resu
     metadata
         .insert("history-format", marker, 0o100644)
         .map_err(|error| error.to_string())?;
+    let json = serde_json::to_vec(&coverage).map_err(|e| e.to_string())?;
+    let manifest = repo.blob(&json).map_err(|e| e.to_string())?;
+    metadata
+        .insert("coverage.json", manifest, 0o100644)
+        .map_err(|e| e.to_string())?;
     let storage = paths.comment_dir();
     let comments = if paths.shared_comments_dir.is_some() {
         // The round worktree cannot reconcile comments on source-folder files.
@@ -872,7 +968,9 @@ fn rebuild_history_index(repo: &Repository, paths: &ProjectStoragePaths) -> Resu
     };
     let bytes = serde_json::to_vec(&comments).map_err(|error| error.to_string())?;
     let blob = repo.blob(&bytes).map_err(|error| error.to_string())?;
-    metadata.insert("comments.json", blob, 0o100644).map_err(|error| error.to_string())?;
+    metadata
+        .insert("comments.json", blob, 0o100644)
+        .map_err(|error| error.to_string())?;
     let metadata_oid = metadata.write().map_err(|error| error.to_string())?;
     let mut builder = repo
         .treebuilder(Some(&tree))
@@ -883,150 +981,338 @@ fn rebuild_history_index(repo: &Repository, paths: &ProjectStoragePaths) -> Resu
     builder.write().map_err(|error| error.to_string())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StoredFile {
+    id: Oid,
+    mode: i32,
+    size: u64,
+}
+
+struct SnapshotFiles {
+    assets: bool,
+    coverage: Coverage,
+    stored: BTreeMap<PathBuf, StoredFile>,
+    unknown: BTreeSet<PathBuf>,
+}
+
+impl SnapshotFiles {
+    fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.stored.keys().chain(self.coverage.outside.keys())
+    }
+
+    fn size(&self, path: &Path) -> Option<u64> {
+        self.stored
+            .get(path)
+            .map(|f| f.size)
+            .or_else(|| self.coverage.outside.get(path).map(|f| f.size_bytes))
+    }
+}
+
+fn is_legacy_text(path: &Path, bytes: &[u8]) -> bool {
+    has_text_editor_path(path) && !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
 fn collect_tree_files(
     repo: &Repository,
     tree: &git2::Tree<'_>,
     prefix: &Path,
-    assets: bool,
-    files: &mut HashMap<PathBuf, (Oid, i32)>,
+    files: &mut SnapshotFiles,
 ) -> Result<(), String> {
     for entry in tree.iter() {
         let name = entry
             .name()
             .ok_or("History contains an invalid file name")?;
-        let relative_path = prefix.join(name);
-        if is_history_internal_path(&relative_path) {
+        if !Path::new(name)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err("Invalid history path".into());
+        }
+        let path = prefix.join(name);
+        if is_history_internal_path(&path) {
             continue;
         }
         match entry.kind() {
             Some(ObjectType::Tree) => {
-                let child = repo
-                    .find_tree(entry.id())
-                    .map_err(|error| error.to_string())?;
-                collect_tree_files(repo, &child, &relative_path, assets, files)?;
+                let child = repo.find_tree(entry.id()).map_err(|e| e.to_string())?;
+                collect_tree_files(repo, &child, &path, files)?;
             }
-            Some(ObjectType::Blob) if entry.filemode() != 0o120000 => {
-                if assets {
-                    files.insert(relative_path, (entry.id(), entry.filemode()));
-                } else if has_text_editor_path(&relative_path) {
-                    let blob = repo
-                        .find_blob(entry.id())
-                        .map_err(|error| error.to_string())?;
-                    if !blob.is_binary() && std::str::from_utf8(blob.content()).is_ok() {
-                        files.insert(relative_path, (entry.id(), entry.filemode()));
-                    }
+            Some(ObjectType::Blob) if matches!(entry.filemode(), 0o100644 | 0o100755) => {
+                let id = entry.id();
+                let size = blob_size(repo, id)?;
+                if is_large_file(size, FILE_LIMIT) {
+                    files.coverage.exclude(&path, size);
+                } else if files.assets
+                    || (has_text_editor_path(&path)
+                        && is_legacy_text(&path, project_blob(repo, id)?.content()))
+                {
+                    files.stored.insert(
+                        path,
+                        StoredFile {
+                            id,
+                            mode: entry.filemode(),
+                            size,
+                        },
+                    );
+                } else {
+                    files.unknown.insert(path);
                 }
             }
-            _ => {}
+            _ => {
+                files.unknown.insert(path);
+            }
         }
     }
     Ok(())
 }
 
-fn tree_history_files(
-    repo: &Repository,
-    tree: &git2::Tree<'_>,
-    assets: bool,
-) -> Result<HashMap<PathBuf, (Oid, i32)>, String> {
-    let mut files = HashMap::new();
-    collect_tree_files(repo, tree, Path::new(""), assets, &mut files)?;
+fn snapshot_files(repo: &Repository, tree: &git2::Tree<'_>) -> Result<SnapshotFiles, String> {
+    let coverage = read_coverage(repo, tree)?;
+    let mut files = SnapshotFiles {
+        assets: coverage.is_some(),
+        coverage: coverage.unwrap_or_else(Coverage::empty),
+        stored: BTreeMap::new(),
+        unknown: BTreeSet::new(),
+    };
+    collect_tree_files(repo, tree, Path::new(""), &mut files)?;
     Ok(files)
 }
 
-fn restore_tree_history_files(
-    repo: &Repository,
-    target_tree: &git2::Tree<'_>,
-) -> Result<(), String> {
-    restore_tree_history_files_with_partial(repo, target_tree, None)
-}
-
-fn restore_tree_history_files_with_partial(
-    repo: &Repository,
-    target_tree: &git2::Tree<'_>,
-    partially_restored: Option<&git2::Tree<'_>>,
-) -> Result<(), String> {
-    let workdir = repo.workdir().ok_or("No automatic history workdir")?;
-    // Older snapshots do not claim to cover assets, even if a legacy tree
-    // happens to contain one. Preserve current media when restoring those trees.
-    let assets = history_tracks_assets(repo, target_tree);
-    let target_files = tree_history_files(repo, target_tree, assets)?;
-    let mut current_files = repo
-        .head()
-        .ok()
-        .and_then(|head| head.peel_to_commit().ok())
-        .and_then(|commit| commit.tree().ok())
-        .map(|tree| tree_history_files(repo, &tree, assets))
-        .transpose()?
-        .unwrap_or_default();
-    if let Some(partial) = partially_restored {
-        current_files.extend(tree_history_files(repo, partial, assets)?);
+// Validate ancestors before inspecting a destination. Missing parents may
+// be created later, but neither links nor file/directory swaps are safe.
+fn check_destination(root: &Path, path: &Path) -> Result<bool, String> {
+    if !valid_history_path(path) {
+        return Err("Invalid history path".into());
     }
-
-    // Validate all paths before any mutation; never traverse a symlink into
-    // another directory or overwrite a directory with a historical file.
-    for relative_path in target_files.keys().chain(current_files.keys()) {
-        let mut full_path = workdir.to_path_buf();
-        for component in relative_path.components() {
-            if !matches!(component, std::path::Component::Normal(_)) {
-                return Err("Invalid history path".into());
-            }
-            full_path.push(component);
-            if fs::symlink_metadata(&full_path)
-                .is_ok_and(|metadata| metadata.file_type().is_symlink())
-            {
+    let dest = root.join(path);
+    let mut full = root.to_owned();
+    for part in path.components() {
+        full.push(part);
+        match fs::symlink_metadata(&full) {
+            Ok(m) if m.is_symlink() => {
                 return Err(format!(
                     "Cannot restore through a symbolic link: {}",
-                    full_path.display()
-                ));
+                    full.display()
+                ))
+            }
+            Ok(m) if (full == dest && !m.is_file()) || (full != dest && !m.is_dir()) => {
+                return Err(format!(
+                    "Cannot restore through a file/directory collision: {}",
+                    full.display()
+                ))
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(true)
+}
+
+struct RestoreEdit {
+    path: PathBuf,
+    before: Option<StoredFile>,
+    after: Option<StoredFile>,
+}
+
+struct RestorePlan {
+    skipped: BTreeSet<PathBuf>,
+    edits: Vec<RestoreEdit>,
+}
+
+// Both preview and execution use the same path decisions. Only execution
+// needs the verified current blob IDs and modes.
+fn skipped_paths(
+    root: &Path,
+    target: &SnapshotFiles,
+    live: &BTreeSet<PathBuf>,
+    coverage: &Coverage,
+) -> Result<BTreeSet<PathBuf>, String> {
+    let mut skipped: BTreeSet<_> = coverage
+        .outside
+        .keys()
+        .chain(target.coverage.outside.keys())
+        .cloned()
+        .collect();
+    // A path omitted from the target may since have become a directory,
+    // or its parent may now be a regular file. Preserve either shape.
+    for path in target.coverage.outside.keys().chain(&target.unknown) {
+        for ancestor in path.ancestors() {
+            if live.contains(ancestor) {
+                skipped.insert(ancestor.to_owned());
             }
         }
-        if target_files.contains_key(relative_path) && full_path.is_dir() {
-            return Err(format!(
-                "Cannot restore file because a directory exists at {}",
-                full_path.display()
-            ));
-        }
     }
-    for relative_path in current_files.keys() {
-        if target_files.contains_key(relative_path) {
+    for path in live
+        .iter()
+        .chain(target.stored.keys())
+        .collect::<BTreeSet<_>>()
+    {
+        if skipped.contains(path) {
             continue;
         }
-        let full_path = workdir.join(relative_path);
-        if full_path.is_file() {
-            fs::remove_file(&full_path).map_err(|error| {
-                format!(
-                    "Failed to remove restored file {}: {error}",
-                    full_path.display()
-                )
-            })?;
+        if path
+            .ancestors()
+            .any(|p| target.unknown.contains(p) || target.coverage.outside.contains_key(p))
+            || crate::private_files::excluded(root, path)
+        {
+            skipped.insert(path.clone());
+            continue;
+        }
+        let exists = check_destination(root, path)?;
+        if !live.contains(path) && exists {
+            skipped.insert(path.clone());
+            continue;
+        }
+        if !target.assets && exists {
+            let size = fs::symlink_metadata(root.join(path))
+                .map_err(|e| e.to_string())?
+                .len();
+            if !has_text_editor_path(path)
+                || is_large_file(size, FILE_LIMIT)
+                || !is_legacy_text(path, &read_small_file(&root.join(path), size)?)
+            {
+                skipped.insert(path.clone());
+            }
         }
     }
-    for (relative_path, (oid, mode)) in target_files {
-        let full_path = workdir.join(&relative_path);
-        if let Some(parent) = full_path.parent() {
-            fs::create_dir_all(parent).map_err(|error| {
-                format!(
-                    "Failed to create restored directory {}: {error}",
-                    parent.display()
-                )
-            })?;
+    // On a case-insensitive volume, a skipped name may also be present
+    // under different casing in the live tree. Do not delete that alias.
+    let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
+    let mut aliases = Vec::new();
+    for path in skipped.iter().filter(|p| !live.contains(*p)) {
+        if check_destination(root, path).unwrap_or(false) {
+            let full = root.join(path).canonicalize().map_err(|e| e.to_string())?;
+            if let Ok(relative) = full.strip_prefix(&canonical_root) {
+                if live.contains(relative) {
+                    aliases.push(relative.to_owned());
+                }
+            }
         }
-        let blob = repo.find_blob(oid).map_err(|error| error.to_string())?;
-        fs::write(&full_path, blob.content())
-            .map_err(|error| format!("Failed to restore file {}: {error}", full_path.display()))?;
+    }
+    skipped.extend(aliases);
+    Ok(skipped)
+}
+
+fn restore_plan(
+    root: &Path,
+    target: &SnapshotFiles,
+    before: &SnapshotFiles,
+) -> Result<RestorePlan, String> {
+    let live = before.stored.keys().cloned().collect();
+    let skipped = skipped_paths(root, target, &live, &before.coverage)?;
+    let mut edits = Vec::new();
+    for path in live
+        .iter()
+        .chain(target.stored.keys())
+        .collect::<BTreeSet<_>>()
+    {
+        let current = before.stored.get(path).copied();
+        let next = target.stored.get(path).copied();
+        if !skipped.contains(path) && current != next {
+            edits.push(RestoreEdit {
+                path: path.clone(),
+                before: current,
+                after: next,
+            });
+        }
+    }
+    Ok(RestorePlan { skipped, edits })
+}
+
+fn verify_destination(
+    root: &Path,
+    path: &Path,
+    expected: Option<StoredFile>,
+) -> Result<(), String> {
+    let exists = check_destination(root, path)?;
+    let full = root.join(path);
+    let matches = match expected {
+        None => !exists,
+        Some(file) if exists => {
+            let stamp = file_identity(&full).map_err(|e| e.to_string())?;
+            let size = fs::symlink_metadata(&full)
+                .map_err(|e| e.to_string())?
+                .len();
+            size == file.size
+                && stamp.git_mode() == file.mode as u32
+                && Oid::hash_object(ObjectType::Blob, &read_small_file(&full, size)?)
+                    .map_err(|e| e.to_string())?
+                    == file.id
+                && file_identity(&full).map_err(|e| e.to_string())? == stamp
+        }
+        _ => false,
+    };
+    if !matches {
+        return Err(format!("File changed during restore: {}", path.display()));
+    }
+    Ok(())
+}
+
+fn apply_edit(
+    repo: &Repository,
+    root: &Path,
+    edit: &RestoreEdit,
+    reverse: bool,
+) -> Result<(), String> {
+    let (expected, replacement) = if reverse {
+        (edit.after, edit.before)
+    } else {
+        (edit.before, edit.after)
+    };
+    let full = root.join(&edit.path);
+    if let Some(file) = replacement {
+        check_destination(root, &edit.path)?;
+        let parent = full.parent().ok_or("Missing history parent")?;
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        temp.write_all(project_blob(repo, file.id)?.content())
+            .map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(
-                &full_path,
-                fs::Permissions::from_mode(if mode == 0o100755 { 0o755 } else { 0o644 }),
-            )
-            .map_err(|error| format!("Failed to restore file permissions: {error}"))?;
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(file.mode as u32 & 0o777))
+                .map_err(|e| e.to_string())?;
         }
-        #[cfg(not(unix))]
-        let _ = mode;
+        verify_destination(root, &edit.path, expected)?;
+        if expected.is_none() {
+            temp.persist_noclobber(full).map_err(|e| e.to_string())?;
+        } else {
+            temp.persist(full).map_err(|e| e.to_string())?;
+        }
+    } else {
+        verify_destination(root, &edit.path, expected)?;
+        fs::remove_file(full).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+fn execute_restore<T>(
+    repo: &Repository,
+    root: &Path,
+    plan: &RestorePlan,
+    finish: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let mut applied = Vec::new();
+    let result = (|| {
+        for edit in &plan.edits {
+            apply_edit(repo, root, edit, false)?;
+            applied.push(edit);
+        }
+        finish()
+    })();
+    result.map_err(|mut error| {
+        for edit in applied.into_iter().rev() {
+            if let Err(reason) = apply_edit(repo, root, edit, true) {
+                error.push_str(&format!(
+                    " Rollback failed for {}: {reason}",
+                    edit.path.display()
+                ));
+            }
+        }
+        error
+    })
 }
 
 fn ensure_excludes(paths: &ProjectStoragePaths, repo: &Repository) -> Result<(), String> {
@@ -1564,31 +1850,37 @@ fn snapshot_oid_after_maintenance_error(
     head_history.first().copied().unwrap_or(original_oid)
 }
 
-fn history_storage_info_at(paths: &ProjectStoragePaths) -> Result<HistoryStorageInfo, String> {
+fn history_storage_info_at(
+    project_root: &str,
+    paths: &ProjectStoragePaths,
+) -> Result<HistoryStorageInfo, String> {
     let settings = load_history_settings(paths)?;
     let usage_bytes = directory_size(&paths.history_dir)?;
-
-    if !paths.history_dir.exists() {
-        return Ok(HistoryStorageInfo {
-            usage_bytes,
-            limit_bytes: settings.storage_limit_bytes,
-            snapshot_count: 0,
-            protected_snapshot_count: 0,
-        });
-    }
-
-    let repo = Repository::open(&paths.history_dir)
-        .map_err(|error| format!("Failed to inspect automatic history: {error}"))?;
-    // Private agent revisions may be reachable through additional parents.
-    // Rewind exposes only the main project's first-parent timeline.
-    let snapshot_count = first_parent_history(&repo)?.len() as u64;
-    let protected_snapshot_count = tag_map(&repo).len() as u64;
-
+    let mut coverage = Coverage::empty();
+    add_folder_files(
+        Path::new(project_root),
+        Path::new(""),
+        &mut coverage,
+        &mut |_, _| Ok(()),
+    )?;
+    let (snapshot_count, protected_snapshot_count) = if paths.history_dir.exists() {
+        let repo = Repository::open(&paths.history_dir).map_err(|e| e.to_string())?;
+        (
+            first_parent_history(&repo)?.len() as u64,
+            tag_map(&repo).len() as u64,
+        )
+    } else {
+        (0, 0)
+    };
     Ok(HistoryStorageInfo {
         usage_bytes,
         limit_bytes: settings.storage_limit_bytes,
         snapshot_count,
         protected_snapshot_count,
+        file_size_limit_bytes: FILE_LIMIT,
+        excluded_file_count: coverage.outside.len(),
+        excluded_total_bytes: coverage.outside.values().map(|f| f.size_bytes).sum(),
+        excluded_files: coverage.files(),
     })
 }
 
@@ -1597,7 +1889,7 @@ pub fn history_storage_info(
     project_root: String,
 ) -> Result<HistoryStorageInfo, String> {
     let paths = resolve_project_storage(&app, &project_root)?;
-    history_storage_info_at(&paths)
+    history_storage_info_at(&project_root, &paths)
 }
 
 pub fn history_set_storage_limit(
@@ -1618,7 +1910,7 @@ pub fn history_set_storage_limit(
     if paths.history_dir.exists() {
         maintain_history(&project_root, &paths)?;
     }
-    history_storage_info_at(&paths)
+    history_storage_info_at(&project_root, &paths)
 }
 
 fn history_clear_at(
@@ -1680,7 +1972,7 @@ fn history_clear_at(
     if let Err(error) = run_history_git_gc(project_root, paths) {
         eprintln!("[history] Automatic history maintenance deferred: {error}");
     }
-    history_storage_info_at(paths)
+    history_storage_info_at(project_root, paths)
 }
 
 pub fn history_clear(
@@ -2478,12 +2770,8 @@ fn history_init_unlocked_at(project_root: &str, paths: &ProjectStoragePaths) -> 
         match Repository::open(git_dir) {
             Ok(repo) => {
                 repo.set_workdir(Path::new(project_root), false)
-                    .map_err(|e| format!("Failed to bind history repo to project: {}", e))?;
+                    .map_err(|e| format!("Failed to bind history repo to project: {e}"))?;
                 ensure_excludes(paths, &repo)?;
-                drop(repo);
-                if let Err(error) = maintain_history(project_root, paths) {
-                    eprintln!("[history] Automatic history maintenance deferred: {error}");
-                }
                 return Ok(());
             }
             Err(error) if directory_tree_is_empty(git_dir)? => {
@@ -2501,7 +2789,7 @@ fn history_init_unlocked_at(project_root: &str, paths: &ProjectStoragePaths) -> 
     }
 
     fs::create_dir_all(&paths.data_dir)
-        .map_err(|e| format!("Failed to create project history directory: {}", e))?;
+        .map_err(|e| format!("Failed to create project history directory: {e}"))?;
 
     // Initialize the private repository completely inside Catalex app data.
     // Binding the source project as workdir in RepositoryInitOptions would
@@ -2509,9 +2797,9 @@ fn history_init_unlocked_at(project_root: &str, paths: &ProjectStoragePaths) -> 
     // projects that already use Git. set_workdir(..., false) updates only the
     // private repo configuration and never touches the source `.git` path.
     let repo =
-        Repository::init(git_dir).map_err(|e| format!("Failed to init history repo: {}", e))?;
+        Repository::init(git_dir).map_err(|e| format!("Failed to init history repo: {e}"))?;
     repo.set_workdir(Path::new(project_root), false)
-        .map_err(|e| format!("Failed to bind history repo to project: {}", e))?;
+        .map_err(|e| format!("Failed to bind history repo to project: {e}"))?;
 
     // Set up excludes file
     ensure_excludes(paths, &repo)?;
@@ -2520,7 +2808,7 @@ fn history_init_unlocked_at(project_root: &str, paths: &ProjectStoragePaths) -> 
     let tree_oid = rebuild_history_index(&repo, paths)?;
     let tree = repo
         .find_tree(tree_oid)
-        .map_err(|e| format!("Failed to find tree: {}", e))?;
+        .map_err(|e| format!("Failed to find tree: {e}"))?;
 
     let sig = default_signature()?;
     repo.commit(
@@ -2531,7 +2819,7 @@ fn history_init_unlocked_at(project_root: &str, paths: &ProjectStoragePaths) -> 
         &tree,
         &[],
     )
-    .map_err(|e| format!("Failed to create initial commit: {}", e))?;
+    .map_err(|e| format!("Failed to create initial commit: {e}"))?;
 
     drop(tree);
     drop(repo);
@@ -2609,7 +2897,7 @@ pub(crate) fn history_snapshot_unlocked_at(
 
     let tree = repo
         .find_tree(tree_oid)
-        .map_err(|e| format!("Failed to find tree: {}", e))?;
+        .map_err(|e| format!("Failed to find tree: {e}"))?;
 
     let sig = default_signature()?;
     let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
@@ -2617,28 +2905,13 @@ pub(crate) fn history_snapshot_unlocked_at(
 
     let oid = repo
         .commit(Some("HEAD"), &sig, &sig, &message, &tree, &parents)
-        .map_err(|e| format!("Failed to create commit: {}", e))?;
+        .map_err(|e| format!("Failed to create commit: {e}"))?;
 
-    // Collect changed file paths
-    let changed_files = if let Some(parent_commit) = parent.as_ref() {
-        let parent_tree = parent_commit.tree().ok();
-        repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)
-            .map(|d| {
-                d.deltas()
-                    .filter_map(|delta| {
-                        delta
-                            .new_file()
-                            .path()
-                            .or_else(|| delta.old_file().path())
-                            .filter(|path| !is_history_internal_path(path))
-                            .map(|p| p.to_string_lossy().to_string())
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    } else {
-        vec![]
-    };
+    let changed_files = parent
+        .as_ref()
+        .and_then(|p| p.tree().ok())
+        .map(|old| changed_paths(&repo, &old, &tree))
+        .unwrap_or_default();
 
     drop(parents);
     drop(parent);
@@ -2691,33 +2964,19 @@ fn history_list_at(
     {
         let commit = repo
             .find_commit(oid)
-            .map_err(|e| format!("Failed to find commit: {}", e))?;
+            .map_err(|e| format!("Failed to find commit: {e}"))?;
 
         let message = commit.message().unwrap_or("").to_string();
         let timestamp = commit.time().seconds();
         let labels = tags.get(&oid).cloned().unwrap_or_default();
 
-        // Collect changed file paths (vs parent)
-        let changed_files = if let Some(parent) = commit.parents().next() {
-            let old_tree = parent.tree().ok();
-            let new_tree = commit.tree().ok();
-            repo.diff_tree_to_tree(old_tree.as_ref(), new_tree.as_ref(), None)
-                .map(|d| {
-                    d.deltas()
-                        .filter_map(|delta| {
-                            delta
-                                .new_file()
-                                .path()
-                                .or_else(|| delta.old_file().path())
-                                .filter(|path| !is_history_internal_path(path))
-                                .map(|p| p.to_string_lossy().to_string())
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        } else {
-            vec![]
-        };
+        let changed_files = commit
+            .parents()
+            .next()
+            .and_then(|p| p.tree().ok())
+            .zip(commit.tree().ok())
+            .map(|(old, new)| changed_paths(&repo, &old, &new))
+            .unwrap_or_default();
 
         snapshots.push(SnapshotInfo {
             id: oid.to_string(),
@@ -2747,86 +3006,87 @@ fn history_diff_at(
     from_id: String,
     to_id: String,
 ) -> Result<Vec<FileDiff>, String> {
+    let _guard = lock_history_operations();
     let repo = open_repo_at(project_root, paths)?;
 
-    let from_oid = Oid::from_str(&from_id).map_err(|e| format!("Invalid from_id: {}", e))?;
-    let to_oid = Oid::from_str(&to_id).map_err(|e| format!("Invalid to_id: {}", e))?;
+    let from_oid = Oid::from_str(&from_id).map_err(|e| format!("Invalid from_id: {e}"))?;
+    let to_oid = Oid::from_str(&to_id).map_err(|e| format!("Invalid to_id: {e}"))?;
 
     let from_commit = repo
         .find_commit(from_oid)
-        .map_err(|e| format!("Commit not found: {}", e))?;
+        .map_err(|e| format!("Commit not found: {e}"))?;
     let to_commit = repo
         .find_commit(to_oid)
-        .map_err(|e| format!("Commit not found: {}", e))?;
+        .map_err(|e| format!("Commit not found: {e}"))?;
 
-    let from_tree = from_commit
-        .tree()
-        .map_err(|e| format!("Tree error: {}", e))?;
-    let to_tree = to_commit.tree().map_err(|e| format!("Tree error: {}", e))?;
+    let from_tree = from_commit.tree().map_err(|e| format!("Tree error: {e}"))?;
+    let to_tree = to_commit.tree().map_err(|e| format!("Tree error: {e}"))?;
 
-    let mut diff_opts = DiffOptions::new();
-    let diff = repo
-        .diff_tree_to_tree(Some(&from_tree), Some(&to_tree), Some(&mut diff_opts))
-        .map_err(|e| format!("Diff error: {}", e))?;
-
+    let old = snapshot_files(&repo, &from_tree)?;
+    let new = snapshot_files(&repo, &to_tree)?;
     let mut results = Vec::new();
-
-    for delta in diff.deltas() {
-        let file_path = delta
-            .new_file()
-            .path()
-            .or_else(|| delta.old_file().path())
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if is_history_internal_path(Path::new(&file_path))
-            || (!history_tracks_assets(&repo, &to_tree)
-                && !has_text_editor_path(Path::new(&file_path)))
-        {
-            continue;
-        }
-
-        let status = match delta.status() {
-            git2::Delta::Added => "added",
-            git2::Delta::Deleted => "deleted",
+    for file_path in changed_paths(&repo, &from_tree, &to_tree) {
+        let path = Path::new(&file_path);
+        let outside_history =
+            old.coverage.outside.contains_key(path) || new.coverage.outside.contains_key(path);
+        let from = old.stored.get(path);
+        let to = new.stored.get(path);
+        let status = match (from, to) {
+            _ if outside_history => "modified",
+            (None, None) => continue,
+            (None, _) => "added",
+            (_, None) if !new.assets && !has_text_editor_path(path) => continue,
+            (_, None) => "deleted",
             _ => "modified",
-        }
-        .to_string();
-
-        let old_content = if delta.status() != git2::Delta::Added {
-            let old_blob = repo.find_blob(delta.old_file().id()).ok();
-            old_blob.and_then(|b| {
-                if b.is_binary() || !has_text_editor_path(Path::new(&file_path)) {
-                    None
-                } else {
-                    Some(String::from_utf8_lossy(b.content()).to_string())
-                }
-            })
-        } else {
-            None
         };
-
-        let new_content = if delta.status() != git2::Delta::Deleted {
-            let new_blob = repo.find_blob(delta.new_file().id()).ok();
-            new_blob.and_then(|b| {
-                if b.is_binary() || !has_text_editor_path(Path::new(&file_path)) {
-                    None
-                } else {
-                    Some(String::from_utf8_lossy(b.content()).to_string())
-                }
-            })
-        } else {
-            None
+        let content = |file: Option<&StoredFile>| -> Result<Option<String>, String> {
+            let Some(file) = file.filter(|_| !outside_history && has_text_editor_path(path)) else {
+                return Ok(None);
+            };
+            let blob = project_blob(&repo, file.id)?;
+            Ok((!blob.is_binary()).then(|| String::from_utf8_lossy(blob.content()).into_owned()))
         };
-
         results.push(FileDiff {
+            status: status.into(),
+            outside_history,
+            old_size_bytes: old.size(path),
+            new_size_bytes: new.size(path),
+            old_content: content(from)?,
+            new_content: content(to)?,
             file_path,
-            status,
-            old_content,
-            new_content,
         });
     }
-
     Ok(results)
+}
+
+// Timeline rows need only tree deltas and the two manifests. Avoid opening
+// every unchanged project blob in each of the versions on the page.
+fn changed_paths(repo: &Repository, old: &git2::Tree<'_>, new: &git2::Tree<'_>) -> Vec<String> {
+    let mut paths = BTreeSet::new();
+    if let Ok(diff) = repo.diff_tree_to_tree(Some(old), Some(new), None) {
+        for delta in diff.deltas() {
+            if let Some(path) = delta.new_file().path().or_else(|| delta.old_file().path()) {
+                if !is_history_internal_path(path) {
+                    paths.insert(display_path(path));
+                }
+            }
+        }
+    }
+    let outside = |tree: &git2::Tree<'_>| {
+        read_coverage(repo, tree)
+            .ok()
+            .flatten()
+            .map(|c| c.outside)
+            .unwrap_or_default()
+    };
+    let a = outside(old);
+    let b = outside(new);
+    for path in a.keys().chain(b.keys()) {
+        if a.get(path) != b.get(path) {
+            paths.insert(display_path(path));
+        }
+    }
+    paths.into_iter().collect()
 }
 
 pub fn git_head_file_content(
@@ -2873,7 +3133,7 @@ pub fn git_head_file_content(
 
     let tree = commit
         .tree()
-        .map_err(|e| format!("Failed to read HEAD tree: {}", e))?;
+        .map_err(|e| format!("Failed to read HEAD tree: {e}"))?;
 
     let entry = match tree.get_path(Path::new(&file_path)) {
         Ok(entry) => entry,
@@ -2888,7 +3148,7 @@ pub fn git_head_file_content(
 
     let object = entry
         .to_object(&repo)
-        .map_err(|e| format!("Failed to read HEAD object: {}", e))?;
+        .map_err(|e| format!("Failed to read HEAD object: {e}"))?;
     let blob = match object.as_blob() {
         Some(blob) => blob,
         None => {
@@ -2924,7 +3184,7 @@ fn index_entry_text(
     };
     let blob = repo
         .find_blob(entry.id)
-        .map_err(|e| format!("Failed to read conflict version: {}", e))?;
+        .map_err(|e| format!("Failed to read conflict version: {e}"))?;
     if blob.is_binary() {
         return Ok(None);
     }
@@ -3001,13 +3261,13 @@ pub fn git_conflict_file_content(
     let requested_path = file_path.trim().replace('\\', "/");
     let index = repo
         .index()
-        .map_err(|e| format!("Failed to read git index: {}", e))?;
+        .map_err(|e| format!("Failed to read git index: {e}"))?;
     let conflicts = index
         .conflicts()
-        .map_err(|e| format!("Failed to read git conflicts: {}", e))?;
+        .map_err(|e| format!("Failed to read git conflicts: {e}"))?;
 
     for conflict in conflicts {
-        let conflict = conflict.map_err(|e| format!("Failed to read git conflict: {}", e))?;
+        let conflict = conflict.map_err(|e| format!("Failed to read git conflict: {e}"))?;
         let conflict_path = conflict
             .our
             .as_ref()
@@ -3099,14 +3359,14 @@ pub fn git_panel_resolve_conflict(
 ) -> Result<GitCommandResult, String> {
     let conflict = git_conflict_file_content(project_root.clone(), file_path.clone())?;
     if !conflict.conflicted {
-        return Err(format!("{} is not currently conflicted", file_path));
+        return Err(format!("{file_path} is not currently conflicted"));
     }
 
     let output = run_git(&project_root, &["add", "--", file_path.as_str()])?;
     if !output.status.success() {
         let combined = parse_git_output(&output);
         return Err(if combined.trim().is_empty() {
-            format!("Failed to mark {} as resolved", file_path)
+            format!("Failed to mark {file_path} as resolved")
         } else {
             combined.trim().to_string()
         });
@@ -3114,7 +3374,7 @@ pub fn git_panel_resolve_conflict(
 
     Ok(GitCommandResult {
         success: true,
-        message: format!("Resolved {}", file_path),
+        message: format!("Resolved {file_path}"),
     })
 }
 
@@ -3132,7 +3392,7 @@ pub fn git_panel_reopen_conflict(
     if !output.status.success() {
         let combined = parse_git_output(&output);
         return Err(if combined.trim().is_empty() {
-            format!("Failed to reopen the conflict in {}", file_path)
+            format!("Failed to reopen the conflict in {file_path}")
         } else {
             combined.trim().to_string()
         });
@@ -3141,14 +3401,13 @@ pub fn git_panel_reopen_conflict(
     let conflict = git_conflict_file_content(project_root, file_path.clone())?;
     if !conflict.conflicted {
         return Err(format!(
-            "Git could not reopen the conflict in {}",
-            file_path
+            "Git could not reopen the conflict in {file_path}"
         ));
     }
 
     Ok(GitCommandResult {
         success: true,
-        message: format!("Reopened conflict in {}", file_path),
+        message: format!("Reopened conflict in {file_path}"),
     })
 }
 
@@ -3201,7 +3460,7 @@ pub fn git_panel_status(project_root: String) -> Result<GitPanelStatus, String> 
         .renames_index_to_workdir(true);
     let statuses = repo
         .statuses(Some(&mut opts))
-        .map_err(|e| format!("Failed to read git status: {}", e))?;
+        .map_err(|e| format!("Failed to read git status: {e}"))?;
 
     let mut staged = 0_u32;
     let mut unstaged = 0_u32;
@@ -3259,14 +3518,14 @@ pub fn git_panel_branches(project_root: String) -> Result<Vec<GitBranchInfo>, St
     let mut branches = Vec::new();
     let branch_iter = repo
         .branches(Some(git2::BranchType::Local))
-        .map_err(|e| format!("Failed to list branches: {}", e))?;
+        .map_err(|e| format!("Failed to list branches: {e}"))?;
 
     for branch_result in branch_iter {
         let (branch, _) =
-            branch_result.map_err(|e| format!("Failed to read branch entry: {}", e))?;
+            branch_result.map_err(|e| format!("Failed to read branch entry: {e}"))?;
         let name = branch
             .name()
-            .map_err(|e| format!("Failed to read branch name: {}", e))?
+            .map_err(|e| format!("Failed to read branch name: {e}"))?
             .map(|value| value.to_string())
             .or_else(|| branch.get().shorthand().map(|value| value.to_string()));
         if let Some(name) = name {
@@ -3296,13 +3555,13 @@ pub fn git_panel_checkout_branch(
 
     let repo = open_project_repo(&project_root)?;
     repo.find_branch(target, git2::BranchType::Local)
-        .map_err(|_| format!("Branch '{}' not found", target))?;
+        .map_err(|_| format!("Branch '{target}' not found"))?;
 
     let output = run_git(&project_root, &["checkout", target])?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let combined = format!("{}\n{}", stdout, stderr);
+        let combined = format!("{stdout}\n{stderr}");
         return Err(if combined.trim().is_empty() {
             "Failed to switch branch".to_string()
         } else {
@@ -3312,7 +3571,7 @@ pub fn git_panel_checkout_branch(
 
     Ok(GitCommandResult {
         success: true,
-        message: format!("Switched to {}", target),
+        message: format!("Switched to {target}"),
     })
 }
 
@@ -3329,7 +3588,7 @@ pub fn git_panel_changed_files(project_root: String) -> Result<Vec<GitChangedFil
         .renames_index_to_workdir(true);
     let statuses = repo
         .statuses(Some(&mut opts))
-        .map_err(|e| format!("Failed to read git status: {}", e))?;
+        .map_err(|e| format!("Failed to read git status: {e}"))?;
 
     let mut by_path: HashMap<String, GitChangedFile> = HashMap::new();
     for entry in statuses.iter() {
@@ -3652,7 +3911,7 @@ pub fn git_panel_commit(
     if !commit_output.status.success() {
         let stderr = String::from_utf8_lossy(&commit_output.stderr).to_string();
         let stdout = String::from_utf8_lossy(&commit_output.stdout).to_string();
-        let combined = format!("{}\n{}", stdout, stderr);
+        let combined = format!("{stdout}\n{stderr}");
         if combined.contains("nothing to commit") {
             return Ok(GitCommandResult {
                 success: true,
@@ -3693,8 +3952,7 @@ pub fn git_panel_commit_selected(
     if repository_state != RepositoryState::Clean && repository_state != RepositoryState::Merge {
         let operation = repository_operation(repository_state).unwrap_or("Git operation");
         return Err(format!(
-            "Finish the current {} with Git before creating another commit",
-            operation
+            "Finish the current {operation} with Git before creating another commit"
         ));
     }
 
@@ -3732,7 +3990,7 @@ pub fn git_panel_commit_selected(
     if !commit_output.status.success() {
         let stderr = String::from_utf8_lossy(&commit_output.stderr).to_string();
         let stdout = String::from_utf8_lossy(&commit_output.stdout).to_string();
-        let combined = format!("{}\n{}", stdout, stderr);
+        let combined = format!("{stdout}\n{stderr}");
         if combined.contains("nothing to commit") {
             return Ok(GitCommandResult {
                 success: true,
@@ -3787,7 +4045,7 @@ pub fn git_panel_pull(project_root: String) -> Result<GitCommandResult, String> 
         }
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let combined = format!("{}\n{}", stdout, stderr);
+        let combined = format!("{stdout}\n{stderr}");
         return Err(if combined.trim().is_empty() {
             "Pull failed".to_string()
         } else {
@@ -3817,7 +4075,7 @@ pub fn git_panel_stash(
 fn parse_git_output(output: &std::process::Output) -> String {
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    format!("{}\n{}", stdout, stderr)
+    format!("{stdout}\n{stderr}")
 }
 
 fn latest_stash_reference(project_root: &str) -> Result<Option<String>, String> {
@@ -3936,8 +4194,7 @@ pub fn git_panel_pull_flow(
         Ok(Some(mut conflict)) => {
             if let Some(stash_ref) = created_stash_ref.as_deref() {
                 conflict.message.push_str(&format!(
-                    " The selected local changes remain safely stored in {} and were not reapplied.",
-                    stash_ref
+                    " The selected local changes remain safely stored in {stash_ref} and were not reapplied."
                 ));
             }
             return Ok(conflict);
@@ -3961,8 +4218,7 @@ pub fn git_panel_pull_flow(
                     ));
                 }
                 return Err(format!(
-                    "{}. The selected local changes were restored.",
-                    pull_error
+                    "{pull_error}. The selected local changes were restored."
                 ));
             }
             return Err(pull_error);
@@ -3982,12 +4238,12 @@ pub fn git_panel_pull_flow(
                 }
                 let combined = parse_git_output(&output);
                 return Err(if combined.trim().is_empty() {
-                    format!("Pull succeeded but stash {} failed", mode)
+                    format!("Pull succeeded but stash {mode} failed")
                 } else {
                     combined.trim().to_string()
                 });
             }
-            message_parts.push(format!("Stash {} complete", mode));
+            message_parts.push(format!("Stash {mode} complete"));
         } else {
             message_parts.push("Stash kept".to_string());
         }
@@ -4044,14 +4300,14 @@ fn run_stash_action(
         }
         let combined = parse_git_output(&output);
         return Err(if combined.trim().is_empty() {
-            format!("Failed to {} stash", action)
+            format!("Failed to {action} stash")
         } else {
             combined.trim().to_string()
         });
     }
     Ok(GitCommandResult {
         success: true,
-        message: format!("Stash {} complete", action),
+        message: format!("Stash {action} complete"),
     })
 }
 
@@ -4112,7 +4368,7 @@ pub fn git_panel_abort_operation(project_root: String) -> Result<GitCommandResul
     if !output.status.success() {
         let combined = parse_git_output(&output);
         return Err(if combined.trim().is_empty() {
-            format!("Failed to abort {}", operation)
+            format!("Failed to abort {operation}")
         } else {
             combined.trim().to_string()
         });
@@ -4120,7 +4376,7 @@ pub fn git_panel_abort_operation(project_root: String) -> Result<GitCommandResul
 
     Ok(GitCommandResult {
         success: true,
-        message: format!("Aborted {}", operation),
+        message: format!("Aborted {operation}"),
     })
 }
 
@@ -4167,7 +4423,7 @@ pub fn git_panel_reset_selected(
         if !added_output.status.success() {
             let stderr = String::from_utf8_lossy(&added_output.stderr).to_string();
             let stdout = String::from_utf8_lossy(&added_output.stdout).to_string();
-            let combined = format!("{}\n{}", stdout, stderr);
+            let combined = format!("{stdout}\n{stderr}");
             return Err(if combined.trim().is_empty() {
                 "Failed to inspect staged files for reset".to_string()
             } else {
@@ -4206,7 +4462,7 @@ pub fn git_panel_reset_selected(
         if !restore_output.status.success() {
             let stderr = String::from_utf8_lossy(&restore_output.stderr).to_string();
             let stdout = String::from_utf8_lossy(&restore_output.stdout).to_string();
-            let combined = format!("{}\n{}", stdout, stderr);
+            let combined = format!("{stdout}\n{stderr}");
             return Err(if combined.trim().is_empty() {
                 "Failed to reset selected tracked files".to_string()
             } else {
@@ -4222,7 +4478,7 @@ pub fn git_panel_reset_selected(
         if !unstage_output.status.success() {
             let stderr = String::from_utf8_lossy(&unstage_output.stderr).to_string();
             let stdout = String::from_utf8_lossy(&unstage_output.stdout).to_string();
-            let combined = format!("{}\n{}", stdout, stderr);
+            let combined = format!("{stdout}\n{stderr}");
             return Err(if combined.trim().is_empty() {
                 "Failed to unstage selected new files".to_string()
             } else {
@@ -4240,7 +4496,7 @@ pub fn git_panel_reset_selected(
         if !clean_output.status.success() {
             let stderr = String::from_utf8_lossy(&clean_output.stderr).to_string();
             let stdout = String::from_utf8_lossy(&clean_output.stdout).to_string();
-            let combined = format!("{}\n{}", stdout, stderr);
+            let combined = format!("{stdout}\n{stderr}");
             return Err(if combined.trim().is_empty() {
                 "Failed to remove selected untracked files".to_string()
             } else {
@@ -4253,7 +4509,7 @@ pub fn git_panel_reset_selected(
     let noun = if file_count == 1 { "file" } else { "files" };
     Ok(GitCommandResult {
         success: true,
-        message: format!("Reset {} {} to last commit", file_count, noun),
+        message: format!("Reset {file_count} {noun} to last commit"),
     })
 }
 
@@ -4267,7 +4523,7 @@ pub fn git_panel_reset_all(project_root: String) -> Result<GitCommandResult, Str
     if !reset_output.status.success() {
         let stderr = String::from_utf8_lossy(&reset_output.stderr).to_string();
         let stdout = String::from_utf8_lossy(&reset_output.stdout).to_string();
-        let combined = format!("{}\n{}", stdout, stderr);
+        let combined = format!("{stdout}\n{stderr}");
         return Err(if combined.trim().is_empty() {
             "Reset failed".to_string()
         } else {
@@ -4279,7 +4535,7 @@ pub fn git_panel_reset_all(project_root: String) -> Result<GitCommandResult, Str
     if !clean_output.status.success() {
         let stderr = String::from_utf8_lossy(&clean_output.stderr).to_string();
         let stdout = String::from_utf8_lossy(&clean_output.stdout).to_string();
-        let combined = format!("{}\n{}", stdout, stderr);
+        let combined = format!("{stdout}\n{stderr}");
         return Err(if combined.trim().is_empty() {
             "Failed to remove untracked files".to_string()
         } else {
@@ -4336,9 +4592,9 @@ pub(crate) fn git_panel_pull_status_impl(project_root: &str) -> Result<GitPullSt
     if !fetch_output.status.success() {
         let stderr = String::from_utf8_lossy(&fetch_output.stderr).to_string();
         let stdout = String::from_utf8_lossy(&fetch_output.stdout).to_string();
-        let combined = format!("{}\n{}", stdout, stderr);
+        let combined = format!("{stdout}\n{stderr}");
         return Err(if combined.trim().is_empty() {
-            format!("Failed to fetch {}", remote)
+            format!("Failed to fetch {remote}")
         } else {
             combined.trim().to_string()
         });
@@ -4348,7 +4604,7 @@ pub(crate) fn git_panel_pull_status_impl(project_root: &str) -> Result<GitPullSt
     if !behind_output.status.success() {
         let stderr = String::from_utf8_lossy(&behind_output.stderr).to_string();
         let stdout = String::from_utf8_lossy(&behind_output.stdout).to_string();
-        let combined = format!("{}\n{}", stdout, stderr);
+        let combined = format!("{stdout}\n{stderr}");
         return Err(if combined.trim().is_empty() {
             "Failed to determine pull status".to_string()
         } else {
@@ -4369,7 +4625,7 @@ pub(crate) fn git_panel_pull_status_impl(project_root: &str) -> Result<GitPullSt
         if !log_output.status.success() {
             let stderr = String::from_utf8_lossy(&log_output.stderr).to_string();
             let stdout = String::from_utf8_lossy(&log_output.stdout).to_string();
-            let combined = format!("{}\n{}", stdout, stderr);
+            let combined = format!("{stdout}\n{stderr}");
             return Err(if combined.trim().is_empty() {
                 "Failed to list incoming commits".to_string()
             } else {
@@ -4426,12 +4682,10 @@ fn run_panel_push(
             }
             args.extend([remote_name, refspec]);
             run_git_dynamic(project_root, &args)
+        } else if force_with_lease {
+            run_git(project_root, &["push", "--force-with-lease"])
         } else {
-            if force_with_lease {
-                run_git(project_root, &["push", "--force-with-lease"])
-            } else {
-                run_git(project_root, &["push"])
-            }
+            run_git(project_root, &["push"])
         }
     } else {
         let branch_output = run_git(project_root, &["branch", "--show-current"])?;
@@ -4450,12 +4704,10 @@ fn run_panel_push(
             }
             args.extend(["--set-upstream", remote_name.as_str(), branch.as_str()]);
             run_git(project_root, &args)
+        } else if force_with_lease {
+            run_git(project_root, &["push", "--force-with-lease"])
         } else {
-            if force_with_lease {
-                run_git(project_root, &["push", "--force-with-lease"])
-            } else {
-                run_git(project_root, &["push"])
-            }
+            run_git(project_root, &["push"])
         }
     }
 }
@@ -4531,7 +4783,7 @@ pub fn git_panel_push(project_root: String) -> Result<GitCommandResult, String> 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let combined = format!("{}\n{}", stdout, stderr);
+        let combined = format!("{stdout}\n{stderr}");
         return Err(if combined.trim().is_empty() {
             "Push failed".to_string()
         } else {
@@ -4596,7 +4848,7 @@ pub fn git_worktree_file_line_stats(project_root: String) -> Result<Vec<GitFileL
 
     let diff = repo
         .diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut diff_options))
-        .map_err(|e| format!("Failed to diff worktree: {}", e))?;
+        .map_err(|e| format!("Failed to diff worktree: {e}"))?;
 
     let mut line_counts: HashMap<String, (u32, u32)> = HashMap::new();
 
@@ -4618,7 +4870,7 @@ pub fn git_worktree_file_line_stats(project_root: String) -> Result<Vec<GitFileL
             true
         }),
     )
-    .map_err(|e| format!("Failed to compute line stats: {}", e))?;
+    .map_err(|e| format!("Failed to compute line stats: {e}"))?;
 
     let mut results: Vec<GitFileLineStats> = line_counts
         .into_iter()
@@ -4659,7 +4911,7 @@ pub fn git_ignored_paths(project_root: String) -> Result<Vec<String>, String> {
 
     let statuses = repo
         .statuses(Some(&mut opts))
-        .map_err(|e| format!("Failed to read ignored paths: {}", e))?;
+        .map_err(|e| format!("Failed to read ignored paths: {e}"))?;
 
     let mut ignored = HashSet::new();
     for entry in statuses.iter() {
@@ -4715,12 +4967,73 @@ fn history_snapshot_files_at(
     let tree = commit
         .tree()
         .map_err(|error| format!("Tree error: {error}"))?;
-    let mut names = tree_history_files(&repo, &tree, history_tracks_assets(&repo, &tree))?
-        .into_keys()
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
-        .collect::<Vec<_>>();
+    let mut names: Vec<_> = snapshot_files(&repo, &tree)?
+        .paths()
+        .map(|path| display_path(path))
+        .collect();
     names.sort();
     Ok(names)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPreview {
+    files: Vec<String>,
+    excluded_files: Vec<ExcludedFile>,
+    file_size_limit_bytes: u64,
+    skipped_paths: Vec<String>,
+    large_file_count: usize,
+}
+
+pub fn history_snapshot_coverage(
+    app: crate::host::ServiceContext,
+    project_root: String,
+    snapshot_id: String,
+    preview_restore: bool,
+) -> Result<HistoryPreview, String> {
+    let paths = resolve_project_storage(&app, &project_root)?;
+    let _guard = lock_history_operations();
+    let repo = open_repo_at(&project_root, &paths)?;
+    let tree = Oid::from_str(&snapshot_id)
+        .and_then(|id| repo.find_commit(id))
+        .and_then(|c| c.tree())
+        .map_err(|e| e.to_string())?;
+    let target = snapshot_files(&repo, &tree)?;
+    preview_snapshot(Path::new(&project_root), &target, preview_restore)
+}
+
+fn preview_snapshot(
+    root: &Path,
+    target: &SnapshotFiles,
+    preview_restore: bool,
+) -> Result<HistoryPreview, String> {
+    // Preview needs only presence and sizes. Never write the index, create
+    // snapshots or reconcile live comments while browsing.
+    let mut coverage = Coverage::empty();
+    let mut live = BTreeSet::new();
+    let skipped = if preview_restore {
+        add_folder_files(root, Path::new(""), &mut coverage, &mut |path, _| {
+            live.insert(path.to_owned());
+            Ok(())
+        })?;
+        skipped_paths(root, target, &live, &coverage)?
+    } else {
+        BTreeSet::new()
+    };
+    let mut files: Vec<_> = target.paths().map(|p| display_path(p)).collect();
+    files.sort();
+    Ok(HistoryPreview {
+        files,
+        excluded_files: target.coverage.files(),
+        file_size_limit_bytes: target.coverage.limit_bytes.min(FILE_LIMIT),
+        large_file_count: skipped
+            .iter()
+            .filter(|path| {
+                target.coverage.outside.contains_key(*path) || coverage.outside.contains_key(*path)
+            })
+            .count(),
+        skipped_paths: skipped.iter().map(|p| display_path(p)).collect(),
+    })
 }
 
 pub fn history_file_at(
@@ -4739,21 +5052,28 @@ fn history_file_at_with_paths(
     snapshot_id: String,
     file_path: String,
 ) -> Result<String, String> {
+    let _guard = lock_history_operations();
     if !has_text_editor_path(Path::new(&file_path)) {
         return Err("File is not part of text-editor history".to_string());
     }
     let repo = open_repo_at(project_root, paths)?;
-    let oid = Oid::from_str(&snapshot_id).map_err(|e| format!("Invalid snapshot_id: {}", e))?;
+    let oid = Oid::from_str(&snapshot_id).map_err(|e| format!("Invalid snapshot_id: {e}"))?;
     let commit = repo
         .find_commit(oid)
-        .map_err(|e| format!("Commit not found: {}", e))?;
-    let tree = commit.tree().map_err(|e| format!("Tree error: {}", e))?;
+        .map_err(|e| format!("Commit not found: {e}"))?;
+    let tree = commit.tree().map_err(|e| format!("Tree error: {e}"))?;
+    let path = Path::new(&file_path);
+    if !valid_history_path(path) {
+        return Err("Invalid history file path".into());
+    }
+    read_coverage(&repo, &tree)?;
     let entry = tree
-        .get_path(Path::new(&file_path))
-        .map_err(|e| format!("File not found in snapshot: {}", e))?;
-    let blob = repo
-        .find_blob(entry.id())
-        .map_err(|e| format!("Blob error: {}", e))?;
+        .get_path(path)
+        .map_err(|e| format!("File not found in snapshot: {e}"))?;
+    if entry.filemode() == 0o120000 {
+        return Err("Symbolic links are not recorded".into());
+    }
+    let blob = project_blob(&repo, entry.id())?;
 
     if blob.is_binary() {
         return Err("Binary file".into());
@@ -4786,7 +5106,7 @@ fn history_file_bytes_at(
         .find_commit(oid)
         .and_then(|commit| commit.tree())
         .map_err(|error| error.to_string())?;
-    if !history_tracks_assets(&repo, &tree) {
+    if read_coverage(&repo, &tree)?.is_none() {
         return Err("This snapshot does not record assets".into());
     }
     let path = Path::new(file_path);
@@ -4801,9 +5121,7 @@ fn history_file_bytes_at(
     if entry.filemode() == 0o120000 {
         return Err("Symbolic links are not recorded".into());
     }
-    let blob = repo
-        .find_blob(entry.id())
-        .map_err(|error| error.to_string())?;
+    let blob = project_blob(&repo, entry.id())?;
     Ok(BASE64_STANDARD.encode(blob.content()))
 }
 
@@ -4816,7 +5134,9 @@ pub fn history_restore(
     // Match agent apply: lock the project before history so a checked save
     // cannot land between the recovery snapshot and the restore writes.
     let project_lock = crate::agent_workspace::project_apply_lock(&project_root)?;
-    let _project_guard = project_lock.lock().map_err(|_| "Project lock unavailable")?;
+    let _project_guard = project_lock
+        .lock()
+        .map_err(|_| "Project lock unavailable")?;
     let paths = resolve_project_storage(&app, &project_root)?;
     let result = history_restore_at(&project_root, &paths, snapshot_id);
     app.comments.invalidate_agent_creations(&project_root)?;
@@ -4830,85 +5150,96 @@ fn history_restore_at(
 ) -> Result<SnapshotInfo, String> {
     let _history_guard = lock_history_operations();
     let repo = open_repo_at(project_root, paths)?;
-    let oid = Oid::from_str(&snapshot_id).map_err(|e| format!("Invalid snapshot_id: {}", e))?;
+    let oid = Oid::from_str(&snapshot_id).map_err(|e| format!("Invalid snapshot_id: {e}"))?;
     let commit = repo
         .find_commit(oid)
-        .map_err(|e| format!("Commit not found: {}", e))?;
-    let tree = commit.tree().map_err(|e| format!("Tree error: {}", e))?;
+        .map_err(|e| format!("Commit not found: {e}"))?;
+    let tree = commit.tree().map_err(|e| format!("Tree error: {e}"))?;
 
+    let target = snapshot_files(&repo, &tree)?;
     // Older snapshots have no local-comment coverage. Preserve current comments
     // in that case; the renderer remaps them against restored source text.
-    let target_comments: Option<crate::comments::HistoryComments> = match tree.get_path(Path::new(HISTORY_COMMENTS_PATH)) {
-        Ok(entry) => {
-            let blob = repo.find_blob(entry.id()).map_err(|error| error.to_string())?;
-            Some(serde_json::from_slice(blob.content()).map_err(|error| format!("Invalid comment history: {error}"))?)
-        }
-        Err(error) if error.code() == git2::ErrorCode::NotFound => None,
-        Err(error) => return Err(error.to_string()),
-    };
-    let comment_directory = paths.data_dir.join("comments");
+    let target_comments: Option<crate::comments::HistoryComments> =
+        match tree.get_path(Path::new(HISTORY_COMMENTS_PATH)) {
+            Ok(entry) => {
+                let blob = repo
+                    .find_blob(entry.id())
+                    .map_err(|error| error.to_string())?;
+                Some(
+                    serde_json::from_slice(blob.content())
+                        .map_err(|error| format!("Invalid comment history: {error}"))?,
+                )
+            }
+            Err(error) if error.code() == git2::ErrorCode::NotFound => None,
+            Err(error) => return Err(error.to_string()),
+        };
+    let comment_directory = paths.comment_dir();
     if let Some(comments) = &target_comments {
         crate::comments::validate_history(&comment_directory, comments)?;
     }
-    let before_comments = crate::comments::capture_reconciled_history(Path::new(project_root), &comment_directory)?;
-
-    // Capture the current working tree before overwriting anything. Keep this
-    // under the same operation lock, and do not run retention between commits:
-    // maintenance could otherwise prune or rewrite the selected restore target.
+    let root = Path::new(project_root);
     ensure_excludes(paths, &repo)?;
-    let before_oid = rebuild_history_index(&repo, paths)?;
-    let head = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
-    if head.as_ref().map(|commit| commit.tree_id()) != Some(before_oid) {
-        let before_tree = repo
-            .find_tree(before_oid)
-            .map_err(|error| format!("Pre-restore tree error: {error}"))?;
+    // A restore must verify bytes even if the incremental cache looks fresh.
+    let before_oid = build_snapshot_tree(&repo, paths, true)?;
+    let before_tree = repo.find_tree(before_oid).map_err(|e| e.to_string())?;
+    let before = snapshot_files(&repo, &before_tree)?;
+    let plan = restore_plan(root, &target, &before)?;
+    for edit in &plan.edits {
+        verify_destination(root, &edit.path, edit.before)?;
+    }
+    let before_comments = crate::comments::capture_history(&comment_directory)?;
+    let mut comments = target_comments.unwrap_or_else(|| before_comments.clone());
+    crate::comments::preserve_skipped(&mut comments, &before_comments, &plan.skipped)?;
+    let changed_files = plan
+        .edits
+        .iter()
+        .map(|edit| display_path(&edit.path))
+        .collect();
+    let head = repo
+        .head()
+        .and_then(|h| h.peel_to_commit())
+        .map_err(|e| e.to_string())?;
+    if head.tree_id() != before_oid {
         let sig = default_signature()?;
-        let parents: Vec<&git2::Commit> = head.iter().collect();
         repo.commit(
             Some("HEAD"),
             &sig,
             &sig,
             "[before-restore] Before restoring history",
             &before_tree,
-            &parents,
+            &[&head],
         )
         .map_err(|error| format!("Could not save current work before restoring: {error}"))?;
     }
     drop(head);
-
-    // Restore the file coverage declared by the selected snapshot.
-    let restored = restore_tree_history_files(&repo, &tree).and_then(|()| {
-        // A source-only rewind is still an app-owned edit. Preserve today's
-        // comments and reset their disk baseline, just like a covered rewind.
-        crate::comments::restore_history(&comment_directory, target_comments.as_ref().unwrap_or(&before_comments))?;
-        Ok(())
-    });
-    if let Err(error) = restored {
-        let before_tree = repo.find_tree(before_oid).map_err(|e| e.to_string())?;
-        let source_rollback = restore_tree_history_files_with_partial(&repo, &before_tree, Some(&tree));
-        let comment_rollback = crate::comments::restore_history(&comment_directory, &before_comments);
-        return Err(format!("History restore failed: {error}. Source rollback: {source_rollback:?}; comment rollback: {comment_rollback:?}. The before-restore snapshot preserves your previous work."));
-    }
-
-    // Create a new "restore" commit on HEAD (not moving HEAD to old commit)
-    let new_tree_oid = rebuild_history_index(&repo, paths)?;
-    let new_tree = repo
-        .find_tree(new_tree_oid)
-        .map_err(|e| format!("Find tree error: {}", e))?;
-
-    let sig = default_signature()?;
-    let head_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-    let parents: Vec<&git2::Commit> = head_commit.iter().collect();
+    drop(before_tree);
 
     let short_id = &snapshot_id[..8.min(snapshot_id.len())];
-    let msg = format!("[restore] Restored to {}", short_id);
-    let new_oid = repo
-        .commit(Some("HEAD"), &sig, &sig, &msg, &new_tree, &parents)
-        .map_err(|e| format!("Commit error: {}", e))?;
+    let msg = format!("[restore] Restored to {short_id}");
+    let mut comments_started = false;
+    let result = execute_restore(&repo, root, &plan, || {
+        comments_started = true;
+        crate::comments::restore_history(&comment_directory, &comments)?;
+        let new_tree_oid = rebuild_history_index(&repo, paths)?;
+        let new_tree = repo.find_tree(new_tree_oid).map_err(|e| e.to_string())?;
+        let sig = default_signature()?;
+        let head = repo
+            .head()
+            .and_then(|h| h.peel_to_commit())
+            .map_err(|e| e.to_string())?;
+        repo.commit(Some("HEAD"), &sig, &sig, &msg, &new_tree, &[&head])
+            .map_err(|e| format!("Commit error: {e}"))
+    });
+    let new_oid = result.map_err(|mut error| {
+        if comments_started {
+            if let Err(reason) = crate::comments::restore_history(&comment_directory, &before_comments) {
+                error.push_str(&format!(" Comment rollback failed: {reason}"));
+            }
+        }
+        if let Ok(mut verified) = verified_history_indexes().lock() { verified.remove(repo.path()); }
+        format!("History restore failed: {error}. The before-restore snapshot preserves your previous work.")
+    })?;
 
-    drop(parents);
-    drop(head_commit);
-    drop(new_tree);
     drop(tree);
     drop(commit);
     drop(repo);
@@ -4929,7 +5260,7 @@ fn history_restore_at(
         message: msg,
         timestamp: chrono::Utc::now().timestamp(),
         labels: vec![],
-        changed_files: vec![],
+        changed_files,
     })
 }
 
@@ -4951,10 +5282,10 @@ fn history_add_label_at(
 ) -> Result<(), String> {
     let _history_guard = lock_history_operations();
     let repo = open_repo_at(project_root, paths)?;
-    let oid = Oid::from_str(&snapshot_id).map_err(|e| format!("Invalid snapshot_id: {}", e))?;
+    let oid = Oid::from_str(&snapshot_id).map_err(|e| format!("Invalid snapshot_id: {e}"))?;
     let commit = repo
         .find_commit(oid)
-        .map_err(|e| format!("Commit not found: {}", e))?;
+        .map_err(|e| format!("Commit not found: {e}"))?;
 
     let label = validate_label(&label)?;
     if tag_map(&repo)
@@ -4964,7 +5295,7 @@ fn history_add_label_at(
         return Ok(());
     }
     repo.tag_lightweight(&label_name(label, oid), commit.as_object(), false)
-        .map_err(|e| format!("Failed to create label: {}", e))?;
+        .map_err(|e| format!("Failed to create label: {e}"))?;
 
     Ok(())
 }
@@ -6406,6 +6737,330 @@ mod tests {
     }
 
     #[test]
+    fn large_file_boundary_nested_index_transitions_and_relocation() {
+        let dir = setup_project(&[("nested/sample.bin", "small"), ("main.tex", "small")]);
+        Repository::init(dir.path().join("nested")).unwrap();
+        let r = root(&dir);
+        let paths = test_paths(&r);
+        let mut data = vec![b'x'; FILE_LIMIT as usize];
+        fs::write(dir.path().join("main.tex"), &data).unwrap();
+        data.push(b'y');
+        fs::write(dir.path().join("nested/sample.bin"), &data).unwrap();
+        let large_id = Oid::hash_object(ObjectType::Blob, &data).unwrap();
+        history_init(r.clone()).unwrap();
+        let repo = open_repo(&r).unwrap();
+        let first = repo.head().unwrap().peel_to_commit().unwrap();
+        let tree = first.tree().unwrap();
+        let files = snapshot_files(&repo, &tree).unwrap();
+        assert_eq!(files.stored[Path::new("main.tex")].size, FILE_LIMIT);
+        assert_eq!(
+            files.coverage.outside[Path::new("nested/sample.bin")].size_bytes,
+            FILE_LIMIT + 1
+        );
+        assert!(!repo.odb().unwrap().exists(large_id));
+
+        fs::write(dir.path().join("main.tex"), &data).unwrap();
+        let grown = history_snapshot(r.clone(), "grow".into()).unwrap().unwrap();
+        assert_eq!(grown.changed_files, ["main.tex"]);
+        let current = open_repo(&r).unwrap();
+        assert_eq!(current.index().unwrap().len(), 0);
+        assert!(!current.odb().unwrap().exists(large_id));
+        let names = history_snapshot_files_at(&r, &paths, &grown.id).unwrap();
+        assert_eq!(names, ["main.tex", "nested/sample.bin"]);
+        assert_eq!(
+            latest_snapshot_paths(&paths.history_dir),
+            names.iter().map(PathBuf::from).collect::<Vec<_>>()
+        );
+        let info = history_storage_info_at(&r, &paths).unwrap();
+        assert_eq!(info.excluded_total_bytes, 2 * (FILE_LIMIT + 1));
+        assert_eq!(info.excluded_file_count, 2);
+        assert_eq!(info.file_size_limit_bytes, FILE_LIMIT);
+        let diff = history_diff(r.clone(), first.id().to_string(), grown.id.clone()).unwrap();
+        assert_eq!(diff.len(), 1);
+        assert_eq!(diff[0].status, "modified");
+        assert!(diff[0].outside_history);
+        assert_eq!(diff[0].new_size_bytes, Some(FILE_LIMIT + 1));
+
+        fs::write(dir.path().join("nested/sample.bin"), "tiny").unwrap();
+        let small = history_snapshot(r.clone(), "shrink".into())
+            .unwrap()
+            .unwrap();
+        let diff = history_diff(r.clone(), grown.id, small.id).unwrap();
+        assert_eq!(diff[0].status, "modified");
+        assert!(diff[0].outside_history);
+        assert_eq!(diff[0].new_size_bytes, Some(4));
+        fs::write(dir.path().join("nested/sample.bin"), &data).unwrap();
+        let nested = history_snapshot(r.clone(), "grow nested".into())
+            .unwrap()
+            .unwrap();
+        assert_eq!(nested.changed_files, ["nested/sample.bin"]);
+        assert!(!open_repo(&r).unwrap().odb().unwrap().exists(large_id));
+        fs::File::options()
+            .write(true)
+            .open(dir.path().join("main.tex"))
+            .unwrap()
+            .set_len(FILE_LIMIT + 2)
+            .unwrap();
+        let resized = history_snapshot(r.clone(), "size only".into())
+            .unwrap()
+            .unwrap();
+        assert_eq!(resized.changed_files, ["main.tex"]);
+        assert_eq!(
+            history_list(r, 1, 0).unwrap()[0].changed_files,
+            ["main.tex"]
+        );
+    }
+
+    #[test]
+    fn rewind_keeps_outside_files_and_disconnected_comments_in_both_directions() {
+        let dir = setup_project(&[("notes.tex", "old"), ("main.tex", "original")]);
+        let r = root(&dir);
+        let paths = test_paths(&r);
+        let comments = paths.comment_dir().join("human.json");
+        let raw = r#"{"version":1,"counter":4,"files":{"notes.tex":[{"id":"H-4","from":0,"to":3,"line":1,"text":"old note","resolved":false}],"main.tex":[{"id":"H-2","from":0,"to":3,"line":1,"text":"old main","resolved":false}]}}"#;
+        crate::comments::test_write(comments.clone(), raw).unwrap();
+        history_init(r.clone()).unwrap();
+        let initial = history_list(r.clone(), 1, 0).unwrap()[0].id.clone();
+        crate::comments::test_write(comments.clone(), &raw.replace("old ", "live ")).unwrap();
+        let notes = dir.path().join("notes.tex");
+        fs::File::options()
+            .write(true)
+            .open(&notes)
+            .unwrap()
+            .set_len(FILE_LIMIT + 1)
+            .unwrap();
+        let large = history_snapshot(r.clone(), "grow".into()).unwrap().unwrap();
+        fs::write(dir.path().join("extra.tex"), "later").unwrap();
+        fs::write(dir.path().join("main.tex"), "changed").unwrap();
+        history_restore(r.clone(), initial).unwrap();
+        assert_eq!(fs::metadata(&notes).unwrap().len(), FILE_LIMIT + 1);
+        assert!(!dir.path().join("extra.tex").exists());
+        let read = || {
+            serde_json::from_slice::<serde_json::Value>(
+                &crate::comments::test_read(comments.clone()).unwrap(),
+            )
+            .unwrap()
+        };
+        let saved = read();
+        assert_eq!(saved["orphaned"]["notes.tex"][0]["text"], "live note");
+        assert_eq!(saved["files"]["main.tex"][0]["text"], "old main");
+        fs::write(&notes, "now short").unwrap();
+        crate::comments::test_write(comments.clone(), &raw.replace("old note", "latest note"))
+            .unwrap();
+        history_restore(r, large.id).unwrap();
+        assert_eq!(fs::read_to_string(notes).unwrap(), "now short");
+        assert_eq!(read()["files"]["notes.tex"][0]["text"], "latest note");
+    }
+
+    #[test]
+    fn rewind_preflight_and_conditional_rollback_preserve_unstarted_files() {
+        let dir = setup_project(&[("a", "old"), ("b", "old"), ("c", "old"), ("large", "old")]);
+        let r = root(&dir);
+        history_init(r.clone()).unwrap();
+        let repo = open_repo(&r).unwrap();
+        let initial = repo.head().unwrap().peel_to_commit().unwrap();
+        let target = snapshot_files(&repo, &initial.tree().unwrap()).unwrap();
+        let path = |name| dir.path().join(name);
+        fs::write(path("a"), "live").unwrap();
+        fs::write(path("b"), "live").unwrap();
+        fs::remove_file(path("c")).unwrap();
+        fs::create_dir(path("c")).unwrap();
+        fs::File::create(path("large"))
+            .unwrap()
+            .set_len(FILE_LIMIT + 1)
+            .unwrap();
+        let stamp = |name| file_identity(&path(name)).unwrap();
+        let a = stamp("a");
+        let large = stamp("large");
+        assert!(history_restore(r.clone(), initial.id().to_string()).is_err());
+        assert_eq!(stamp("a"), a);
+        assert_eq!(stamp("large"), large);
+        fs::remove_dir(path("c")).unwrap();
+        fs::write(path("c"), "live").unwrap();
+        let c = stamp("c");
+        let tree = rebuild_history_index(&repo, &test_paths(&r)).unwrap();
+        let before = snapshot_files(&repo, &repo.find_tree(tree).unwrap()).unwrap();
+        let plan = restore_plan(dir.path(), &target, &before).unwrap();
+        let preview = preview_snapshot(dir.path(), &target, true).unwrap();
+        assert_eq!(preview.skipped_paths, ["large"]);
+        assert_eq!(preview.large_file_count, 1);
+        assert_eq!(plan.edits.len(), 3);
+        assert!(plan.skipped.contains(Path::new("large")));
+        fs::write(path("b"), "concurrent").unwrap();
+        assert!(execute_restore(&repo, dir.path(), &plan, || Ok(())).is_err());
+        assert_eq!(fs::read_to_string(path("a")).unwrap(), "live");
+        assert_eq!(fs::read_to_string(path("b")).unwrap(), "concurrent");
+        assert_eq!(stamp("c"), c);
+        assert_eq!(stamp("large"), large);
+        fs::write(path("b"), "live").unwrap();
+        let failure = execute_restore(&repo, dir.path(), &plan, || {
+            Err::<(), _>("commit failed".into())
+        });
+        assert!(failure.unwrap_err().contains("commit failed"));
+        for name in ["a", "b", "c"] {
+            assert_eq!(fs::read_to_string(path(name)).unwrap(), "live");
+        }
+        assert_eq!(stamp("large"), large);
+    }
+
+    #[test]
+    fn rewind_preserves_live_children_of_an_outside_path() {
+        let dir = setup_project(&[]);
+        let r = root(&dir);
+        let data = dir.path().join("data");
+        fs::File::create(&data)
+            .unwrap()
+            .set_len(FILE_LIMIT + 1)
+            .unwrap();
+        history_init(r.clone()).unwrap();
+        let id = history_list(r.clone(), 1, 0).unwrap()[0].id.clone();
+        fs::remove_file(&data).unwrap();
+        fs::create_dir(&data).unwrap();
+        fs::write(data.join("new.csv"), "live").unwrap();
+        history_restore(r, id).unwrap();
+        assert_eq!(fs::read_to_string(data.join("new.csv")).unwrap(), "live");
+    }
+
+    #[test]
+    fn failed_restore_commit_rolls_back_files_and_comments() {
+        let dir = setup_project(&[("main.tex", "original"), ("removed.tex", "original")]);
+        let r = root(&dir);
+        let paths = test_paths(&r);
+        history_init(r.clone()).unwrap();
+        let initial = history_list(r.clone(), 1, 0).unwrap()[0].id.clone();
+        fs::write(dir.path().join("main.tex"), "live").unwrap();
+        fs::remove_file(dir.path().join("removed.tex")).unwrap();
+        fs::write(dir.path().join("new.tex"), "later").unwrap();
+        let human = paths.comment_dir().join("human.json");
+        crate::comments::test_write(&human, r#"{"version":1,"counter":1,"files":{"main.tex":[{"id":"H-1","from":0,"to":3,"line":1,"text":"live note","resolved":false}]}}"#).unwrap();
+        let current = history_snapshot(r.clone(), "live".into()).unwrap().unwrap();
+
+        // HEAD already captures the live state, so only the final restore
+        // commit will attempt to acquire this reference lock.
+        let repo = open_repo(&r).unwrap();
+        let reference = repo.head().unwrap();
+        let lock = repo
+            .path()
+            .join(format!("{}.lock", reference.name().unwrap()));
+        fs::write(&lock, "").unwrap();
+        let error = history_restore(r.clone(), initial).err().unwrap();
+        assert!(error.contains("Commit error"), "{error}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("main.tex")).unwrap(),
+            "live"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("new.tex")).unwrap(),
+            "later"
+        );
+        assert!(!dir.path().join("removed.tex").exists());
+        assert!(
+            String::from_utf8(crate::comments::test_read(human).unwrap())
+                .unwrap()
+                .contains("live note")
+        );
+        assert_eq!(history_list(r.clone(), 1, 0).unwrap()[0].id, current.id);
+        fs::remove_file(lock).unwrap();
+        assert!(history_snapshot(r, "unchanged".into()).unwrap().is_none());
+    }
+
+    fn custom_snapshot(
+        repo: &Repository,
+        marker: Option<&[u8]>,
+        manifest: Option<&[u8]>,
+        file: Oid,
+    ) -> String {
+        let mut tree = repo.treebuilder(None).unwrap();
+        tree.insert("main.tex", file, 0o100644).unwrap();
+        if let Some(marker) = marker {
+            let mut meta = repo.treebuilder(None).unwrap();
+            meta.insert("history-format", repo.blob(marker).unwrap(), 0o100644)
+                .unwrap();
+            if let Some(json) = manifest {
+                meta.insert("coverage.json", repo.blob(json).unwrap(), 0o100644)
+                    .unwrap();
+            }
+            tree.insert(".catalex", meta.write().unwrap(), 0o040000)
+                .unwrap();
+        }
+        let sig = default_signature().unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "old",
+            &repo.find_tree(tree.write().unwrap()).unwrap(),
+            &[&head],
+        )
+        .unwrap()
+        .to_string()
+    }
+
+    #[test]
+    fn invalid_or_future_coverage_fails_closed() {
+        let dir = setup_project(&[("main.tex", "live"), ("other", "keep")]);
+        let r = root(&dir);
+        history_init(r.clone()).unwrap();
+        let repo = open_repo(&r).unwrap();
+        for (marker, manifest) in [
+            (HISTORY_COVERAGE, None),
+            (HISTORY_COVERAGE, Some(&b"{}"[..])),
+            (b"project-assets-v3\n", None),
+        ] {
+            let id = custom_snapshot(&repo, Some(marker), manifest, repo.blob(b"old").unwrap());
+            assert!(history_restore(r.clone(), id).is_err());
+            assert_eq!(
+                fs::read_to_string(dir.path().join("main.tex")).unwrap(),
+                "live"
+            );
+            assert!(dir.path().join("other").exists());
+        }
+    }
+
+    #[test]
+    fn oversized_legacy_blobs_are_guarded_loose_and_packed() {
+        let dir = setup_project(&[("main.tex", "live")]);
+        let r = root(&dir);
+        let paths = test_paths(&r);
+        history_init(r.clone()).unwrap();
+        let repo = open_repo(&r).unwrap();
+        let initial = repo
+            .head()
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id()
+            .to_string();
+        let blob = repo.blob(&vec![b'q'; FILE_LIMIT as usize + 1]).unwrap();
+        let text = custom_snapshot(&repo, None, None, blob);
+        let assets = custom_snapshot(&repo, Some(b"project-assets-v1\n"), None, blob);
+        let objects = repo.path().join("objects");
+        drop(repo);
+        for packed in [false, true] {
+            if packed {
+                run_history_git_gc(&r, &paths).unwrap();
+            }
+            let hex = blob.to_string();
+            assert_eq!(objects.join(&hex[..2]).join(&hex[2..]).exists(), !packed);
+            for id in [&text, &assets] {
+                let diff = history_diff(r.clone(), initial.clone(), id.clone()).unwrap();
+                assert!(diff[0].outside_history);
+                assert!(diff[0].new_content.is_none());
+                assert!(history_file_at(r.clone(), id.clone(), "main.tex".into())
+                    .unwrap_err()
+                    .contains("size limit"));
+                assert!(history_file_bytes_at(&r, &paths, id, "main.tex").is_err());
+                history_restore(r.clone(), id.clone()).unwrap();
+                assert_eq!(
+                    fs::read_to_string(dir.path().join("main.tex")).unwrap(),
+                    "live"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn incremental_index_matches_a_full_rebuild() {
         let dir = setup_project(&[
             ("main.tex", "v1"),
@@ -6418,8 +7073,8 @@ mod tests {
         let repo = open_repo_at(&r, &test_paths(&r)).unwrap();
         let workdir = repo.workdir().unwrap().to_path_buf();
         let compare = || {
-            let incremental = update_history_index(&repo, &workdir, false).unwrap();
-            assert_eq!(update_history_index(&repo, &workdir, true).unwrap(), incremental);
+            let incremental = update_history_index(&repo, &workdir, false).unwrap().0;
+            assert_eq!(update_history_index(&repo, &workdir, true).unwrap().0, incremental);
             repo.find_tree(incremental).unwrap()
         };
 
@@ -6458,9 +7113,9 @@ mod tests {
         let repo = open_repo_at(&r, &test_paths(&r)).unwrap();
         let workdir = repo.workdir().unwrap().to_path_buf();
         let files = |label: &str| {
-            let incremental = update_history_index(&repo, &workdir, false).unwrap();
+            let incremental = update_history_index(&repo, &workdir, false).unwrap().0;
             assert_eq!(
-                update_history_index(&repo, &workdir, true).unwrap(),
+                update_history_index(&repo, &workdir, true).unwrap().0,
                 incremental,
                 "{label}"
             );
@@ -6540,8 +7195,8 @@ mod tests {
         let repo = open_repo_at(&r, &test_paths(&r)).unwrap();
         let workdir = repo.workdir().unwrap().to_path_buf();
         let files = |label: &str| {
-            let incremental = update_history_index(&repo, &workdir, false).unwrap();
-            assert_eq!(update_history_index(&repo, &workdir, true).unwrap(), incremental, "{label}");
+            let incremental = update_history_index(&repo, &workdir, false).unwrap().0;
+            assert_eq!(update_history_index(&repo, &workdir, true).unwrap().0, incremental, "{label}");
             let mut files = HashMap::new();
             repo.find_tree(incremental)
                 .unwrap()
@@ -6615,7 +7270,7 @@ mod tests {
         entry.id = repo.blob(b"stale content").unwrap();
         index.add(&entry).unwrap();
         index.write().unwrap();
-        update_history_index(&repo, &workdir, false).unwrap();
+        update_history_index(&repo, &workdir, false).unwrap().0;
         assert_eq!(stored(&repo), b"stale content");
         let key = repo.path().to_path_buf();
         drop(index);
@@ -7515,9 +8170,9 @@ mod tests {
         let snapshot = history_snapshot(project_root.clone(), "edit".into())
             .unwrap()
             .unwrap();
-        history_add_label(project_root, snapshot.id, "protected".into()).unwrap();
+        history_add_label(project_root.clone(), snapshot.id, "protected".into()).unwrap();
 
-        let info = history_storage_info_at(&paths).unwrap();
+        let info = history_storage_info_at(&project_root, &paths).unwrap();
 
         assert!(info.usage_bytes > 0);
         assert_eq!(info.limit_bytes, DEFAULT_HISTORY_STORAGE_LIMIT_BYTES);
@@ -7530,7 +8185,7 @@ mod tests {
         let dir = setup_project(&[("main.tex", "v1")]);
         let project_root = root(&dir);
         let paths = test_paths(&project_root);
-        history_init(project_root).unwrap();
+        history_init(project_root.clone()).unwrap();
         let custom_limit = 512 * 1024 * 1024;
 
         save_history_settings(
@@ -7543,7 +8198,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            history_storage_info_at(&paths).unwrap().limit_bytes,
+            history_storage_info_at(&project_root, &paths).unwrap().limit_bytes,
             custom_limit
         );
     }
@@ -7586,7 +8241,7 @@ mod tests {
             ));
         drop(repository);
 
-        let info = history_storage_info_at(&paths).unwrap();
+        let info = history_storage_info_at(&project_root, &paths).unwrap();
         assert_eq!(
             info.usage_bytes,
             directory_size(&paths.history_dir).unwrap()
@@ -7988,7 +8643,7 @@ mod tests {
         assert!(!snapshots
             .iter()
             .any(|snapshot| snapshot.id == agent_oid.to_string()));
-        assert_eq!(history_storage_info_at(&paths).unwrap().snapshot_count, 6);
+        assert_eq!(history_storage_info_at(&project_root, &paths).unwrap().snapshot_count, 6);
 
         forced_history_maintenance(&project_root, 2, |_| Ok(())).unwrap();
         assert_eq!(history_list(project_root.clone(), 100, 0).unwrap().len(), 2);

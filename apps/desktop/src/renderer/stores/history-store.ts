@@ -25,6 +25,23 @@ export interface FileDiff {
   status: "added" | "modified" | "deleted";
   old_content: string | null;
   new_content: string | null;
+  outsideHistory?: boolean;
+  oldSizeBytes?: number | null;
+  newSizeBytes?: number | null;
+}
+
+interface ExcludedFile {
+  path: string;
+  sizeBytes: number;
+  reason: string;
+}
+
+export interface HistoryPreview {
+  files: string[];
+  fileSizeLimitBytes: number;
+  excludedFiles: ExcludedFile[];
+  skippedPaths: string[];
+  largeFileCount: number;
 }
 
 export interface HistoryStorageInfo {
@@ -32,6 +49,10 @@ export interface HistoryStorageInfo {
   limitBytes: number;
   snapshotCount: number;
   protectedSnapshotCount: number;
+  fileSizeLimitBytes?: number;
+  excludedFileCount?: number;
+  excludedTotalBytes?: number;
+  excludedFiles?: ExcludedFile[];
 }
 
 interface HistoryState {

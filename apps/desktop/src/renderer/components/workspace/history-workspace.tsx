@@ -44,6 +44,7 @@ import { useDocumentStore } from "@/stores/document-store";
 import {
   useHistoryStore,
   type FileDiff,
+  type HistoryPreview,
   type SnapshotInfo,
 } from "@/stores/history-store";
 import { useHistoryWorkspaceStore } from "@/stores/history-workspace-store";
@@ -58,6 +59,7 @@ import {
 } from "./history-media-content";
 import { WorkspacePanel } from "./workspace-panel";
 import {
+  formatBytes,
   getHistoryRestoreBlockReason,
   snapshotDate,
   snapshotDisplayLabels,
@@ -195,6 +197,11 @@ function HistoryStage({
   const [baseline, setBaseline] = useState<string | null>(null);
   const [diffs, setDiffs] = useState<FileDiff[]>([]);
   const [snapshotFiles, setSnapshotFiles] = useState<string[]>([]);
+  const [preview, setPreview] = useState<HistoryPreview | null>(null);
+  const excluded = useMemo(
+    () => new Map(preview?.excludedFiles.map((file) => [file.path, file])),
+    [preview],
+  );
   const [loadedSnapshotId, setLoadedSnapshotId] = useState<string | null>(null);
   const [path, setPath] = useState("");
   const [fileResult, setFileResult] = useState<{
@@ -204,6 +211,7 @@ function HistoryStage({
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [checkingRestore, setCheckingRestore] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [labelOpen, setLabelOpen] = useState(false);
   const [label, setLabel] = useState("");
@@ -315,7 +323,9 @@ function HistoryStage({
   const fileStatuses = useMemo(
     () =>
       new Map(
-        (isPresent ? [] : diffs).map((diff) => [diff.file_path, diff.status]),
+        (isPresent ? [] : diffs)
+          .filter((diff) => !diff.outsideHistory)
+          .map((diff) => [diff.file_path, diff.status]),
       ),
     [diffs, isPresent],
   );
@@ -323,9 +333,16 @@ function HistoryStage({
     status ? `history-change-${status}` : undefined;
   const folderChangeClassName = (node: SidebarFileTreeNode) =>
     changeClassName(historyTreeStatus(node, fileStatuses));
+  const outside = !isPresent && snapshotReady ? excluded.get(path) : undefined;
+  const absentOutside =
+    !isPresent &&
+    snapshotReady &&
+    !snapshotFiles.includes(path) &&
+    diffs.some((diff) => diff.file_path === path && diff.outsideHistory);
   const activeDiff = isPresent
     ? null
-    : (diffs.find((diff) => diff.file_path === path) ?? null);
+    : (diffs.find((diff) => diff.file_path === path && !diff.outsideHistory) ??
+      null);
   // Unrecorded current assets remain explicit for older snapshots. Never
   // substitute today's contents for a recorded historical file.
   const currentAssets = projectFiles.filter(
@@ -339,6 +356,8 @@ function HistoryStage({
   const recordedType = getFileType(path);
   const recordedAsset =
     !isPresent &&
+    snapshotReady &&
+    !outside &&
     snapshotFiles.includes(path) &&
     (recordedType === "image" ||
       recordedType === "pdf" ||
@@ -359,6 +378,7 @@ function HistoryStage({
 
   async function loadTimeline() {
     const generation = ++request.current;
+    setCheckingRestore(false);
     setLoading(true);
     setError(null);
     try {
@@ -399,6 +419,7 @@ function HistoryStage({
   useEffect(() => {
     if (isPresent || !selected || !baseline) return;
     const generation = ++request.current;
+    setCheckingRestore(false);
     setLoading(true);
     setError(null);
     setFileResult(null);
@@ -414,14 +435,19 @@ function HistoryStage({
           });
     void Promise.all([
       load,
-      invoke<string[]>("history_snapshot_files", {
+      invoke<string[] | HistoryPreview>("history_snapshot_files", {
+        includeCoverage: true,
         projectRoot,
         snapshotId: selected.id,
       }),
     ])
-      .then(([result, recordedFiles]) => {
+      .then(([result, response]) => {
         if (generation !== request.current) return;
         setDiffs(result);
+        const recordedFiles = Array.isArray(response)
+          ? response
+          : response.files;
+        setPreview(Array.isArray(response) ? null : response);
         setSnapshotFiles(recordedFiles);
         setLoadedSnapshotId(selected.id);
         setPath((previous) =>
@@ -455,7 +481,15 @@ function HistoryStage({
   useEffect(() => {
     let canceled = false;
     setFileResult(null);
-    if (!snapshotReady || !path || activeDiff || mediaFile || recordedAsset)
+    if (
+      !snapshotReady ||
+      !path ||
+      outside ||
+      absentOutside ||
+      activeDiff ||
+      mediaFile ||
+      recordedAsset
+    )
       return;
     if (
       isPresent &&
@@ -495,6 +529,8 @@ function HistoryStage({
     selected,
     path,
     activeDiff,
+    outside,
+    absentOutside,
     snapshotReady,
     contentKey,
     mediaFile,
@@ -508,6 +544,31 @@ function HistoryStage({
     const timer = window.setTimeout(() => setCopied(false), 1800);
     return () => window.clearTimeout(timer);
   }, [copied]);
+
+  async function confirmRestore() {
+    if (!selected) return;
+    if (!preview) {
+      setConfirming(true);
+      return;
+    }
+    const generation = request.current;
+    setCheckingRestore(true);
+    try {
+      const plan = await invoke<HistoryPreview>("history_snapshot_files", {
+        projectRoot,
+        snapshotId: selected.id,
+        includeCoverage: true,
+        previewRestore: true,
+      });
+      if (request.current !== generation) return;
+      setPreview(plan);
+      setConfirming(true);
+    } catch (cause) {
+      if (request.current === generation) setError(String(cause));
+    } finally {
+      if (request.current === generation) setCheckingRestore(false);
+    }
+  }
 
   async function restore() {
     const blocked = getHistoryRestoreBlockReason();
@@ -901,11 +962,12 @@ function HistoryStage({
                         disabled={
                           !selected ||
                           !snapshotReady ||
+                          checkingRestore ||
                           !!error ||
                           !!restoreBlocked ||
                           isRestoring
                         }
-                        onClick={() => setConfirming(true)}
+                        onClick={() => void confirmRestore()}
                       >
                         <HistoryIcon className="size-4" />
                         Restore
@@ -923,6 +985,30 @@ function HistoryStage({
               >
                 <span className="min-w-0 flex-1 font-medium text-sm">
                   Restore this version?
+                  {confirming && !!preview?.skippedPaths.length && (
+                    <Popover>
+                      <PopoverTrigger className="block max-w-full truncate font-normal text-muted-foreground text-xs underline-offset-2 hover:underline">
+                        {preview.skippedPaths.length}{" "}
+                        {preview.largeFileCount === preview.skippedPaths.length
+                          ? "large "
+                          : ""}
+                        {preview.skippedPaths.length === 1
+                          ? "file stays"
+                          : "files stay"}{" "}
+                        unchanged
+                      </PopoverTrigger>
+                      <PopoverContent
+                        align="start"
+                        className="z-[9999] max-h-48 overflow-y-auto p-2 text-xs"
+                      >
+                        <ul className="space-y-1 break-all">
+                          {preview.skippedPaths.map((file) => (
+                            <li key={file}>{file}</li>
+                          ))}
+                        </ul>
+                      </PopoverContent>
+                    </Popover>
+                  )}
                 </span>
                 <Button
                   className="h-7 rounded-lg px-3 text-xs"
@@ -1012,6 +1098,12 @@ function HistoryStage({
                           Unsaved
                         </span>
                       ) : null;
+                    if (excluded.has(file.relativePath))
+                      return (
+                        <span className="shrink-0 text-[10px] text-muted-foreground">
+                          Outside
+                        </span>
+                      );
                     if (
                       currentAssets.some(
                         (asset) => asset.relativePath === file.relativePath,
@@ -1025,9 +1117,18 @@ function HistoryStage({
                         </Hint>
                       );
                     }
-                    const status = diffs.find(
+                    const diff = diffs.find(
                       (diff) => diff.file_path === file.relativePath,
-                    )?.status;
+                    );
+                    if (diff?.outsideHistory)
+                      return (
+                        <span className="text-[10px] text-muted-foreground">
+                          {snapshotFiles.includes(file.relativePath)
+                            ? "Stored"
+                            : "Absent"}
+                        </span>
+                      );
+                    const status = diff?.status;
                     return status ? (
                       <span
                         role="img"
@@ -1049,7 +1150,7 @@ function HistoryStage({
                     ) : null;
                   }}
                 />
-                {!isPresent && diffs.length > 0 && (
+                {!isPresent && fileStatuses.size > 0 && (
                   <div className="history-file-legend">
                     <span className="history-change-added">A Added</span>
                     <span className="history-change-modified">M Modified</span>
@@ -1084,7 +1185,23 @@ function HistoryStage({
                       mediaFile || recordedAsset ? "media" : "source"
                     }
                   >
-                    {recordedAsset && selected ? (
+                    {outside && preview ? (
+                      <div className="history-empty px-4 text-center">
+                        <p className="max-w-full break-all font-medium">
+                          {path} · {formatBytes(outside.sizeBytes)}
+                        </p>
+                        <p className="text-muted-foreground text-sm">
+                          Outside History (over{" "}
+                          {formatBytes(preview.fileSizeLimitBytes)}). Left
+                          unchanged if you restore.
+                        </p>
+                      </div>
+                    ) : absentOutside ? (
+                      <div className="history-empty text-muted-foreground">
+                        This file is absent here and outside History in the
+                        latest snapshot.
+                      </div>
+                    ) : recordedAsset && selected ? (
                       <HistoryRecordedAsset
                         key={`${selected.id}:${path}`}
                         projectRoot={projectRoot}

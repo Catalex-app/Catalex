@@ -5,6 +5,7 @@ import {
   HISTORY_CLEAR_PRESERVED,
 } from "@/lib/history-confirmation";
 import {
+  formatBytes,
   snapshotAutomaticLabels,
   labelValidationReason,
 } from "./history-workspace-model";
@@ -96,15 +97,6 @@ const HISTORY_LIMIT_OPTIONS = [100, 250, 500, 1024].map((megabytes) => ({
   bytes: megabytes * 1024 * 1024,
   label: megabytes === 1024 ? "1 GB" : `${megabytes} MB`,
 }));
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const kilobytes = bytes / 1024;
-  if (kilobytes < 1024) return `${kilobytes.toFixed(1)} KB`;
-  const megabytes = kilobytes / 1024;
-  if (megabytes < 1024) return `${megabytes.toFixed(1)} MB`;
-  return `${(megabytes / 1024).toFixed(1)} GB`;
-}
 
 // ─── Panel ───
 
@@ -478,6 +470,41 @@ export function HistoryPanel({
                   ? `${storageInfo.snapshotCount} snapshot${storageInfo.snapshotCount === 1 ? "" : "s"}`
                   : "Snapshot count unavailable"}
               </div>
+              {storageInfo?.fileSizeLimitBytes && (
+                <div className="mt-1 text-muted-foreground text-xs">
+                  {storageInfo.excludedFileCount ? (
+                    <details>
+                      <summary className="cursor-pointer hover:text-foreground">
+                        {storageInfo.excludedFileCount}{" "}
+                        {storageInfo.excludedFileCount === 1 ? "file" : "files"}{" "}
+                        over {formatBytes(storageInfo.fileSizeLimitBytes)}{" "}
+                        outside History ·{" "}
+                        {formatBytes(storageInfo.excludedTotalBytes ?? 0)}
+                      </summary>
+                      <ul className="mt-1 max-h-28 space-y-1 overflow-y-auto rounded-md bg-muted/50 px-2 py-1.5">
+                        {storageInfo.excludedFiles?.map(
+                          ({ path, sizeBytes }) => (
+                            <li
+                              className="flex justify-between gap-3"
+                              key={path}
+                            >
+                              <span className="min-w-0 break-all">{path}</span>
+                              <span className="shrink-0 tabular-nums">
+                                {formatBytes(sizeBytes)}
+                              </span>
+                            </li>
+                          ),
+                        )}
+                      </ul>
+                    </details>
+                  ) : (
+                    <>
+                      Files over {formatBytes(storageInfo.fileSizeLimitBytes)}{" "}
+                      stay outside History.
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-4">
