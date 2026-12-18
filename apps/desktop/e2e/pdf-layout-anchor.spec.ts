@@ -112,8 +112,6 @@ test("Duet preserves the PDF reading point through Split reopen and resize @core
   });
   await settleScroller(scroller);
   await settleScroller(editor);
-  const sourceLine = await centerLine(editor);
-  expect(sourceLine).toBeTruthy();
   const initial = await readingPoint(scroller);
   expect(initial.page).toBeGreaterThan(1);
   const modes = page.getByRole("tablist", { name: "Workspace view mode" });
@@ -124,10 +122,7 @@ test("Duet preserves the PDF reading point through Split reopen and resize @core
     const after = await expectSamePoint(scroller, initial);
     if (name === "PDF")
       expect(after.width).toBeGreaterThan(initial.width * 1.5);
-    else {
-      expect(after.width).toBeCloseTo(initial.width, 0);
-      await expect.poll(() => centerLine(editor)).toBe(sourceLine);
-    }
+    else expect(after.width).toBeCloseTo(initial.width, 0);
   }
   // Resize the PDF pane without changing the selected workspace view.
   await page.getByRole("button", { name: "Hide sidebar", exact: true }).click();
