@@ -1,5 +1,5 @@
 import { useSidebarMotion } from "../sidebar-motion";
-import type { ScrollSyncChannel } from "@/lib/scroll-sync";
+import type { ScrollSyncChannel, ScrollSyncTarget } from "@/lib/scroll-sync";
 import {
   editorInset,
   observeDrawer,
@@ -675,6 +675,28 @@ function editorScrollAxis(view: EditorView) {
   );
 }
 
+function liveEditorScrollTop(
+  view: EditorView,
+  position: number,
+  fraction: number,
+) {
+  const clamped = Math.max(0, Math.min(position, view.state.doc.length));
+  // Include CodeMirror's scroll-past-end space.
+  if (clamped === view.state.doc.length && fraction === 1)
+    return view.scrollDOM.scrollHeight;
+  // Follow wrapped text, excluding block widgets for deleted lines and comments.
+  const line = view.lineBlockAt(clamped);
+  const block = Array.isArray(line.type)
+    ? (line.type.find(
+        (part) =>
+          part.type === BlockType.Text &&
+          part.from <= clamped &&
+          part.to >= clamped,
+      ) ?? line)
+    : line;
+  return editorScrollAxis(view).top(block.top + block.height * fraction);
+}
+
 interface LatexEditorProps {
   drawerRef?: React.RefObject<HTMLElement | null>;
   markdownView?: MarkdownView | null;
@@ -818,7 +840,7 @@ export function LatexEditor({
   const onScrollPositionChangeRef = useRef(onScrollPositionChange);
   const onLocateInPreviewRef = useRef(onLocateInPreview);
   const scrollSyncFrameRef = useRef<number | null>(null);
-  const followingPdfRef = useRef(false);
+  const followingPdfRef = useRef<ScrollSyncTarget | null>(null);
   const ignoreScrollSyncUntilRef = useRef(0);
   const lastScrollSyncPositionRef = useRef<number | null>(null);
 
@@ -2257,9 +2279,27 @@ export function LatexEditor({
         savedSelection.selection = savedSelection.selection.map(update.changes);
       }
       if (update.selectionSet || update.docChanged) {
-        followingPdfRef.current = false;
+        followingPdfRef.current = null;
         const { from, to } = update.state.selection.main;
         setEditorSelectedText(update.state.sliceDoc(from, to));
+      }
+
+      // A replayed target can be measured against the collapsed editor.
+      // Recompute its pixel offset as CodeMirror replaces stale line heights.
+      const target = followingPdfRef.current;
+      if (update.heightChanged && target?.lineFraction !== undefined) {
+        const fraction = target.lineFraction;
+        update.view.requestMeasure({
+          key: followingPdfRef,
+          read: (view) =>
+            followingPdfRef.current === target
+              ? liveEditorScrollTop(view, target.position, fraction)
+              : null,
+          write: (top, view) => {
+            if (top !== null && followingPdfRef.current === target)
+              view.scrollDOM.scrollTop = top;
+          },
+        });
       }
 
       if (update.focusChanged) {
@@ -2978,7 +3018,7 @@ export function LatexEditor({
     };
     view.contentDOM.addEventListener("dblclick", handleLocateDoubleClick);
     const resumeOutlineScroll = () => {
-      followingPdfRef.current = false;
+      followingPdfRef.current = null;
       ignoreScrollSyncUntilRef.current = 0;
       outlineClickOwnsHighlight = false;
     };
@@ -3213,6 +3253,7 @@ export function LatexEditor({
         viewRef.current = null;
         setIsTextEditorEditable(false);
         isMergeActiveRef.current = false;
+        followingPdfRef.current = null;
         proposalNeedsCenterRef.current = false;
         pendingChangeRef.current = null;
         pendingHistoryRef.current = null;
@@ -3882,7 +3923,7 @@ export function LatexEditor({
   useLayoutEffect(
     () =>
       scrollSyncTarget?.subscribe((target) => {
-        followingPdfRef.current = false;
+        followingPdfRef.current = null;
         const view = viewRef.current;
         if (
           !view ||
@@ -3898,32 +3939,20 @@ export function LatexEditor({
         );
         lastScrollSyncPositionRef.current = position;
         ignoreScrollSyncUntilRef.current = performance.now() + 250;
+        // Split replays both live and explicit targets. Rewrapping can outlast
+        // the time guard, so keep the PDF in control until source input.
+        followingPdfRef.current = isLatexDocument
+          ? { position, lineFraction: target.lineFraction }
+          : null;
         if (target.lineFraction === undefined) {
-          // Reopening Split can rewrap the editor over several measurements.
-          // Keep the PDF in control until the user scrolls or edits the source.
-          followingPdfRef.current = isLatexDocument;
           view.dispatch({
             effects: EditorView.scrollIntoView(position, { y: "center" }),
           });
-        } else if (
-          position === view.state.doc.length &&
-          target.lineFraction === 1
-        ) {
-          // Include CodeMirror's scroll-past-end space.
-          view.scrollDOM.scrollTop = view.scrollDOM.scrollHeight;
         } else {
-          // Follow wrapped text, excluding block widgets for deleted lines and comments.
-          const line = view.lineBlockAt(position);
-          const block = Array.isArray(line.type)
-            ? (line.type.find(
-                (part) =>
-                  part.type === BlockType.Text &&
-                  part.from <= position &&
-                  part.to >= position,
-              ) ?? line)
-            : line;
-          view.scrollDOM.scrollTop = editorScrollAxis(view).top(
-            block.top + block.height * target.lineFraction,
+          view.scrollDOM.scrollTop = liveEditorScrollTop(
+            view,
+            position,
+            target.lineFraction,
           );
         }
       }),
@@ -5174,7 +5203,7 @@ export function LatexEditor({
   // The minimap and search controls sit outside CodeMirror's scroller.
   const resumeEditorSync = () => {
     if (followingPdfRef.current) ignoreScrollSyncUntilRef.current = 0;
-    followingPdfRef.current = false;
+    followingPdfRef.current = null;
   };
   const showToolbar = !suppressToolbar;
   const toolbarNode = showToolbar ? <EditorToolbar /> : null;

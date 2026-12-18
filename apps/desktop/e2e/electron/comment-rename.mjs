@@ -24,9 +24,13 @@ await runPackaged("comment-rename", async ({ root, launch, quit }) => {
   const editor = page.locator(".cm-content").first();
   await expect(editor).toContainText(passage);
   await editor.focus();
+  await expect(editor).toBeFocused();
   await page.keyboard.press("ControlOrMeta+Home");
   for (let i = 0; i < passage.length; i++)
     await page.keyboard.press("Shift+ArrowRight");
+  await expect
+    .poll(() => page.evaluate(() => window.getSelection()?.toString()))
+    .toBe(passage);
   await page.getByRole("button", { name: "Comment", exact: true }).click();
   const input = page.getByRole("textbox", {
     name: "Comment text",

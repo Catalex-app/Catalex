@@ -57,8 +57,10 @@ await runPackaged("service-failure", async ({ root, bundle, launch, quit }) => {
   const editor = page.locator(".cm-content").first();
   await expect(editor).toContainText("Saved source.");
   await editor.focus();
+  await expect(editor).toBeFocused();
   await page.keyboard.press("ControlOrMeta+Home");
   await page.keyboard.insertText(`${edit}\n`);
+  await expect(editor).toContainText(edit);
   assert.equal(await fs.readFile(file, "utf8"), source);
   process.kill(isolatedChild(app, service), "SIGKILL");
   const status = () => app.evaluate(() => globalThis.closeTest);

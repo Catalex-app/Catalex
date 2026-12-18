@@ -95,10 +95,25 @@ test("Duet preserves the PDF reading point through Split reopen and resize @core
   await page.goto("/?debug=comment-workspace&pdf");
   await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
   const scroller = page.getByTestId("pdf-scroll-container");
+  await settleLayout(page);
+  const editor = page.locator(".cm-scroller");
+  // Initial compilation suppresses reverse sync while aligning the PDF.
+  // Scroll until the source follows, then set the reading point under test.
+  await scroller.hover();
+  await expect
+    .poll(async () => {
+      await page.mouse.wheel(0, 180);
+      return editor.evaluate((el) => el.scrollTop);
+    })
+    .toBeGreaterThan(0);
+  await settleScroller(scroller);
   await scroller.evaluate((el) => {
     el.scrollTop = el.scrollHeight * 0.55;
   });
   await settleScroller(scroller);
+  await settleScroller(editor);
+  const sourceLine = await centerLine(editor);
+  expect(sourceLine).toBeTruthy();
   const initial = await readingPoint(scroller);
   expect(initial.page).toBeGreaterThan(1);
   const modes = page.getByRole("tablist", { name: "Workspace view mode" });
@@ -109,7 +124,10 @@ test("Duet preserves the PDF reading point through Split reopen and resize @core
     const after = await expectSamePoint(scroller, initial);
     if (name === "PDF")
       expect(after.width).toBeGreaterThan(initial.width * 1.5);
-    else expect(after.width).toBeCloseTo(initial.width, 0);
+    else {
+      expect(after.width).toBeCloseTo(initial.width, 0);
+      await expect.poll(() => centerLine(editor)).toBe(sourceLine);
+    }
   }
   // Resize the PDF pane without changing the selected workspace view.
   await page.getByRole("button", { name: "Hide sidebar", exact: true }).click();

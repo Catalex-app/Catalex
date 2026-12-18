@@ -85,8 +85,10 @@ await runPackaged("window-sync", async ({ root, launch, quit }) => {
     [page, panel, "Owner edit."],
   ]) {
     await content(writer).focus();
+    await expect(content(writer)).toBeFocused();
     await writer.keyboard.press("ControlOrMeta+Home");
     await writer.keyboard.insertText(`${text}\n`);
+    await expect(content(writer)).toContainText(text);
     await expect(content(reader)).toContainText(text);
   }
   const closed = panel.waitForEvent("close");

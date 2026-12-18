@@ -39,9 +39,12 @@ await runPackaged("external-recovery", async ({ root, launch, quit }) => {
   await page.waitForFunction(() => window.watchedFile);
 
   async function prepend(text) {
+    await expect(editor).toHaveAttribute("contenteditable", "true");
     await editor.focus();
+    await expect(editor).toBeFocused();
     await page.keyboard.press("ControlOrMeta+Home");
     await page.keyboard.insertText(text);
+    await expect(editor).toContainText(text.trimEnd());
   }
   const human = "Keep my contribution.\n";
   const external = "Conflicting disk version.\n";
@@ -53,6 +56,9 @@ await runPackaged("external-recovery", async ({ root, launch, quit }) => {
   assert.equal(await read(), external);
   await conflict.getByRole("button", { name: "Keep my version" }).click();
   await expect(conflict).toBeHidden();
+  // The merge view also displays our text in a deleted chunk.
+  await expect(editor.locator(".cm-deletedChunk")).toHaveCount(0);
+  await expect(editor).not.toContainText(external.trimEnd());
   await expect(editor).toContainText("Keep my contribution.");
   assert.equal(await read(), human + clean);
 
