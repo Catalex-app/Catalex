@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
   cancelNavigationScroll,
+  highlightNavigationTarget,
   isNavigationScrolling,
   scrollForNavigation,
 } from "./navigation-scroll";
@@ -143,6 +144,38 @@ it("skips the middle of a long explicit jump in either direction", () => {
       expect(positions[8]).toBeLessThan(2000);
       expect(h.element.scrollTop).toBe(top);
     }
+  } finally {
+    h.destroy();
+  }
+});
+
+it("keeps a navigation highlight across deferred arrival scroll events until offset changes", () => {
+  const h = harness(true);
+  try {
+    h.element.scrollTop = 500;
+    vi.spyOn(h.element, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 300, 200),
+    );
+    highlightNavigationTarget(
+      h.element,
+      "editor",
+      () => new DOMRect(10, 40, 120, 20),
+    );
+    h.tick(16);
+    expect(
+      h.element.querySelector('[data-navigation-highlight="editor"]'),
+    ).not.toBeNull();
+    // Deferred scroll event from arriving at scrollTop=500 must not dismiss it.
+    h.element.dispatchEvent(new Event("scroll"));
+    expect(
+      h.element.querySelector('[data-navigation-highlight="editor"]'),
+    ).not.toBeNull();
+    // Actual subsequent scroll must dismiss it immediately.
+    h.element.scrollTop = 508;
+    h.element.dispatchEvent(new Event("scroll"));
+    expect(
+      h.element.querySelector('[data-navigation-highlight="editor"]'),
+    ).toBeNull();
   } finally {
     h.destroy();
   }

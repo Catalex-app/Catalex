@@ -29,11 +29,12 @@ export function highlightNavigationTarget(
   const scrollTarget = rootScroll ? doc : scroller;
   const marker = doc.createElement("div");
   let timer = 0;
+  let onScroll: (() => void) | undefined;
   let resizeObserver: ResizeObserver | undefined;
   const clear = () => {
     win.cancelAnimationFrame(frame);
     window.clearTimeout(timer);
-    scrollTarget.removeEventListener("scroll", clear);
+    if (onScroll) scrollTarget.removeEventListener("scroll", onScroll);
     win.removeEventListener("resize", clear);
     resizeObserver?.disconnect();
     marker.remove();
@@ -89,9 +90,17 @@ export function highlightNavigationTarget(
         HIGHLIGHT_DURATION_MS,
       );
     }
-    scrollTarget.addEventListener("scroll", clear);
+    const { scrollTop, scrollLeft, clientWidth, clientHeight } = scroller;
+    onScroll = () => {
+      // Ignore the deferred native scroll event queued by arriving at this offset.
+      if (
+        scroller.scrollTop !== scrollTop ||
+        scroller.scrollLeft !== scrollLeft
+      )
+        clear();
+    };
+    scrollTarget.addEventListener("scroll", onScroll);
     win.addEventListener("resize", clear);
-    const { clientWidth, clientHeight } = scroller;
     resizeObserver = new ResizeObserver(() => {
       if (
         !scroller.isConnected ||
