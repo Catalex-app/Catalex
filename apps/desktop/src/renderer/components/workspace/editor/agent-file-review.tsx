@@ -7,20 +7,25 @@ import {
   useProposedChangesStore,
   settleFileReview,
 } from "@/stores/proposed-changes-store";
-import { FilePanelHeader } from "./file-panel-header";
+import { FilePanelHeader, formatSize } from "./file-panel-header";
 import { FileVersionPane } from "./file-version-pane";
 
 function AssetPane({
   file,
   label,
   actions,
+  reviewedSize,
+  wholeFile,
 }: {
+  wholeFile?: boolean;
+  reviewedSize?: number | null;
   file: ProjectFile;
   label: string;
   actions: ReactNode;
 }) {
   const [size, setSize] = useState<number>();
   useEffect(() => {
+    if (reviewedSize != null) return;
     let cancelled = false;
     setSize(undefined);
     void stat(file.absolutePath)
@@ -31,14 +36,14 @@ function AssetPane({
     return () => {
       cancelled = true;
     };
-  }, [file.absolutePath]);
+  }, [file.absolutePath, reviewedSize]);
   return (
     <FileVersionPane
       path={file.relativePath}
       label={`${label} file`}
       previewUrl={file.type === "image" ? getAssetUrl(file.absolutePath) : null}
-      pdfSource={{ absolutePath: file.absolutePath }}
-      size={size}
+      pdfSource={wholeFile ? undefined : { absolutePath: file.absolutePath }}
+      size={reviewedSize ?? size}
       actions={actions}
       emptyDescription="Accept or reject the complete file."
     />
@@ -161,6 +166,20 @@ export function AgentFileReview({
       </kbd>
     </button>
   );
+  const notice =
+    change?.outsideHistory || change?.requiresExplicitReview ? (
+      <span
+        role="note"
+        title={
+          change.fileSizeLimitBytes
+            ? `History excludes files over ${formatSize(change.fileSizeLimitBytes)}`
+            : undefined
+        }
+        className="mx-1.5 whitespace-nowrap text-[11px] text-muted-foreground"
+      >
+        {added ? "Outside History" : "Cannot undo in Rewind"}
+      </span>
+    ) : null;
   const current =
     !change || !file ? null : (
       <AssetPane
@@ -169,9 +188,12 @@ export function AgentFileReview({
           added ? change.absolutePath : currentPath,
           change.oldFilePath ?? change.filePath,
         )}
+        wholeFile={change.outsideHistory}
+        reviewedSize={added ? change.newSizeBytes : change.oldSizeBytes}
         label={added ? "Proposed" : deleted ? "To be deleted" : "Current"}
         actions={
           <>
+            {(added || deleted) && notice}
             {action(false)}
             {(added || deleted) && action(true)}
           </>
@@ -183,8 +205,15 @@ export function AgentFileReview({
       <AssetPane
         key={`${change.id}:incoming`}
         file={asset(change.absolutePath, change.newFilePath ?? change.filePath)}
+        wholeFile={change.outsideHistory}
+        reviewedSize={change.newSizeBytes}
         label="Proposed"
-        actions={action(true)}
+        actions={
+          <>
+            {notice}
+            {action(true)}
+          </>
+        }
       />
     );
   if (incoming) retainedIncoming.current = incoming;
@@ -199,7 +228,11 @@ export function AgentFileReview({
         </p>
       )}
       {viewer && change && file && (
-        <FilePanelHeader fileName={file.relativePath}>
+        <FilePanelHeader
+          fileName={file.relativePath}
+          fileSize={change.newSizeBytes ?? change.oldSizeBytes ?? undefined}
+        >
+          {notice}
           {action(false)}
           {action(true)}
         </FilePanelHeader>

@@ -80,6 +80,10 @@ impl FileIdentityStamp {
                     .map_or(0, |d| d.as_nanos())
     }
 
+    pub(crate) fn size(self) -> u64 {
+        self.size
+    }
+
     pub(crate) fn git_mode(self) -> u32 {
         if cfg!(unix) && self.mode & 0o111 != 0 {
             0o100755
@@ -293,12 +297,20 @@ fn try_clone(source: &Path, parent: &Path) -> io::Result<Option<tempfile::TempPa
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FORCE_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn materialize_isolated_file(
     source: &Path,
     dest: &Path,
     budget: &mut u64,
 ) -> io::Result<MaterializedFile> {
+    #[cfg(test)]
+    if FORCE_COPY.get() {
+        return materialize(source, dest, budget, ClonePolicy::ForceCopy);
+    }
     materialize(source, dest, budget, ClonePolicy::PreferClone)
 }
 

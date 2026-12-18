@@ -264,30 +264,62 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 /// Recovery publishes saved content and its Git executable bit together.
 /// None preserves the old byte-only journal behavior.
-pub(crate) fn replace_file_prepared(path: &Path, bytes: &[u8], mode: Option<u32>, mut prepared: impl FnMut(&Path) -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn replace_file_prepared(
+    path: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+    mut prepared: impl FnMut(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    replace_streamed_file(
+        path,
+        mode,
+        |tmp| fs::write(tmp, bytes).map_err(|e| e.to_string()),
+        &mut prepared,
+    )
+}
+
+pub(crate) fn replace_streamed_file(
+    path: &Path,
+    mode: Option<u32>,
+    write: impl FnOnce(&Path) -> Result<(), String>,
+    mut prepared: impl FnMut(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     if mode.is_some_and(|mode| !matches!(mode, 0o100644 | 0o100755)) {
         return Err("Unsupported recovery file mode".into());
     }
-    use std::io::Write;
     let parent = path.parent().ok_or("Missing parent directory")?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    temporary.write_all(bytes).map_err(|e| e.to_string())?;
+    let temporary = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| e.to_string())?
+        .into_temp_path();
+    write(&temporary)?;
+    let file = fs::File::open(&temporary).map_err(|e| e.to_string())?;
     if let Ok(metadata) = fs::metadata(path) {
-        temporary.as_file().set_permissions(metadata.permissions()).map_err(|e| e.to_string())?;
+        file.set_permissions(metadata.permissions())
+            .map_err(|e| e.to_string())?;
     }
     #[cfg(unix)]
     if let Some(mode) = mode {
         use std::os::unix::fs::PermissionsExt;
-        let permissions = temporary.as_file().metadata().map_err(|e| e.to_string())?.permissions().mode();
+        let permissions = file
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .mode();
         let executable = mode == 0o100755;
-        let permissions = if (permissions & 0o111 != 0) == executable { permissions }
-            else if executable { permissions | 0o111 } else { permissions & !0o111 };
-        temporary.as_file().set_permissions(fs::Permissions::from_mode(permissions)).map_err(|e| e.to_string())?;
+        let permissions = if (permissions & 0o111 != 0) == executable {
+            permissions
+        } else if executable {
+            permissions | 0o111
+        } else {
+            permissions & !0o111
+        };
+        file.set_permissions(fs::Permissions::from_mode(permissions))
+            .map_err(|e| e.to_string())?;
     }
     #[cfg(not(unix))]
     let _ = mode;
-    temporary.as_file().sync_all().map_err(|e| e.to_string())?;
-    prepared(temporary.path())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    prepared(&temporary)?;
     temporary.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }

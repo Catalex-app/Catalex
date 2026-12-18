@@ -185,6 +185,25 @@ async function openReview() {
 }
 
 describe("review refinement lifecycle", () => {
+  it("does not transfer a large decision to bytes changed before refinement", async () => {
+    const original = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "preview_agent_workspace") {
+        const fresh = preview(String(args?.sessionId));
+        fresh.changes[1].requiresExplicitReview = true;
+        return fresh;
+      }
+      return original(command, args);
+    });
+    await openReview();
+    stageApproval("a:approved.png");
+    candidate.set("approved.png", "changed before feedback");
+    await useAgentReviewQueueStore.getState().beginRefinement("a");
+    await useAgentReviewQueueStore.getState().enqueue(session("a"));
+    const state = useProposedChangesStore.getState();
+    expect(state.workspaceReview?.decisions["a:approved.png"]).toBeUndefined();
+    expect(state.changes.map((c) => c.filePath)).toContain("approved.png");
+  });
   it.each([
     "preview",
     "application",

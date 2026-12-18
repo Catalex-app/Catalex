@@ -11,8 +11,12 @@ fn revision(source: &str) -> FileRevision {
 
 // Also used for prepared app saves and acceptance journals. No platform IDs.
 pub(crate) fn file_revision(path: &Path) -> Option<FileRevision> {
+    prepared_revision(path, path)
+}
+
+pub(crate) fn prepared_revision(path: &Path, logical_path: &Path) -> Option<FileRevision> {
     let metadata = fs::symlink_metadata(path).ok()?;
-    if is_pdf(path) && metadata.is_file() {
+    if is_pdf(logical_path) && metadata.is_file() {
         return pdf_source(path).ok().map(|source| revision(&source));
     }
     if !metadata.is_file() || metadata.len() > MAX_BYTES {
@@ -1718,6 +1722,20 @@ fn reconnect(
             prepare_file_action(&root, storage.path(), true, &selection, "auto-relink", "")
                 .unwrap();
         assert_eq!(result["links"][0]["newPath"], "OLD.tex");
+    }
+
+    #[test]
+    fn extensionless_prepared_pdf_uses_logical_target_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("paper.PDF");
+        let mut saved = None;
+        crate::project_files::replace_file_prepared(&target, b"%PDF-\xff", None, |tmp| {
+            saved = prepared_revision(tmp, &target);
+            Ok(())
+        })
+        .unwrap();
+        assert!(saved.is_some());
+        assert_eq!(saved, file_revision(&target));
     }
 
     fn pdf_fixture() -> (tempfile::TempDir, tempfile::TempDir, PathBuf, String) {

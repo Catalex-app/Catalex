@@ -400,3 +400,63 @@ for (const kind of ["markdown", "latex"] as const) {
     await expect(editor).toContainText("User review edit.");
   });
 }
+
+test("large file review shows sizes and a single Rewind notice", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 960 });
+  for (const style of ["modern", "classic"]) {
+    for (const theme of ["light", "dark"]) {
+      await page.goto(
+        `/?debug=agent-file-review&extras&large&style=${style}&theme=${theme}`,
+      );
+      const review = page.locator("[data-agent-file-review]");
+      await expect(
+        review.getByRole("note").filter({ hasText: "Outside History" }),
+      ).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute(
+        "data-ui-theme",
+        style,
+      );
+      await expect(page.locator("html")).toHaveClass(new RegExp(theme));
+      for (const name of ["results.png", "removed.png"]) {
+        await page.getByText(name, { exact: true }).first().click();
+        await expect(review).toHaveAttribute(
+          "data-workspace-layout-animating",
+          "false",
+        );
+        const warning = review
+          .getByRole("note")
+          .filter({ hasText: "Cannot undo in Rewind" });
+        await expect(warning).toHaveCount(1);
+        await expect(review).toContainText("12 MB");
+        if (name === "results.png") {
+          await expect(review).toContainText("15 MB");
+          await expect(
+            review
+              .getByRole("region", { name: "Proposed file" })
+              .getByRole("note")
+              .filter({ hasText: "Cannot undo in Rewind" }),
+          ).toBeVisible();
+        }
+        await expect
+          .poll(() =>
+            review
+              .getByRole("region", { name: /file$/ })
+              .locator("img:visible")
+              .evaluateAll(
+                (images) =>
+                  images.filter(
+                    (img) => (img as HTMLImageElement).naturalWidth > 0,
+                  ).length,
+              ),
+          )
+          .toBe(name === "results.png" ? 2 : 1);
+        await saveEvidence(
+          page,
+          test.info().outputPath(`${style}-${theme}-${name}`),
+        );
+      }
+    }
+  }
+});

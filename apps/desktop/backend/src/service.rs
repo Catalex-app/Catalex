@@ -394,6 +394,7 @@ async fn dispatch(
                 argument(&args, "decisions")?,
                 argument(&args, "expectedSourceRevision")?,
                 argument(&args, "expectedProjectRevision")?,
+                argument::<Option<bool>>(&args, "automatic")?.unwrap_or(false),
             ))
         }),
         "discard_agent_workspace" => tokio::task::block_in_place(|| {

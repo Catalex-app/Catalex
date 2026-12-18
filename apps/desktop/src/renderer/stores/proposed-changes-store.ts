@@ -57,6 +57,12 @@ export interface ProposedChange {
   oldFilePath?: string | null;
   newFilePath?: string | null;
   binary?: boolean;
+  fileSizeLimitBytes?: number;
+  oldSizeBytes?: number | null;
+  newSizeBytes?: number | null;
+  outsideHistory?: boolean;
+  requiresExplicitReview?: boolean;
+  blockedReason?: string | null;
   sourceAbsolutePath?: string;
   sourceChanged?: boolean;
   proposalRevision?: string;
@@ -83,7 +89,9 @@ function visibleWorkspaceChanges(
 ) {
   return agentRuntimeProject(session).documentEditor
     ? changes
-    : changes.filter((change) => reviewerStagePaths(change).length);
+    : changes.filter(
+        (change) => !change.blockedReason && reviewerStagePaths(change).length,
+      );
 }
 
 interface ProposedChangesState {
@@ -370,8 +378,19 @@ async function applyWorkspaceReview(
   if (!projectKey) return;
   const settlementDecisions: AgentWorkspaceDecision[] =
     review.originalChanges.flatMap((change) => {
-      if (!documentEditor && !reviewerStagePaths(change).length)
-        return [{ changeId: change.id, accept: false }];
+      if (
+        !documentEditor &&
+        (change.blockedReason || !reviewerStagePaths(change).length)
+      )
+        return [
+          {
+            changeId: change.id,
+            accept: false,
+            ...(change.proposalRevision
+              ? { proposalRevision: change.proposalRevision }
+              : {}),
+          },
+        ];
       const decision = review.decisions[change.id];
       return decision ? [{ changeId: change.id, ...decision }] : [];
     });
@@ -585,22 +604,20 @@ async function applyWorkspaceReview(
         );
       });
       useDocumentStore.setState({ isApplyingAgentDraft: true });
-      result = await applyAgentWorkspace(
-        projectRoot,
-        review.session.sessionId,
-        settlementDecisions,
-        expectedSourceRevision,
-        queued?.preview?.projectRevision,
-      );
-    } else {
-      result = await applyAgentWorkspace(
-        projectRoot,
-        review.session.sessionId,
-        settlementDecisions,
-        expectedSourceRevision,
-        queued?.preview?.projectRevision,
-      );
     }
+    // Older services do not advertise the explicit-review gate. Keep their
+    // original call shape, including for manual decisions.
+    const supportsAutomatic =
+      review.session.version >= 3 ||
+      queued?.preview?.requiresExplicitReview !== undefined;
+    result = await applyAgentWorkspace(
+      projectRoot,
+      review.session.sessionId,
+      settlementDecisions,
+      expectedSourceRevision,
+      queued?.preview?.projectRevision,
+      ...(automatic && supportsAutomatic ? ([true] as const) : []),
+    );
   } catch (error) {
     useDocumentStore.setState({ isApplyingAgentDraft: false });
     if (queued && String(error).includes("project_changed:")) {
@@ -898,6 +915,11 @@ async function applyWorkspaceReview(
               ...entry,
               session: remaining.session,
               preview: remaining,
+              requiresExplicitReview: !!(
+                entry.requiresExplicitReview ||
+                entry.preview?.requiresExplicitReview ||
+                remaining.requiresExplicitReview
+              ),
               conflicts: remaining.conflicts,
               phase: remaining.conflicts.some(
                 (conflict) => !remaining.conflictContents?.[conflict.changeId],
@@ -981,6 +1003,12 @@ function toProposedChanges(
     oldFilePath: change.oldFilePath,
     newFilePath: change.newFilePath,
     binary: change.binary,
+    outsideHistory: change.outsideHistory,
+    requiresExplicitReview: change.requiresExplicitReview,
+    fileSizeLimitBytes: change.fileSizeLimitBytes,
+    oldSizeBytes: change.oldSizeBytes,
+    newSizeBytes: change.newSizeBytes,
+    blockedReason: change.blockedReason,
     sourceAbsolutePath: change.sourceAbsolutePath,
     sourceChanged: change.sourceChanged,
     proposalRevision: change.proposalRevision,
@@ -1072,6 +1100,10 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
                   return (
                     before &&
                     after &&
+                    (!after.requiresExplicitReview ||
+                      (!!before.proposalRevision &&
+                        existing.decisions[id]?.proposalRevision ===
+                          before.proposalRevision)) &&
                     before.proposalRevision === after.proposalRevision &&
                     before.oldContent === after.oldContent &&
                     before.newContent === after.newContent
@@ -1344,6 +1376,8 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
             useDocumentStore.getState(),
           );
           for (const change of changes) {
+            if (change.requiresExplicitReview || change.outsideHistory)
+              continue;
             if (change.conflictContents && !change.resolvedConflict) continue;
             const file = useDocumentStore
               .getState()

@@ -65,7 +65,11 @@ pub(crate) fn record_file(
     if !job.files.contains_key(relative) {
         return Ok(());
     }
-    let ids = prepared.map(|file| identity::file_revision(file).into_iter().collect());
+    let ids = prepared.map(|file| {
+        identity::prepared_revision(file, Path::new(relative))
+            .into_iter()
+            .collect()
+    });
     if job.files.get(relative) == Some(&ids) {
         return Ok(());
     }
@@ -227,8 +231,12 @@ pub(crate) fn recover(root: &Path, storage: &Path) -> Result<Vec<CommentPathChan
         storage,
         &sides,
         jobs.iter()
-            .map(|(path, _)| path.file_name().unwrap().to_string_lossy().into_owned())
-            .collect(),
+            .map(|(path, _)| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .ok_or("Invalid comment recovery path")
+            })
+            .collect::<Result<Vec<_>, _>>()?,
     )?;
     Ok(changes)
 }

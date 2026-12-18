@@ -185,6 +185,48 @@ function resetStores() {
 
 describe("Multi-tab merge triggers", () => {
   beforeEach(resetStores);
+  it("pauses mixed Edit turns before applying and leaves later tabs queued", async () => {
+    const draft = {
+      ...mockWorkspaceSession,
+      mode: "edit" as const,
+      status: "review" as const,
+    };
+    const changes = ["paper.pdf", "notes.tex"].map((filePath, index) => ({
+      id: filePath,
+      filePath,
+      kind: "modified",
+      binary: index === 0,
+      requiresExplicitReview: index === 0,
+      outsideHistory: index === 0,
+      oldSizeBytes: 12000000,
+      newSizeBytes: 14000000,
+      proposalRevision: "reviewed",
+      oldContent: null,
+      newContent: index === 0 ? null : "edit",
+    }));
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "preview_agent_workspace")
+        return {
+          session: draft,
+          changes,
+          conflicts: [],
+          sourceRevision: "source",
+          requiresExplicitReview: true,
+          mergedContents: {},
+          currentContents: {},
+        };
+    });
+    const queue = useAgentReviewQueueStore.getState();
+    await queue.enqueue(draft);
+    await queue.enqueue({ ...draft, sessionId: "later", tabId: "another" });
+    expect(
+      useAgentReviewQueueStore.getState().entries.map((e) => e.phase),
+    ).toEqual(["review", "queued"]);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "apply_agent_workspace",
+      expect.anything(),
+    );
+  });
 
   it.each([
     true,

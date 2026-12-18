@@ -117,6 +117,11 @@ function showDemoError(
 }
 
 async function initialize() {
+  const params = new URLSearchParams(location.search);
+  if (params.has("style")) {
+    const style = params.get("style") === "classic" ? "classic" : "modern";
+    useSettingsStore.setState({ modeThemes: { artisan: style, duet: style } });
+  }
   ensureDesktopBrowserMocks();
   const bridge = browserHarness()!;
   const original = bridge.invoke;
@@ -316,6 +321,13 @@ Publish the current figure and close the experiment.
         sourceChanged: false,
       },
     );
+  }
+  if (params.has("large")) {
+    for (const change of changes.filter((item) => item.binary)) {
+      change.requiresExplicitReview = change.outsideHistory = true;
+      change.oldSizeBytes = change.oldFilePath ? 12 * 1024 ** 2 : null;
+      change.newSizeBytes = change.newFilePath ? 15 * 1024 ** 2 : null;
+    }
   }
   let round = 0;
   const submittedPrompts: string[] = [];
@@ -940,7 +952,13 @@ export function AgentFileReviewDemo() {
   }, []);
   if (window.catalex) return <p>Open this demo in a browser.</p>;
   return (
-    <ThemeProvider attribute="class" defaultTheme="light">
+    <ThemeProvider
+      attribute="class"
+      defaultTheme="light"
+      forcedTheme={
+        new URLSearchParams(location.search).get("theme") ?? undefined
+      }
+    >
       <ComposerErrorPreviewContext.Provider
         value={
           errorInput

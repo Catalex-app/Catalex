@@ -48,6 +48,9 @@ fn tree(repo: &Repository, files: &BTreeMap<String, FileEntry>) -> Result<Oid, S
     let mut index = Index::new().map_err(|e| e.to_string())?;
     for (path, file) in files {
         safe_relative_path(path)?;
+        if file.large_size.is_some() {
+            continue;
+        }
         let oid = repo.blob(&file.bytes).map_err(|e| e.to_string())?;
         let mut item = entry(path, oid, file.bytes.len());
         item.mode = file.mode;
@@ -112,7 +115,6 @@ pub(super) fn create(
     dir: &Path,
     source: &BTreeMap<String, FileEntry>,
     baseline: &BTreeMap<String, FileEntry>,
-    _warnings: &mut Vec<String>,
 ) -> Result<(String, String), String> {
     let path = repository_path(dir)?;
     let repo = if path.exists() {
@@ -163,19 +165,7 @@ pub(super) fn snapshot(dir: &Path, oid: &str) -> Result<BTreeMap<String, FileEnt
                     files,
                 )?,
                 Some(git2::ObjectType::Blob) => {
-                    let bytes = repo
-                        .find_blob(item.id())
-                        .map_err(|e| e.to_string())?
-                        .content()
-                        .to_vec();
-                    files.insert(
-                        path,
-                        FileEntry {
-                            mode: item.filemode() as u32,
-                            digest: hex_digest(&bytes),
-                            bytes,
-                        },
-                    );
+                    files.insert(path, tree_file(repo, item.id(), item.filemode() as u32)?);
                 }
                 _ => return Err("Unsupported object in private draft".into()),
             }
@@ -236,13 +226,16 @@ fn file_stamp(path: &Path) -> Result<FileStamp, String> {
     Ok(FileStamp { size: metadata.len(), modified, identity, mode })
 }
 
-fn inventory_tree(repo: &Repository, root: &Path) -> Result<Oid, String> {
-    Ok(scan_inventory(repo, root)?.0)
-}
-
 /// Returns the draft tree and how many files had to be read. Files whose
 /// metadata is unchanged since the last scan reuse their stored content.
-fn scan_inventory(repo: &Repository, root: &Path) -> Result<(Oid, usize), String> {
+#[cfg(test)]
+fn scan_counts(repo: &Repository, root: &Path) -> Result<(Oid, usize), String> {
+    let (tree, _, count) = scan_inventory(repo, root)?;
+    Ok((tree, count))
+}
+
+fn scan_inventory(repo: &Repository, root: &Path) -> Result<(Oid, LargeFiles, usize), String> {
+    let mut large = LargeFiles::new();
     let previous = scans()
         .lock()
         .map_err(|_| "Draft scan state unavailable")?
@@ -267,9 +260,12 @@ fn scan_inventory(repo: &Repository, root: &Path) -> Result<(Oid, usize), String
             Some(known) => (known.oid, known.seen),
             None => {
                 read += 1;
-                let bytes = fs::read(path)
-                    .map_err(|error| format!("Failed to read {}: {error}", path.display()))?;
-                (repo.blob(&bytes).map_err(|e| e.to_string())?, now)
+                let file = disk_entry(path)?.ok_or("Draft changed during scan")?;
+                if let Some(identity) = file.identity() {
+                    large.insert(relative, identity);
+                    return Ok(());
+                }
+                (repo.blob(&file.bytes).map_err(|e| e.to_string())?, now)
             }
         };
         let mut item = entry(&relative, oid, stamp.size.min(usize::MAX as u64) as usize);
@@ -299,16 +295,63 @@ fn scan_inventory(repo: &Repository, root: &Path) -> Result<(Oid, usize), String
         .lock()
         .map_err(|_| "Draft scan state unavailable")?
         .insert(root.to_path_buf(), next);
-    Ok((oid, read))
+    Ok((oid, large, read))
+}
+
+fn stream_legacy_blob(
+    repo: &Repository,
+    oid: Oid,
+    output: &mut impl std::io::Write,
+) -> Result<(), String> {
+    let odb = repo.odb().map_err(|e| e.to_string())?;
+    let (size, _) = odb.read_header(oid).map_err(|e| e.to_string())?;
+    let copied = if let Ok((mut reader, _, _)) = odb.reader(oid) {
+        std::io::copy(&mut reader, output).map_err(|e| e.to_string())?
+    } else {
+        // libgit2 has no reader for packed objects. Stream an older packed blob.
+        let mut child = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(repo.path())
+            .args(["cat-file", "blob", &oid.to_string()])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let result = std::io::copy(
+            &mut child.stdout.take().ok_or("Missing Git output")?,
+            output,
+        );
+        if !child.wait().map_err(|e| e.to_string())?.success() {
+            return Err("Cannot stream old draft blob".into());
+        }
+        result.map_err(|e| e.to_string())?
+    };
+    if copied != size as u64 {
+        return Err("Incomplete old draft blob".into());
+    }
+    Ok(())
 }
 
 fn tree_file(repo: &Repository, oid: Oid, mode: u32) -> Result<FileEntry, String> {
+    let odb = repo.odb().map_err(|e| e.to_string())?;
+    let (size, _) = odb.read_header(oid).map_err(|e| e.to_string())?;
+    if size as u64 > DEFAULT_LARGE_FILE_LIMIT_BYTES {
+        // Pre-v3 worktrees could contain large Git blobs.
+        let mut hash = sha2::Sha256::new();
+        stream_legacy_blob(repo, oid, &mut hash)?;
+        return Ok(FileEntry {
+            mode,
+            large_size: Some(size as u64),
+            bytes: Vec::new(),
+            digest: format!("{:x}", hash.finalize()),
+        });
+    }
     let bytes = repo
         .find_blob(oid)
         .map_err(|e| e.to_string())?
         .content()
         .to_vec();
     Ok(FileEntry {
+        large_size: None,
         digest: hex_digest(&bytes),
         bytes,
         mode,
@@ -326,11 +369,16 @@ pub(super) fn snapshot_records(
         .and_then(|c| c.tree())
         .map_err(|e| e.to_string())?;
     let mut files = BTreeMap::new();
+    let session = read_session_manifest(dir)?;
     for path in records
         .iter()
         .flat_map(|r| r.old_path.iter().chain(r.new_path.iter()))
         .collect::<BTreeSet<_>>()
     {
+        if let Some(file) = session.source_large.get(path) {
+            files.insert(path.clone(), FileEntry::large(file));
+            continue;
+        }
         match tree.get_path(Path::new(path)) {
             Ok(item) => {
                 files.insert(
@@ -345,13 +393,13 @@ pub(super) fn snapshot_records(
     Ok(files)
 }
 
-pub(super) fn checkpoint(dir: &Path) -> Result<(), String> {
+pub(super) fn checkpoint(dir: &Path) -> Result<LargeFiles, String> {
     checkpoint_with_parent(dir, None)
 }
 
-fn checkpoint_with_parent(dir: &Path, baseline: Option<Oid>) -> Result<(), String> {
+fn checkpoint_with_parent(dir: &Path, baseline: Option<Oid>) -> Result<LargeFiles, String> {
     let repo = repository(dir)?;
-    let oid = inventory_tree(&repo, &dir.join(CANDIDATE_DIR_NAME))?;
+    let (oid, large, _) = scan_inventory(&repo, &dir.join(CANDIDATE_DIR_NAME))?;
     let reference_name = format!("refs/heads/catalex-agent-{}", session_id(dir)?);
     let parent = repo
         .find_reference(&reference_name)
@@ -360,7 +408,7 @@ fn checkpoint_with_parent(dir: &Path, baseline: Option<Oid>) -> Result<(), Strin
     if parent.tree_id() == oid
         && baseline.is_none_or(|base| parent.id() == base || parent.parent_id(0).ok() == Some(base))
     {
-        return Ok(());
+        return Ok(large);
     }
     let next = commit(
         &repo,
@@ -386,7 +434,8 @@ fn checkpoint_with_parent(dir: &Path, baseline: Option<Oid>) -> Result<(), Strin
     index
         .read_tree(&repo.find_tree(oid).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
-    index.write().map_err(|e| e.to_string())
+    index.write().map_err(|e| e.to_string())?;
+    Ok(large)
 }
 // Existing v2 snapshots may contain outputs captured before the shared policy.
 // Filter their tree entries too, so an exclusion never becomes a deletion proposal.
@@ -449,20 +498,155 @@ pub(super) fn changes(dir: &Path) -> Result<Vec<ChangeRecord>, String> {
     let before = repo
         .find_tree(review_baseline_tree(&repo, &before, &session)?)
         .map_err(|e| e.to_string())?;
-    let after = repo
-        .find_tree(inventory_tree(&repo, &dir.join(CANDIDATE_DIR_NAME))?)
-        .map_err(|e| e.to_string())?;
-    diff_changes(&repo, &before, &after, false)
+    let (oid, large, _) = scan_inventory(&repo, &dir.join(CANDIDATE_DIR_NAME))?;
+    let after = repo.find_tree(oid).map_err(|e| e.to_string())?;
+    let mut records = joined_changes(&repo, &before, &after, &session, large, false)?;
+    for record in &mut records {
+        for path in record.old_path.iter().chain(&record.new_path) {
+            record.outside_history |= session.source_large.contains_key(path)
+                || fs::symlink_metadata(Path::new(&session.project_root).join(path))
+                    .is_ok_and(|m| m.len() > DEFAULT_LARGE_FILE_LIMIT_BYTES);
+        }
+    }
+    Ok(records)
 }
 
 pub(super) fn checkpointed_review_stage_changes(dir: &Path, session: &AgentWorkspaceSession) -> Result<Vec<ChangeRecord>, String> {
     let repo = repository(dir)?;
     let baseline = Oid::from_str(&session.baseline_commit).map_err(|e| e.to_string())?;
-    let before = repo.find_commit(baseline)
-        .and_then(|commit| commit.tree()).map_err(|e| e.to_string())?;
-    let after = repo.find_reference(&format!("refs/heads/catalex-agent-{}", session.session_id))
-        .and_then(|reference| reference.peel_to_tree()).map_err(|e| e.to_string())?;
-    diff_changes(&repo, &before, &after, true)
+    let before = repo
+        .find_commit(baseline)
+        .and_then(|commit| commit.tree())
+        .map_err(|e| e.to_string())?;
+    let after = repo
+        .find_reference(&format!("refs/heads/catalex-agent-{}", session.session_id))
+        .and_then(|reference| reference.peel_to_tree())
+        .map_err(|e| e.to_string())?;
+    joined_changes(
+        &repo,
+        &before,
+        &after,
+        session,
+        session.checkpoint_large.clone(),
+        true,
+    )
+}
+
+fn joined_changes(
+    repo: &Repository,
+    before: &git2::Tree<'_>,
+    after: &git2::Tree<'_>,
+    session: &AgentWorkspaceSession,
+    mut new: LargeFiles,
+    stages: bool,
+) -> Result<Vec<ChangeRecord>, String> {
+    let mut old = session.baseline_large.clone();
+    // Include oversized entries retained by a v2 snapshot, before similarity matching.
+    for (tree, files) in [(before, &mut old), (after, &mut new)] {
+        let odb = repo.odb().map_err(|e| e.to_string())?;
+        for (path, (oid, mode)) in tree_entries(repo, tree.id())? {
+            if odb.read_header(oid).map_err(|e| e.to_string())?.0 as u64
+                > DEFAULT_LARGE_FILE_LIMIT_BYTES
+            {
+                if let Some(identity) = tree_file(repo, oid, mode)?.identity() {
+                    files.insert(path, identity);
+                }
+            }
+        }
+    }
+    if old.is_empty() && new.is_empty() {
+        return diff_changes(repo, before, after, stages);
+    }
+    let mut left = Index::new().map_err(|e| e.to_string())?;
+    let mut right = Index::new().map_err(|e| e.to_string())?;
+    left.read_tree(before).map_err(|e| e.to_string())?;
+    right.read_tree(after).map_err(|e| e.to_string())?;
+    let mut records = Vec::new();
+    let mut removed = BTreeMap::new();
+    let mut added = BTreeMap::new();
+    for path in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
+        let take = |index: &mut Index, large: &LargeFiles| -> Result<Option<FileEntry>, String> {
+            if let Some(small) = index.get_path(Path::new(path), 0) {
+                index
+                    .remove(Path::new(path), 0)
+                    .map_err(|e| e.to_string())?;
+                if !large.contains_key(path) {
+                    return tree_file(repo, small.id, small.mode).map(Some);
+                }
+            }
+            Ok(large.get(path).map(FileEntry::large))
+        };
+        let a = take(&mut left, &old)?;
+        let b = take(&mut right, &new)?;
+        if a == b || (stages && !crate::reviewer_workflow::is_stage_file(path)) {
+            continue;
+        }
+        match (a, b) {
+            (Some(a), None) => {
+                removed.insert(path.clone(), a);
+            }
+            (None, Some(b)) => {
+                added.insert(path.clone(), b);
+            }
+            (a, b) => records.push(make_record(
+                ChangeKind::Modified,
+                Some(path.clone()),
+                Some(path.clone()),
+                a,
+                b,
+            )),
+        }
+    }
+    let group = |files: &BTreeMap<String, FileEntry>| {
+        let mut groups = BTreeMap::<_, Vec<String>>::new();
+        for (path, file) in files {
+            groups
+                .entry((file.size(), file.digest.clone()))
+                .or_default()
+                .push(path.clone());
+        }
+        groups
+    };
+    let destinations = group(&added);
+    for (key, paths) in group(&removed) {
+        if let ([from], Some([to])) = (paths.as_slice(), destinations.get(&key).map(Vec::as_slice))
+        {
+            records.push(make_record(
+                ChangeKind::Renamed,
+                Some(from.clone()),
+                Some(to.clone()),
+                removed.remove(from),
+                added.remove(to),
+            ));
+        }
+    }
+    for (path, file) in removed {
+        records.push(make_record(
+            ChangeKind::Deleted,
+            Some(path),
+            None,
+            Some(file),
+            None,
+        ));
+    }
+    for (path, file) in added {
+        records.push(make_record(
+            ChangeKind::Added,
+            None,
+            Some(path),
+            None,
+            Some(file),
+        ));
+    }
+    let tree = |mut index: Index| {
+        index
+            .write_tree_to(repo)
+            .and_then(|id| repo.find_tree(id))
+            .map_err(|e| e.to_string())
+    };
+    records.extend(diff_changes(repo, &tree(left)?, &tree(right)?, stages)?);
+    records.sort_by_key(display_path);
+    Ok(records)
 }
 
 fn diff_changes(repo: &Repository, before: &git2::Tree<'_>, after: &git2::Tree<'_>, stage_files_only: bool) -> Result<Vec<ChangeRecord>, String> {
@@ -580,12 +764,131 @@ pub(super) fn discard(dir: &Path) -> Result<(), String> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct StoredFile {
-    blob: String,
-    // Old byte-only journals did not record permissions. Do not infer them
-    // from files that may already have been partially replaced.
-    mode: Option<u32>,
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum StoredFile {
+    Git {
+        blob: String,
+        mode: Option<u32>,
+    },
+    Staged {
+        token: String,
+        size: u64,
+        mode: Option<u32>,
+        sha256: String,
+    },
 }
+
+impl StoredFile {
+    fn mode(&self) -> Option<u32> {
+        match self {
+            Self::Git { mode, .. } | Self::Staged { mode, .. } => *mode,
+        }
+    }
+}
+
+fn staging_path(dir: &Path, id: &str, token: &str) -> Result<PathBuf, String> {
+    for part in [id, token] {
+        if uuid::Uuid::parse_str(part)
+            .map_err(|e| e.to_string())?
+            .to_string()
+            != part
+        {
+            return Err("Invalid staging token".into());
+        }
+    }
+    let relative = format!(".tx/{id}/{token}");
+    ensure_no_symlink_components(dir, &relative)?;
+    Ok(dir.join(relative))
+}
+
+fn clean_staging(dir: &Path) -> Result<(), String> {
+    if dir
+        .join(SETTLEMENT)
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
+    let root = dir.join(".tx");
+    match fs::symlink_metadata(&root) {
+        Ok(m) if m.is_dir() => fs::remove_dir_all(root).map_err(|e| e.to_string()),
+        Ok(_) => Err("Unsafe draft staging directory".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+struct Staging<'a> {
+    dir: &'a Path,
+    id: String,
+    tokens: BTreeMap<(u64, String), String>,
+    budget: u64,
+}
+
+impl<'a> Staging<'a> {
+    fn new(dir: &'a Path) -> Result<Self, String> {
+        if dir.join(SETTLEMENT).exists() {
+            return Err("An earlier settlement is pending".into());
+        }
+        clean_staging(dir)?;
+        Ok(Self {
+            dir,
+            id: uuid::Uuid::new_v4().to_string(),
+            tokens: BTreeMap::new(),
+            budget: DEFAULT_COPY_FALLBACK_BUDGET_BYTES,
+        })
+    }
+
+    fn capture(
+        &mut self,
+        repo: &Repository,
+        root: &Path,
+        relative: &str,
+    ) -> Result<Option<StoredFile>, String> {
+        ensure_no_symlink_components(root, relative)?;
+        let path = root.join(safe_relative_path(relative)?);
+        let Some(file) = disk_entry(&path)? else {
+            return Ok(None);
+        };
+        let mode = Some(file.mode);
+        let Some(size) = file.large_size else {
+            return store_file(repo, &file.bytes, mode).map(Some);
+        };
+        let sha256 = file.digest;
+        let key = (size, sha256.clone());
+        let token = if let Some(token) = self.tokens.get(&key) {
+            token.clone()
+        } else {
+            let token = uuid::Uuid::new_v4().to_string();
+            let dest = staging_path(self.dir, &self.id, &token)?;
+            materialize_isolated_file(&path, &dest, &mut self.budget).map_err(|e| e.to_string())?;
+            verify_staged(&dest, size, &sha256)?;
+            self.tokens.insert(key, token.clone());
+            token
+        };
+        Ok(Some(StoredFile::Staged {
+            token,
+            size,
+            mode,
+            sha256,
+        }))
+    }
+}
+
+impl Drop for Staging<'_> {
+    fn drop(&mut self) {
+        let _ = clean_staging(self.dir);
+    }
+}
+
+fn verify_staged(path: &Path, size: u64, sha256: &str) -> Result<(), String> {
+    let (stamp, digest) = file_digest(path, DigestKind::Sha256)?;
+    if stamp.size() != size || digest != sha256 {
+        return Err("Staged draft content changed".into());
+    }
+    Ok(())
+}
+
 type StoredFiles = BTreeMap<String, Option<StoredFile>>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -603,6 +906,8 @@ struct Settlement {
     #[serde(default)]
     comment_before: crate::comments::recovery::FileRevisions,
     direction: SettlementDirection,
+    #[serde(default)]
+    follow_only: bool,
     session: AgentWorkspaceSession,
     before: StoredFiles,
     candidate_before: StoredFiles,
@@ -616,35 +921,63 @@ struct Settlement {
 }
 
 #[derive(Serialize, Deserialize)]
-struct LegacySettlement {
+struct LegacySettlement<T = Vec<u8>> {
     session: AgentWorkspaceSession,
-    before: BTreeMap<String, Option<Vec<u8>>>,
-    candidate_before: BTreeMap<String, Option<Vec<u8>>>,
-    after: BTreeMap<String, Option<Vec<u8>>>,
+    before: BTreeMap<String, Option<T>>,
+    candidate_before: BTreeMap<String, Option<T>>,
+    after: BTreeMap<String, Option<T>>,
+}
+
+// Old unversioned journals embed byte arrays. Decode directly to temporary
+// files so a pre-limit draft can still be recovered with bounded memory.
+struct LegacyBytes(tempfile::NamedTempFile);
+
+impl<'de> Deserialize<'de> for LegacyBytes {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Bytes;
+        impl<'de> serde::de::Visitor<'de> for Bytes {
+            type Value = LegacyBytes;
+            fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                fmt.write_str("legacy draft bytes")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut input: A,
+            ) -> Result<LegacyBytes, A::Error> {
+                use serde::de::Error;
+                use std::io::Write;
+                let mut file = tempfile::NamedTempFile::new().map_err(A::Error::custom)?;
+                let mut out = std::io::BufWriter::new(&mut file);
+                while let Some(byte) = input.next_element::<u8>()? {
+                    out.write_all(&[byte]).map_err(A::Error::custom)?;
+                }
+                out.flush().map_err(A::Error::custom)?;
+                drop(out);
+                Ok(LegacyBytes(file))
+            }
+        }
+        d.deserialize_seq(Bytes)
+    }
 }
 const SETTLEMENT: &str = "settlement.json";
 
 fn store_file(repo: &Repository, bytes: &[u8], mode: Option<u32>) -> Result<StoredFile, String> {
-    Ok(StoredFile {
+    if bytes.len() as u64 > DEFAULT_LARGE_FILE_LIMIT_BYTES {
+        return Err("Save this oversized text result before reviewing it".into());
+    }
+    Ok(StoredFile::Git {
         blob: repo.blob(bytes).map_err(|e| e.to_string())?.to_string(),
         mode,
     })
 }
-fn capture_file(
-    repo: &Repository,
-    root: &Path,
-    relative: &str,
-) -> Result<Option<StoredFile>, String> {
-    ensure_no_symlink_components(root, relative)?;
-    let path = root.join(safe_relative_path(relative)?);
-    file_bytes(&path)?
-        .map(|bytes| store_file(repo, &bytes, Some(file_mode(&path)?)))
-        .transpose()
-}
 fn blob<'a>(repo: &'a Repository, file: &StoredFile) -> Result<git2::Blob<'a>, String> {
-    repo.find_blob(Oid::from_str(&file.blob).map_err(|e| e.to_string())?)
+    let StoredFile::Git { blob, .. } = file else {
+        return Err("Expected a Git blob".into());
+    };
+    repo.find_blob(Oid::from_str(blob).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())
 }
+
 fn matches_file(
     root: &Path,
     relative: &str,
@@ -652,14 +985,29 @@ fn matches_file(
 ) -> Result<bool, String> {
     ensure_no_symlink_components(root, relative)?;
     let path = root.join(safe_relative_path(relative)?);
-    Ok(match (file_bytes(&path)?, expected) {
+    Ok(match (disk_entry(&path)?, expected) {
         (None, None) => true,
-        (Some(bytes), Some(file)) => {
-            let oid =
-                Oid::hash_object(git2::ObjectType::Blob, &bytes).map_err(|e| e.to_string())?;
-            oid.to_string() == file.blob
-                && (file.mode.is_none() || file.mode == Some(file_mode(&path)?))
-        }
+        (Some(actual), Some(file)) if file.mode().is_none_or(|m| m == actual.mode) => match file {
+            StoredFile::Staged { size, sha256, .. } => {
+                actual.size() == *size && actual.digest == *sha256
+            }
+            StoredFile::Git { blob, .. } if actual.large_size.is_some() => {
+                let mut hash = Sha1::new();
+                hash.update(format!("blob {}\0", actual.size()));
+                std::io::copy(
+                    &mut fs::File::open(path).map_err(|e| e.to_string())?,
+                    &mut hash,
+                )
+                .map_err(|e| e.to_string())?;
+                format!("{:x}", hash.finalize()) == *blob
+            }
+            StoredFile::Git { blob, .. } => {
+                Oid::hash_object(git2::ObjectType::Blob, &actual.bytes)
+                    .map_err(|e| e.to_string())?
+                    .to_string()
+                    == *blob
+            }
+        },
         _ => false,
     })
 }
@@ -681,10 +1029,10 @@ fn pin_settlement(repo: &Repository, pending: &Settlement) -> Result<(), String>
     ] {
         for (path, file) in files {
             safe_relative_path(path)?;
-            if let Some(file) = file {
-                let object = blob(repo, file)?;
-                let mut item = entry(&format!("{prefix}/{path}"), object.id(), object.size());
-                item.mode = file.mode.unwrap_or(0o100644);
+            if let Some(file @ StoredFile::Git { blob, .. }) = file {
+                let oid = Oid::from_str(blob).map_err(|e| e.to_string())?;
+                let mut item = entry(&format!("{prefix}/{path}"), oid, 0);
+                item.mode = file.mode().unwrap_or(0o100644);
                 index.add(&item).map_err(|e| e.to_string())?;
             }
         }
@@ -695,45 +1043,89 @@ fn pin_settlement(repo: &Repository, pending: &Settlement) -> Result<(), String>
 }
 
 fn load_settlement(dir: &Path, repo: &Repository) -> Result<Settlement, String> {
-    let raw = fs::read(dir.join(SETTLEMENT)).map_err(|e| e.to_string())?;
-    let value: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-    let mut pending = if let Some(version) = value.get("version") {
-        if version.as_u64() != Some(2) {
+    #[derive(Deserialize)]
+    struct Header {
+        version: Option<u32>,
+    }
+    let open = || {
+        fs::File::open(dir.join(SETTLEMENT))
+            .map(std::io::BufReader::new)
+            .map_err(|e| e.to_string())
+    };
+    let header: Header = serde_json::from_reader(open()?).map_err(|e| e.to_string())?;
+    let mut pending = if let Some(version) = header.version {
+        if !matches!(version, 2 | 3) {
             return Err("Unsupported pending acceptance version; recovery data preserved".into());
+        }
+        let mut value: serde_json::Value =
+            serde_json::from_reader(open()?).map_err(|e| e.to_string())?;
+        if version == 2 {
+            for name in ["before", "candidate_before", "after"] {
+                if let Some(files) = value[name].as_object_mut() {
+                    for file in files.values_mut().filter(|f| f.is_object()) {
+                        file["kind"] = "git".into();
+                    }
+                }
+            }
         }
         serde_json::from_value::<Settlement>(value).map_err(|e| e.to_string())?
     } else {
-        let old: LegacySettlement = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        let convert = |files: BTreeMap<String, Option<Vec<u8>>>| -> Result<StoredFiles, String> {
-            files
-                .into_iter()
-                .map(|(path, bytes)| {
-                    safe_relative_path(&path)?;
-                    Ok((
-                        path,
-                        bytes
-                            .map(|bytes| store_file(repo, &bytes, None))
-                            .transpose()?,
-                    ))
-                })
-                .collect()
+        let old: LegacySettlement<LegacyBytes> =
+            serde_json::from_reader(open()?).map_err(|e| e.to_string())?;
+        let mut stage = Staging {
+            dir,
+            id: uuid::Uuid::new_v4().to_string(),
+            tokens: BTreeMap::new(),
+            budget: DEFAULT_COPY_FALLBACK_BUDGET_BYTES,
         };
-        let changed_paths = old
-            .after
+        let mut convert =
+            |files: BTreeMap<String, Option<LegacyBytes>>| -> Result<StoredFiles, String> {
+                files
+                    .into_iter()
+                    .map(|(path, bytes)| {
+                        safe_relative_path(&path)?;
+                        let file = if let Some(bytes) = bytes {
+                            let tmp = bytes.0.path();
+                            let mut file = stage.capture(
+                                repo,
+                                tmp.parent().ok_or("Missing temporary directory")?,
+                                tmp.file_name()
+                                    .and_then(|s| s.to_str())
+                                    .ok_or("Invalid temporary file")?,
+                            )?;
+                            if let Some(
+                                StoredFile::Git { mode, .. } | StoredFile::Staged { mode, .. },
+                            ) = &mut file
+                            {
+                                *mode = None;
+                            }
+                            file
+                        } else {
+                            None
+                        };
+                        Ok((path, file))
+                    })
+                    .collect()
+            };
+        let before = convert(old.before)?;
+        let candidate_before = convert(old.candidate_before)?;
+        let after = convert(old.after)?;
+        let changed_paths = after
             .iter()
-            .filter(|(path, bytes)| old.before.get(*path) != Some(*bytes))
+            .filter(|(path, file)| before.get(*path) != Some(*file))
             .map(|(path, _)| path.clone())
             .collect();
         let pending = Settlement {
-            version: 2,
-            comment_recovery_id: uuid::Uuid::new_v4().to_string(),
+            version: if stage.tokens.is_empty() { 2 } else { 3 },
+            comment_recovery_id: stage.id.clone(),
             comment_before: Default::default(),
             direction: SettlementDirection::Apply,
+            follow_only: false,
             session: old.session,
-            before: convert(old.before)?,
-            candidate_before: convert(old.candidate_before)?,
+            before,
+            candidate_before,
             partial_paths: BTreeSet::new(),
-            after: convert(old.after)?,
+            after,
             changed_paths,
             comment_path_changes: Vec::new(),
             comment_storage: dir
@@ -758,7 +1150,9 @@ fn load_settlement(dir: &Path, repo: &Repository) -> Result<Settlement, String> 
     }
     // Validate every reference before modifying any file. Missing/corrupt objects
     // must leave both the journal and project intact.
-    if pending.before.keys().ne(pending.after.keys())
+    if (pending.follow_only
+        && (pending.before != pending.after || !pending.changed_paths.is_empty()))
+        || pending.before.keys().ne(pending.after.keys())
         || pending.candidate_before.keys().ne(pending.after.keys())
         || pending.partial_paths.iter().any(|path| !pending.after.contains_key(path))
     {
@@ -769,12 +1163,36 @@ fn load_settlement(dir: &Path, repo: &Repository) -> Result<Settlement, String> 
             safe_relative_path(path)?;
             if let Some(file) = file {
                 if file
-                    .mode
+                    .mode()
                     .is_some_and(|mode| !matches!(mode, 0o100644 | 0o100755))
                 {
                     return Err("Unsupported recovery file mode".into());
                 }
-                blob(repo, file)?;
+                match file {
+                    StoredFile::Git { blob, .. } => {
+                        let oid = Oid::from_str(blob).map_err(|e| e.to_string())?;
+                        let (size, kind) = repo
+                            .odb()
+                            .and_then(|odb| odb.read_header(oid))
+                            .map_err(|e| e.to_string())?;
+                        if kind != git2::ObjectType::Blob
+                            || (size as u64 > DEFAULT_LARGE_FILE_LIMIT_BYTES
+                                && pending.version >= 3)
+                        {
+                            return Err("Invalid recovery blob".into());
+                        }
+                    }
+                    StoredFile::Staged {
+                        token,
+                        size,
+                        sha256,
+                        ..
+                    } => verify_staged(
+                        &staging_path(dir, &pending.comment_recovery_id, token)?,
+                        *size,
+                        sha256,
+                    )?,
+                }
             }
         }
     }
@@ -784,6 +1202,26 @@ fn load_settlement(dir: &Path, repo: &Repository) -> Result<Settlement, String> 
     }
     uuid::Uuid::parse_str(&pending.comment_recovery_id).map_err(|e| e.to_string())?;
     Ok(pending)
+}
+
+fn advance_large(files: &mut LargeFiles, decided: &StoredFiles) {
+    for (path, file) in decided {
+        if let Some(StoredFile::Staged {
+            size, mode, sha256, ..
+        }) = file
+        {
+            files.insert(
+                path.clone(),
+                LargeFileEntry {
+                    size: *size,
+                    mode: mode.unwrap_or(0o100644),
+                    sha256: sha256.clone(),
+                },
+            );
+        } else {
+            files.remove(path);
+        }
+    }
 }
 
 /// Commits `parent`'s tree with only the decided paths replaced or removed.
@@ -804,21 +1242,24 @@ fn advance_commit(
     for (path, file) in decided {
         safe_relative_path(path)?;
         match file {
-            Some(file) => {
-                let oid = Oid::from_str(&file.blob).map_err(|e| e.to_string())?;
+            Some(file @ StoredFile::Git { blob, .. }) => {
+                let oid = Oid::from_str(blob).map_err(|e| e.to_string())?;
                 let mut item = entry(path, oid, 0);
-                item.mode = file.mode.unwrap_or(0o100644);
+                item.mode = file.mode().unwrap_or(0o100644);
                 index.add(&item).map_err(|e| e.to_string())?;
             }
-            None => {
+            None | Some(StoredFile::Staged { .. }) => {
                 if index.get_path(Path::new(path), 0).is_some() {
                     index.remove(Path::new(path), 0).map_err(|e| e.to_string())?;
                 }
             }
         }
     }
-    let tree = index.write_tree_to(repo).map_err(|e| e.to_string())?;
-    commit(repo, tree, Some(parent), message)
+    let next = index.write_tree_to(repo).map_err(|e| e.to_string())?;
+    if next == tree.id() {
+        return Ok(parent);
+    }
+    commit(repo, next, Some(parent), message)
 }
 
 /// Path, stored content and mode of every file in a tree, without loading content.
@@ -866,115 +1307,146 @@ pub(super) fn follow_project_in_untouched_files(
             .and_then(|commit| commit.tree())
             .map_err(|e| e.to_string())
     };
-    let source = tree_entries(&repo, commit_tree(&session.source_commit)?.id())?;
-    let baseline = tree_entries(
-        &repo,
+    let identities =
+        |tree: Oid, large: &LargeFiles| -> Result<BTreeMap<String, (String, u32)>, String> {
+            let mut result = BTreeMap::new();
+            let odb = repo.odb().map_err(|e| e.to_string())?;
+            for (path, (id, mode)) in tree_entries(&repo, tree)? {
+                let digest = if odb.read_header(id).map_err(|e| e.to_string())?.0 as u64
+                    > DEFAULT_LARGE_FILE_LIMIT_BYTES
+                {
+                    tree_file(&repo, id, mode)?.digest
+                } else {
+                    id.to_string()
+                };
+                result.insert(path, (digest, mode));
+            }
+            result.extend(
+                large
+                    .iter()
+                    .map(|(p, f)| (p.clone(), (f.sha256.clone(), f.mode))),
+            );
+            Ok(result)
+        };
+    let source = identities(
+        commit_tree(&session.source_commit)?.id(),
+        &session.source_large,
+    )?;
+    let baseline = identities(
         review_baseline_tree(&repo, &commit_tree(&session.baseline_commit)?, session)?,
+        &session.baseline_large,
     )?;
     let root = dir.join(CANDIDATE_DIR_NAME);
-    let candidate = tree_entries(&repo, inventory_tree(&repo, &root)?)?;
+    let (tree, large, _) = scan_inventory(&repo, &root)?;
+    let candidate = identities(tree, &large)?;
     let project_root = PathBuf::from(&session.project_root);
     let mut project = BTreeMap::new();
     visit_inventory(&project_root, &project_root, &mut |path, file| {
-        let oid = Oid::hash_object(git2::ObjectType::Blob, &file.bytes).map_err(|e| e.to_string())?;
-        project.insert(path, (oid, file.mode));
+        let digest = if file.large_size.is_some() {
+            file.digest
+        } else {
+            Oid::hash_object(git2::ObjectType::Blob, &file.bytes)
+                .map_err(|e| e.to_string())?
+                .to_string()
+        };
+        project.insert(path, (digest, file.mode));
         Ok(())
     })?;
 
-    let mut follow = BTreeMap::new();
-    let mut recorded = StoredFiles::new();
+    // A follow is a candidate-only settlement. Journal the entire set before
+    // publishing any file so interruption cannot turn a partial copy into a proposal.
+    let mut stage = Staging::new(dir)?;
+    let mut before = StoredFiles::new();
+    let mut after = StoredFiles::new();
+    let mut written = Vec::new();
     for path in project.keys().chain(baseline.keys()).chain(candidate.keys()).collect::<BTreeSet<_>>() {
         let (current, starting) = (project.get(path), source.get(path));
         if candidate.get(path) != baseline.get(path) || current == starting {
             continue;
         }
         if baseline.get(path) == starting {
-            follow.insert(path.clone(), current.copied());
-        } else if current == baseline.get(path) {
-            recorded.insert(
-                path.clone(),
-                current.map(|(oid, mode)| StoredFile { blob: oid.to_string(), mode: Some(*mode) }),
-            );
+            written.push(path.clone());
+        } else if current != baseline.get(path) {
+            continue;
         }
-    }
-    if follow.is_empty() && recorded.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Read everything before writing anything, so a file that cannot be read
-    // leaves the draft as it was.
-    let mut contents = Vec::new();
-    for (path, current) in &follow {
-        ensure_no_symlink_components(&root, path)?;
-        let bytes = match current {
-            Some(_) => {
-                ensure_no_symlink_components(&project_root, path)?;
-                Some(
-                    fs::read(project_root.join(safe_relative_path(path)?))
-                        .map_err(|error| format!("Failed to read {path}: {error}"))?,
-                )
-            }
-            None => None,
+        let old = stage.capture(&repo, &root, path)?;
+        let new = stage.capture(&repo, &project_root, path)?;
+        let key = |f: &StoredFile| {
+            (
+                match f {
+                    StoredFile::Git { blob, .. } => blob.clone(),
+                    StoredFile::Staged { sha256, .. } => sha256.clone(),
+                },
+                f.mode().unwrap_or(0o100644),
+            )
         };
-        contents.push((path, current.map(|(_, mode)| mode), bytes));
-    }
-    // The draft files change first. If this stops before the records below are
-    // saved, such a file shows as a proposal equal to the project, which is
-    // harmless; the other order would propose undoing the user's edit.
-    let mut written = StoredFiles::new();
-    for (path, mode, bytes) in contents {
-        let target = root.join(safe_relative_path(path)?);
-        match bytes {
-            Some(bytes) => {
-                // Record what is written, also if the file changed since it was listed.
-                let stored = store_file(&repo, &bytes, mode)?;
-                fs::create_dir_all(target.parent().ok_or("Path has no parent")?)
-                    .map_err(|e| e.to_string())?;
-                crate::project_files::replace_file_prepared(&target, &bytes, mode, |_| Ok(()))?;
-                written.insert(path.clone(), Some(stored));
-            }
-            None => {
-                if target.exists() {
-                    fs::remove_file(&target).map_err(|e| e.to_string())?;
-                    remove_empty_parent_dirs(&target, &root);
-                }
-                written.insert(path.clone(), None);
-            }
+        if old.as_ref().map(key).as_ref() != candidate.get(path)
+            || new.as_ref().map(key).as_ref() != current
+        {
+            return Err(format!("{path} changed during draft refresh"));
         }
+        before.insert(path.clone(), old);
+        after.insert(path.clone(), new);
     }
+    if after.is_empty() {
+        return Ok(written);
+    }
+    let mut next = session.clone();
+    advance_snapshots(&repo, &mut next, &after)?;
+    let pending = Settlement {
+        version: 3,
+        direction: SettlementDirection::Apply,
+        follow_only: true,
+        session: next,
+        comment_recovery_id: stage.id.clone(),
+        comment_before: Default::default(),
+        before: after.clone(),
+        candidate_before: before,
+        after,
+        partial_paths: BTreeSet::new(),
+        changed_paths: Vec::new(),
+        comment_storage: None,
+        comment_path_changes: Vec::new(),
+    };
+    pin_settlement(&repo, &pending)?;
+    let original = fs::read(dir.join(MANIFEST_FILE_NAME)).map_err(|e| e.to_string())?;
+    save_settlement(dir, &pending)?;
+    if let Err(error) = recover_settlement(dir, session) {
+        // A failed refresh must not leave a partially updated sandbox.
+        if dir.join(SETTLEMENT).exists()
+            && fs::read(dir.join(MANIFEST_FILE_NAME)).map_err(|e| e.to_string())? == original
+        {
+            rollback_settlement(dir)?;
+        }
+        return Err(error);
+    }
+    Ok(written)
+}
 
-    let mut recorded_source = written.clone();
-    recorded_source.extend(recorded);
-    let new_source = advance_commit(
-        &repo,
-        &session.source_commit,
-        &recorded_source,
-        "Project changes outside the proposal",
+fn advance_snapshots(
+    repo: &Repository,
+    next: &mut AgentWorkspaceSession,
+    after: &StoredFiles,
+) -> Result<(), String> {
+    let source = advance_commit(repo, &next.source_commit, after, "Updated project snapshot")?;
+    let baseline = advance_commit(
+        repo,
+        &next.baseline_commit,
+        after,
+        "Remaining proposal baseline",
     )?;
-    pin(&repo, &session.session_id, "source", new_source)?;
-    session.source_commit = new_source.to_string();
-    if !written.is_empty() {
-        let new_baseline = advance_commit(
-            &repo,
-            &session.baseline_commit,
-            &written,
-            "Project changes outside the proposal",
-        )?;
-        pin(&repo, &session.session_id, "baseline", new_baseline)?;
-        session.baseline_commit = new_baseline.to_string();
-    }
-    session.updated_at = now_millis();
-    save_session(dir, session)?;
-    if !written.is_empty() {
-        checkpoint_with_parent(
-            dir,
-            Some(Oid::from_str(&session.baseline_commit).map_err(|e| e.to_string())?),
-        )?;
-    }
-    Ok(written.into_keys().collect())
+    pin(repo, &next.session_id, "source", source)?;
+    pin(repo, &next.session_id, "baseline", baseline)?;
+    next.source_commit = source.to_string();
+    next.baseline_commit = baseline.to_string();
+    advance_large(&mut next.source_large, after);
+    advance_large(&mut next.baseline_large, after);
+    next.updated_at = now_millis();
+    Ok(())
 }
 
 /// Persist the approved transition before touching project files.
+#[cfg(test)]
 pub(super) fn prepare_settlement(
     dir: &Path,
     session: &AgentWorkspaceSession,
@@ -983,14 +1455,35 @@ pub(super) fn prepare_settlement(
     operations: &[PlannedOperation],
     comment_storage: Option<&Path>,
 ) -> Result<(), String> {
-    checkpoint(dir)?;
+    prepare_reviewed_settlement(
+        dir,
+        session,
+        records,
+        decisions,
+        operations,
+        comment_storage,
+        None,
+    )
+}
+
+pub(super) fn prepare_reviewed_settlement(
+    dir: &Path,
+    session: &AgentWorkspaceSession,
+    records: &[ChangeRecord],
+    decisions: &HashMap<String, AgentWorkspaceDecision>,
+    operations: &[PlannedOperation],
+    comment_storage: Option<&Path>,
+    revision: Option<&str>,
+) -> Result<(), String> {
+    let mut stage = Staging::new(dir)?;
+    let checkpoint = checkpoint(dir)?;
     let repo = repository(dir)?;
     let mut before = StoredFiles::new();
     for record in records.iter().filter(|r| decisions.contains_key(&r.id)) {
         for path in record.old_path.iter().chain(record.new_path.iter()) {
             before.insert(
                 path.clone(),
-                capture_file(&repo, Path::new(&session.project_root), path)?,
+                stage.capture(&repo, Path::new(&session.project_root), path)?,
             );
         }
     }
@@ -999,7 +1492,7 @@ pub(super) fn prepare_settlement(
         .map(|path| {
             Ok((
                 path.clone(),
-                capture_file(&repo, &dir.join(CANDIDATE_DIR_NAME), path)?,
+                stage.capture(&repo, &dir.join(CANDIDATE_DIR_NAME), path)?,
             ))
         })
         .collect::<Result<StoredFiles, String>>()?;
@@ -1010,38 +1503,46 @@ pub(super) fn prepare_settlement(
             after.insert(path.clone(), None);
             changed_paths.insert(path.clone());
         }
+        if let (Some(path), None) = (&operation.write_path, &operation.write_bytes) {
+            let file = candidate_before
+                .get(path)
+                .cloned()
+                .flatten()
+                .ok_or("Missing reviewed candidate")?;
+            after.insert(path.clone(), Some(file));
+            changed_paths.insert(path.clone());
+        }
         if let (Some(path), Some(bytes)) = (&operation.write_path, &operation.write_bytes) {
             // Preserve the current publication policy: existing destination
             // permissions remain; this change does not introduce chmod proposals.
             let mode = before
                 .get(path)
                 .and_then(|f| f.as_ref())
-                .and_then(|f| f.mode)
+                .and_then(StoredFile::mode)
                 .unwrap_or(0o100644);
             after.insert(path.clone(), Some(store_file(&repo, bytes, Some(mode))?));
             changed_paths.insert(path.clone());
         }
     }
     let mut next = session.clone();
-    let new_source = advance_commit(
-        &repo,
-        &session.source_commit,
-        &after,
-        "Project after partial review",
-    )?;
-    let new_baseline = advance_commit(
-        &repo,
-        &session.baseline_commit,
-        &after,
-        "Remaining proposal baseline",
-    )?;
-    pin(&repo, &session.session_id, "source", new_source)?;
-    pin(&repo, &session.session_id, "baseline", new_baseline)?;
-    next.source_commit = new_source.to_string();
-    next.baseline_commit = new_baseline.to_string();
-    let partial_paths: BTreeSet<_> = records.iter()
-        .filter(|record| decisions.get(&record.id).is_some_and(|decision| decision.partial))
-        .flat_map(|record| record.old_path.iter().chain(record.new_path.iter()).cloned())
+    next.checkpoint_large = checkpoint;
+    next.requires_explicit_review |=
+        records.iter().any(|record| record.outside_history) || session.incomplete_follow;
+    advance_snapshots(&repo, &mut next, &after)?;
+    let partial_paths: BTreeSet<_> = records
+        .iter()
+        .filter(|record| {
+            decisions
+                .get(&record.id)
+                .is_some_and(|decision| decision.partial)
+        })
+        .flat_map(|record| {
+            record
+                .old_path
+                .iter()
+                .chain(record.new_path.iter())
+                .cloned()
+        })
         .collect();
     next.status = if partial_paths.is_empty() && records.iter().all(|r| decisions.contains_key(&r.id)) {
         "settled"
@@ -1051,10 +1552,11 @@ pub(super) fn prepare_settlement(
     .into();
     next.updated_at = now_millis();
     let pending = Settlement {
-        version: 2,
-        comment_recovery_id: uuid::Uuid::new_v4().to_string(),
+        version: 3,
+        comment_recovery_id: stage.id.clone(),
         comment_before: crate::comments::recovery::capture(Path::new(&session.project_root), &changed_paths.iter().cloned().collect::<Vec<_>>())?,
         direction: SettlementDirection::Apply,
+        follow_only: false,
         session: next,
         before,
         candidate_before,
@@ -1070,6 +1572,23 @@ pub(super) fn prepare_settlement(
         })).collect(),
     };
     pin_settlement(&repo, &pending)?;
+    if let Some(expected) = revision {
+        if source_revision(Path::new(&session.project_root), records)? != expected
+            || !decided_files_match_draft(dir, records, decisions)?
+        {
+            return Err("Project or draft changed while staging. Refresh the review.".into());
+        }
+        for (root, files) in [
+            (PathBuf::from(&session.project_root), &pending.before),
+            (dir.join(CANDIDATE_DIR_NAME), &pending.candidate_before),
+        ] {
+            for (path, file) in files {
+                if !matches_file(&root, path, file)? {
+                    return Err(format!("{path} changed before publication"));
+                }
+            }
+        }
+    }
     save_settlement(dir, &pending)
 }
 
@@ -1099,20 +1618,50 @@ fn validate_files(
     }
     Ok(())
 }
+#[cfg(test)]
 fn publish_files(repo: &Repository, root: &Path, files: &StoredFiles) -> Result<(), String> {
-    publish_files_prepared(repo, root, files, |_, _| Ok(()))
+    publish_files_prepared(repo, root, files, None, |_, _| Ok(()))
 }
-fn publish_source(repo: &Repository, root: &Path, files: &StoredFiles, pending: &Settlement) -> Result<(), String> {
-    publish_files_prepared(repo, root, files, |relative, prepared| {
-        if let Some(storage) = &pending.comment_storage {
-            if !pending.changed_paths.is_empty() {
-                crate::comments::recovery::record_file(storage, &pending.comment_recovery_id, relative, prepared)?;
+fn publish_source(
+    dir: &Path,
+    repo: &Repository,
+    root: &Path,
+    files: &StoredFiles,
+    pending: &Settlement,
+) -> Result<(), String> {
+    if pending.follow_only {
+        return Ok(());
+    }
+    let original = if pending.direction == SettlementDirection::Apply {
+        &pending.before
+    } else {
+        &pending.after
+    };
+    publish_files_prepared(
+        repo,
+        root,
+        files,
+        Some((dir, pending, original)),
+        |relative, prepared| {
+            if let Some(storage) = &pending.comment_storage {
+                if !pending.changed_paths.is_empty() {
+                    crate::comments::recovery::record_file(
+                        storage,
+                        &pending.comment_recovery_id,
+                        relative,
+                        prepared,
+                    )?;
+                }
             }
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+    )
 }
-fn publish_files_prepared(repo: &Repository, root: &Path, files: &StoredFiles,
+fn publish_files_prepared(
+    repo: &Repository,
+    root: &Path,
+    files: &StoredFiles,
+    context: Option<(&Path, &Settlement, &StoredFiles)>,
     mut prepared: impl FnMut(&str, Option<&Path>) -> Result<(), String>,
 ) -> Result<(), String> {
     // Publish destinations before removing sources, including during rollback.
@@ -1125,13 +1674,94 @@ fn publish_files_prepared(repo: &Repository, root: &Path, files: &StoredFiles,
             continue;
         }
         let path = root.join(safe_relative_path(relative)?);
+        let recheck = || -> Result<(), String> {
+            if let Some((dir, pending, previous)) = context {
+                if pending.direction == SettlementDirection::Apply
+                    && root == Path::new(&pending.session.project_root)
+                {
+                    let candidate = dir.join(CANDIDATE_DIR_NAME);
+                    let old = pending
+                        .candidate_before
+                        .get(relative)
+                        .ok_or("Missing original draft")?;
+                    if !matches_file(&candidate, relative, old)?
+                        && !matches_file(&candidate, relative, file)?
+                    {
+                        return Err(format!("Draft changed before publishing {relative}"));
+                    }
+                }
+                if !matches_file(
+                    root,
+                    relative,
+                    previous.get(relative).ok_or("Missing original")?,
+                )? {
+                    return Err(format!("{relative} changed before publication"));
+                }
+            }
+            Ok(())
+        };
         if let Some(file) = file {
-            let object = blob(repo, file)?;
             let parent = path.parent().ok_or("Path has no parent")?;
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            crate::project_files::replace_file_prepared(&path, object.content(), file.mode, |temporary| prepared(relative, Some(temporary)))?;
+            let ready = |temporary: &Path| {
+                prepared(relative, Some(temporary))?;
+                recheck()
+            };
+            match file {
+                StoredFile::Git { blob: id, mode } => {
+                    let oid = Oid::from_str(id).map_err(|e| e.to_string())?;
+                    if repo
+                        .odb()
+                        .and_then(|odb| odb.read_header(oid))
+                        .map_err(|e| e.to_string())?
+                        .0 as u64
+                        > DEFAULT_LARGE_FILE_LIMIT_BYTES
+                    {
+                        crate::project_files::replace_streamed_file(
+                            &path,
+                            *mode,
+                            |tmp| {
+                                stream_legacy_blob(
+                                    repo,
+                                    oid,
+                                    &mut fs::File::create(tmp).map_err(|e| e.to_string())?,
+                                )
+                            },
+                            ready,
+                        )?;
+                    } else {
+                        crate::project_files::replace_file_prepared(
+                            &path,
+                            blob(repo, file)?.content(),
+                            *mode,
+                            ready,
+                        )?;
+                    }
+                }
+                StoredFile::Staged {
+                    token,
+                    size,
+                    mode,
+                    sha256,
+                } => {
+                    let (dir, pending, _) = context.ok_or("Missing staging directory")?;
+                    let source = staging_path(dir, &pending.comment_recovery_id, token)?;
+                    crate::project_files::replace_streamed_file(
+                        &path,
+                        *mode,
+                        |tmp| {
+                            let mut budget = DEFAULT_COPY_FALLBACK_BUDGET_BYTES;
+                            materialize_isolated_file(&source, tmp, &mut budget)
+                                .map_err(|e| e.to_string())?;
+                            verify_staged(tmp, *size, sha256)
+                        },
+                        ready,
+                    )?;
+                }
+            }
         } else if path.exists() {
             prepared(relative, None)?;
+            recheck()?;
             fs::remove_file(&path).map_err(|e| e.to_string())?;
             remove_empty_parent_dirs(&path, root);
         }
@@ -1164,18 +1794,33 @@ fn clear_settlement(dir: &Path) -> Result<(), String> {
     if old_rollback.exists() {
         fs::remove_dir_all(old_rollback).map_err(|e| e.to_string())?;
     }
-    fs::remove_file(dir.join(SETTLEMENT)).map_err(|e| e.to_string())
+    fs::remove_file(dir.join(SETTLEMENT)).map_err(|e| e.to_string())?;
+    clean_staging(dir)
 }
 fn finish_rollback(dir: &Path, repo: &Repository, pending: &Settlement) -> Result<(), String> {
     let root = Path::new(&pending.session.project_root);
-    validate_files(root, &pending.before, &pending.after, "Project")?;
+    if !pending.follow_only {
+        validate_files(root, &pending.before, &pending.after, "Project")?;
+    }
     prepare_comments(dir, pending)?;
     if let Some(storage) = &pending.comment_storage {
         if !pending.changed_paths.is_empty() {
             crate::comments::recovery::prepare_rollback(root, storage, &pending.comment_recovery_id, &pending.changed_paths)?;
         }
     }
-    publish_source(repo, root, &pending.before, pending)?;
+    publish_source(dir, repo, root, &pending.before, pending)?;
+    if pending.version >= 3 {
+        let candidate = dir.join(CANDIDATE_DIR_NAME);
+        let proposed = candidate_after(pending);
+        validate_files(&candidate, &pending.candidate_before, &proposed, "Draft")?;
+        publish_files_prepared(
+            repo,
+            &candidate,
+            &pending.candidate_before,
+            Some((dir, pending, &proposed)),
+            |_, _| Ok(()),
+        )?;
+    }
     clear_settlement(dir)?;
     // Comment I/O cannot turn a completed file rollback into a failed rollback.
     let _ = finish_comments(pending);
@@ -1194,7 +1839,9 @@ pub(super) fn apply_settlement_files(dir: &Path) -> Result<Vec<String>, String> 
     let pending = load_settlement(dir, &repo)?;
     let root = Path::new(&pending.session.project_root);
     let validation = (|| {
-        validate_files(root, &pending.before, &pending.after, "Project")?;
+        if !pending.follow_only {
+            validate_files(root, &pending.before, &pending.after, "Project")?;
+        }
         validate_files(
             &dir.join(CANDIDATE_DIR_NAME),
             &pending.candidate_before,
@@ -1209,7 +1856,8 @@ pub(super) fn apply_settlement_files(dir: &Path) -> Result<Vec<String>, String> 
         return Err(error);
     }
     if let Err(error) = prepare_comments(dir, &pending)
-        .and_then(|_| publish_source(&repo, root, &pending.after, &pending)) {
+        .and_then(|_| publish_source(dir, &repo, root, &pending.after, &pending))
+    {
         return Err(match rollback_settlement(dir) {
             Ok(()) => format!("{error}; all partial changes were rolled back"),
             Err(rollback) => format!("{error}; rollback is pending: {rollback}"),
@@ -1223,6 +1871,7 @@ pub(super) fn recover_settlement(
     session: &mut AgentWorkspaceSession,
 ) -> Result<Option<String>, String> {
     if !dir.join(SETTLEMENT).exists() {
+        clean_staging(dir)?;
         return Ok(None);
     }
     let repo = repository(dir)?;
@@ -1232,7 +1881,9 @@ pub(super) fn recover_settlement(
         return finish_rollback(dir, &repo, &pending).map(|_| None);
     }
     let root = Path::new(&session.project_root);
-    validate_files(root, &pending.before, &pending.after, "Project")?;
+    if !pending.follow_only {
+        validate_files(root, &pending.before, &pending.after, "Project")?;
+    }
     validate_files(
         &dir.join(CANDIDATE_DIR_NAME),
         &pending.candidate_before,
@@ -1240,17 +1891,23 @@ pub(super) fn recover_settlement(
         "Draft",
     )?;
     prepare_comments(dir, &pending)?;
-    publish_source(&repo, root, &pending.after, &pending)?;
-    publish_files(&repo, &dir.join(CANDIDATE_DIR_NAME), &candidate_after(&pending))?;
+    publish_source(dir, &repo, root, &pending.after, &pending)?;
+    publish_files_prepared(
+        &repo,
+        &dir.join(CANDIDATE_DIR_NAME),
+        &candidate_after(&pending),
+        Some((dir, &pending, &pending.candidate_before)),
+        |_, _| Ok(()),
+    )?;
     if pending.before != pending.after {
         atomic_write(&dir.join("history-pending"), b"Applied agent changes")?;
     }
-    save_session(dir, &pending.session)?;
     *session = pending.session.clone();
-    checkpoint_with_parent(
+    session.checkpoint_large = checkpoint_with_parent(
         dir,
         Some(Oid::from_str(&session.baseline_commit).map_err(|e| e.to_string())?),
     )?;
+    save_session(dir, session)?;
     // Comment continuity was persisted before source publication. There is no
     // second storage handoff here which could fail after acceptance completed.
     clear_settlement(dir)?;
@@ -1288,6 +1945,402 @@ mod tests {
             .unwrap();
     }
 
+    fn large(path: &Path, seed: u8) {
+        fs::write(path, [seed]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(DEFAULT_LARGE_FILE_LIMIT_BYTES + 1)
+            .unwrap();
+        set_modified(path, 1_700_000_000);
+    }
+
+    fn start(project: &TempDir, store: &TempDir) -> AgentWorkspaceSession {
+        prepare_workspace_in_root(
+            store.path(),
+            project_storage::ProjectRole::Author,
+            project.path().to_str().unwrap(),
+            "tab",
+            None,
+            "edit",
+            vec![],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn isolated_large_draft_copy_cap_and_oversized_buffer_preserve_backup() {
+        let project = TempDir::new().unwrap();
+        let store = TempDir::new().unwrap();
+        fs::create_dir(project.path().join("data")).unwrap();
+        let path = project.path().join("data/sample.bin");
+        large(&path, 1);
+        let mut backup = start(&project, &store);
+        assert_eq!(backup.version, 3);
+        let dir = store.path().join(&backup.session_id);
+        backup.status = "resume-backup".into();
+        save_session(&dir, &backup).unwrap();
+        assert_eq!(backup.source_large, backup.checkpoint_large);
+        assert!(snapshot(&dir, &backup.source_commit).unwrap().is_empty());
+        let draft = dir.join("candidate/data/sample.bin");
+        assert_eq!(disk_entry(&draft).unwrap(), disk_entry(&path).unwrap());
+        #[cfg(target_os = "macos")]
+        {
+            let mut budget = 0;
+            materialize_isolated_file(&path, &store.path().join("clone"), &mut budget).unwrap();
+        }
+        fs::write(&draft, "isolated").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().len(),
+            DEFAULT_LARGE_FILE_LIMIT_BYTES + 1
+        );
+        crate::private_files::FORCE_COPY.set(true);
+        let copied = start(&project, &store);
+        assert_eq!(copied.source_large, backup.source_large);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(DEFAULT_COPY_FALLBACK_BUDGET_BYTES + 1)
+            .unwrap();
+        let count = || fs::read_dir(store.path()).unwrap().count();
+        let existing = count();
+        let error = prepare_workspace_in_root(
+            store.path(),
+            project_storage::ProjectRole::Author,
+            project.path().to_str().unwrap(),
+            "tab",
+            None,
+            "ask",
+            vec![],
+        )
+        .unwrap_err();
+        crate::private_files::FORCE_COPY.set(false);
+        assert!(error.contains("draft copy limit"), "{error}");
+        assert_eq!(count(), existing);
+        assert_eq!(load_session(&dir).unwrap().status, "resume-backup");
+        assert_eq!(fs::read(&draft).unwrap(), b"isolated");
+        fs::write(&path, "a\r\n").unwrap();
+        let error = prepare_workspace_in_root(
+            store.path(),
+            project_storage::ProjectRole::Author,
+            project.path().to_str().unwrap(),
+            "tab",
+            None,
+            "ask",
+            vec![DirtyBuffer {
+                relative_path: "data/sample.bin".into(),
+                content: "\n".repeat(DEFAULT_LARGE_FILE_LIMIT_BYTES as usize / 2 + 1),
+            }],
+        )
+        .unwrap_err();
+        assert!(error.contains("Save"));
+        assert_eq!(count(), existing);
+    }
+
+    #[test]
+    fn large_follow_covers_crossings_and_stages_everything_before_writing() {
+        let project = TempDir::new().unwrap();
+        let store = TempDir::new().unwrap();
+        let root = project.path();
+        for name in ["shrink", "edit", "remove"] {
+            large(&root.join(name), 1);
+        }
+        fs::write(root.join("grow"), "small").unwrap();
+        let mut session = start(&project, &store);
+        let dir = store.path().join(&session.session_id);
+        large(&root.join("add"), 2);
+        large(&root.join("edit"), 2);
+        large(&root.join("grow"), 2);
+        fs::write(root.join("shrink"), "small").unwrap();
+        fs::remove_file(root.join("remove")).unwrap();
+        let candidate = dir.join("candidate");
+        fs::create_dir(candidate.join("z")).unwrap();
+        fs::write(root.join("z"), "collision").unwrap();
+        assert!(follow_project_in_untouched_files(&dir, &mut session).is_err());
+        assert!(!candidate.join("add").exists());
+        fs::remove_file(root.join("z")).unwrap();
+        assert_eq!(
+            follow_project_in_untouched_files(&dir, &mut session)
+                .unwrap()
+                .len(),
+            5
+        );
+        assert_eq!(inventory(root).unwrap(), inventory(&candidate).unwrap());
+        assert_eq!(session.baseline_large, session.source_large);
+        assert_eq!(session.checkpoint_large, session.source_large);
+        assert_eq!(session.source_large.len(), 3);
+        assert!(changes(&dir).unwrap().is_empty());
+        assert!(!dir.join(".tx").exists());
+    }
+
+    #[test]
+    fn crossings_moves_and_ambiguous_large_copies_require_whole_file_review() {
+        let project = TempDir::new().unwrap();
+        let store = TempDir::new().unwrap();
+        let root = project.path();
+        for (name, seed) in [("move", 1), ("duplicate", 2), ("shrink", 3)] {
+            large(&root.join(name), seed);
+        }
+        fs::write(root.join("grow"), "tiny").unwrap();
+        fs::write(root.join("notes"), "before").unwrap();
+        let session = start(&project, &store);
+        let dir = store.path().join(&session.session_id);
+        let candidate = dir.join("candidate");
+        fs::rename(candidate.join("move"), candidate.join("moved")).unwrap();
+        fs::remove_file(candidate.join("duplicate")).unwrap();
+        for name in ["copy-a", "copy-b", "grow"] {
+            large(&candidate.join(name), 2);
+        }
+        fs::write(candidate.join("shrink"), "tiny").unwrap();
+        fs::write(candidate.join("notes"), "after").unwrap();
+        let preview = preview_workspace(&dir, session.clone(), &[]).unwrap();
+        assert!(preview.requires_explicit_review);
+        assert_eq!(preview.changes.len(), 7);
+        for c in &preview.changes {
+            if c.file_path == "notes" {
+                assert!(!c.requires_explicit_review);
+                continue;
+            }
+            assert!(c.binary && c.requires_explicit_review && c.outside_history);
+            assert!(c.old_content.is_none() && c.new_content.is_none());
+            assert_eq!(
+                c.kind,
+                match c.file_path.as_str() {
+                    "moved" => "renamed",
+                    "duplicate" => "deleted",
+                    "grow" | "shrink" => "modified",
+                    _ => "added",
+                }
+            );
+        }
+        let c = preview
+            .changes
+            .iter()
+            .find(|c| c.file_path == "shrink")
+            .unwrap();
+        assert_eq!(c.new_size_bytes, Some(4));
+        let decision = AgentWorkspaceDecision {
+            change_id: c.id.clone(),
+            accept: true,
+            proposal_revision: Some(c.proposal_revision.clone()),
+            ..Default::default()
+        };
+        let apply = |d, auto| {
+            apply_workspace_with_role(
+                None,
+                &dir,
+                &session.project_root,
+                vec![d],
+                Some(preview.source_revision.clone()),
+                project_storage::ProjectRole::Author,
+                auto,
+            )
+        };
+        assert!(apply(decision.clone(), true).is_err());
+        assert!(apply(
+            AgentWorkspaceDecision {
+                content: Some("text".into()),
+                ..decision.clone()
+            },
+            false
+        )
+        .is_err());
+        assert!(apply(
+            AgentWorkspaceDecision {
+                partial: true,
+                ..decision.clone()
+            },
+            false
+        )
+        .is_err());
+        assert!(apply(AgentWorkspaceDecision::default(), false).is_err());
+        fs::write(candidate.join("shrink"), "other").unwrap();
+        for accept in [true, false] {
+            assert!(apply(
+                AgentWorkspaceDecision {
+                    accept,
+                    ..decision.clone()
+                },
+                false
+            )
+            .is_err());
+        }
+        assert_eq!(fs::read(candidate.join("shrink")).unwrap(), b"other");
+    }
+
+    #[test]
+    fn reviewer_cannot_publish_assets_or_invalid_stage_text() {
+        let (_project, _store, session, dir) = fixture();
+        for (name, data) in [
+            ("summary.md", vec![0xff]),
+            ("summary.md", vec![b'x'; 200_001]),
+            ("paper.pdf", b"pdf".to_vec()),
+        ] {
+            fs::write(dir.join("candidate").join(name), data).unwrap();
+            let record = changes(&dir).unwrap().remove(0);
+            let d = AgentWorkspaceDecision {
+                accept: true,
+                change_id: record.id.clone(),
+                ..Default::default()
+            };
+            assert!(apply_workspace_with_role(
+                None,
+                &dir,
+                &session.project_root,
+                vec![d],
+                None,
+                project_storage::ProjectRole::Reviewer,
+                false
+            )
+            .is_err());
+            fs::remove_file(dir.join("candidate").join(name)).unwrap();
+        }
+    }
+
+    #[test]
+    fn large_crash_boundaries_replay_or_roll_back_with_exact_maps() {
+        for boundary in 0..5 {
+            let project = TempDir::new().unwrap();
+            let store = TempDir::new().unwrap();
+            let root = project.path();
+            for name in ["edit", "reject", "delete", "shrink"] {
+                large(&root.join(name), 1);
+            }
+            fs::write(root.join("grow"), "old").unwrap();
+            let session = start(&project, &store);
+            let dir = store.path().join(&session.session_id);
+            let candidate = dir.join("candidate");
+            for name in ["edit", "reject", "grow", "add"] {
+                large(&candidate.join(name), 2);
+            }
+            fs::write(candidate.join("shrink"), "new").unwrap();
+            fs::remove_file(candidate.join("delete")).unwrap();
+            let original = inventory(root).unwrap();
+            let draft = inventory(&candidate).unwrap();
+            prepare_review(
+                &dir,
+                &session,
+                &[
+                    ("edit", true),
+                    ("reject", false),
+                    ("grow", true),
+                    ("add", true),
+                    ("delete", true),
+                    ("shrink", true),
+                ],
+                None,
+            );
+            let repo = repository(&dir).unwrap();
+            let mut pending = load_settlement(&dir, &repo).unwrap();
+            let tx = dir.join(".tx").join(&pending.comment_recovery_id);
+            assert_eq!(fs::read_dir(&tx).unwrap().count(), 2);
+            if boundary > 0 {
+                let mut files = pending.after.clone();
+                if boundary == 1 {
+                    files.retain(|p, _| p == "edit");
+                }
+                publish_source(&dir, &repo, root, &files, &pending).unwrap();
+            }
+            if boundary >= 3 {
+                publish_files_prepared(
+                    &repo,
+                    &candidate,
+                    &candidate_after(&pending),
+                    Some((&dir, &pending, &pending.candidate_before)),
+                    |_, _| Ok(()),
+                )
+                .unwrap();
+            }
+            if boundary == 2 || boundary == 4 {
+                pending.direction = SettlementDirection::Rollback;
+                save_settlement(&dir, &pending).unwrap();
+                load_session(&dir).unwrap();
+                assert_eq!(inventory(root).unwrap(), original);
+                assert_eq!(inventory(&candidate).unwrap(), draft);
+            } else {
+                let done = load_session(&dir).unwrap();
+                assert_eq!(done.status, "settled");
+                let mut expected = draft.clone();
+                expected.insert("reject".into(), original["reject"].clone());
+                assert_eq!(inventory(root).unwrap(), expected);
+                assert_eq!(inventory(&candidate).unwrap(), expected);
+                assert_eq!(done.source_large, large_files(&expected));
+                assert_eq!(done.baseline_large, done.source_large);
+                assert_eq!(done.checkpoint_large, done.source_large);
+                assert!(changes(&dir).unwrap().is_empty());
+                assert_eq!(snapshot(&dir, &done.source_commit).unwrap().len(), 1);
+            }
+            assert!(!dir.join(SETTLEMENT).exists() && !dir.join(".tx").exists());
+        }
+    }
+
+    #[test]
+    fn staging_rejects_traversal_and_changed_bytes_without_losing_journal() {
+        let (project, _workspaces, session, dir) = fixture();
+        large(&dir.join("candidate/a.tex"), 1);
+        prepare_review(&dir, &session, &[("a.tex", true)], None);
+        let repo = repository(&dir).unwrap();
+        let mut pending = load_settlement(&dir, &repo).unwrap();
+        let Some(Some(StoredFile::Staged { token, .. })) = pending.after.get_mut("a.tex") else {
+            panic!("Expected staged file");
+        };
+        let path = staging_path(&dir, &pending.comment_recovery_id, token).unwrap();
+        let original = token.clone();
+        *token = "../other".into();
+        save_settlement(&dir, &pending).unwrap();
+        assert!(load_session(&dir).is_err());
+        if let Some(Some(StoredFile::Staged { token, .. })) = pending.after.get_mut("a.tex") {
+            *token = original;
+        }
+        save_settlement(&dir, &pending).unwrap();
+        fs::write(&path, "corrupt").unwrap();
+        assert!(load_session(&dir).is_err());
+        #[cfg(unix)]
+        {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(dir.join("candidate/a.tex"), &path).unwrap();
+            assert!(load_session(&dir).is_err());
+        }
+        assert_eq!(
+            fs::read(project.path().join("a.tex")).unwrap(),
+            b"a original\n"
+        );
+        assert!(dir.join(SETTLEMENT).exists());
+    }
+
+    #[test]
+    fn legacy_large_git_object_is_streamed_for_comparison() {
+        let (project, _workspaces, _session, dir) = fixture();
+        let path = project.path().join("old");
+        large(&path, 9);
+        let repo = repository(&dir).unwrap();
+        let oid = repo.blob_path(&path).unwrap();
+        let file = tree_file(&repo, oid, 0o100644).unwrap();
+        assert_eq!(Some(file), disk_entry(&path).unwrap());
+    }
+
+    #[test]
+    fn version_two_session_and_untagged_journal_resume_before_upgrade() {
+        let (project, _workspaces, mut session, dir) = fixture();
+        session.version = 2;
+        save_session(&dir, &session).unwrap();
+        fs::write(dir.join("candidate/a.tex"), "new").unwrap();
+        prepare_review(&dir, &session, &[("a.tex", true)], None);
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.join(SETTLEMENT)).unwrap()).unwrap();
+        json["version"] = 2.into();
+        for key in ["before", "after", "candidate_before"] {
+            json[key]["a.tex"].as_object_mut().unwrap().remove("kind");
+        }
+        fs::write(dir.join(SETTLEMENT), serde_json::to_vec(&json).unwrap()).unwrap();
+        let done = load_session(&dir).unwrap();
+        assert_eq!(done.version, 2);
+        assert_eq!(fs::read(project.path().join("a.tex")).unwrap(), b"new");
+        assert!(!dir.join(SETTLEMENT).exists());
+    }
+
     #[test]
     fn draft_scans_read_only_new_changed_or_recent_files() {
         let (_p, _w, session, dir) = fixture();
@@ -1296,32 +2349,32 @@ mod tests {
         for name in ["a.tex", "b.tex"] {
             set_modified(&candidate.join(name), 1_700_000_000);
         }
-        let (first, _) = scan_inventory(&repo, candidate).unwrap();
-        assert_eq!(scan_inventory(&repo, candidate).unwrap(), (first, 0));
+        let (first, _) = scan_counts(&repo, candidate).unwrap();
+        assert_eq!(scan_counts(&repo, candidate).unwrap(), (first, 0));
 
         // Restoring the modification time (and, on Unix, the size) does not hide an edit.
         let edited = if cfg!(unix) { "a changed!\n" } else { "a changed\n" };
         fs::write(candidate.join("a.tex"), edited).unwrap();
         set_modified(&candidate.join("a.tex"), 1_700_000_000);
-        let (second, read) = scan_inventory(&repo, candidate).unwrap();
+        let (second, read) = scan_counts(&repo, candidate).unwrap();
         assert_eq!(read, 1);
         assert_ne!(second, first);
-        assert_eq!(scan_inventory(&repo, candidate).unwrap(), (second, 0));
+        assert_eq!(scan_counts(&repo, candidate).unwrap(), (second, 0));
 
         // A file modified moments ago is read on every scan.
         fs::write(candidate.join("b.tex"), "b recent\n").unwrap();
-        let (third, read) = scan_inventory(&repo, candidate).unwrap();
+        let (third, read) = scan_counts(&repo, candidate).unwrap();
         assert_eq!(read, 1);
-        assert_eq!(scan_inventory(&repo, candidate).unwrap(), (third, 1));
+        assert_eq!(scan_counts(&repo, candidate).unwrap(), (third, 1));
 
         fs::remove_file(candidate.join("b.tex")).unwrap();
-        let (fourth, read) = scan_inventory(&repo, candidate).unwrap();
+        let (fourth, read) = scan_counts(&repo, candidate).unwrap();
         assert_eq!(read, 0);
         assert_ne!(fourth, third);
 
         // Each result matches a scan that reads every file.
         scans().lock().unwrap().remove(candidate);
-        assert_eq!(scan_inventory(&repo, candidate).unwrap(), (fourth, 1));
+        assert_eq!(scan_counts(&repo, candidate).unwrap(), (fourth, 1));
     }
 
     #[test]
@@ -1804,8 +2857,23 @@ mod tests {
         let (_project, _store, mut session, dir) = fixture();
         let repo = repository(&dir).unwrap();
         let mut baseline = snapshot(&dir, &session.baseline_commit).unwrap();
-        baseline.insert("main.aux".into(), FileEntry { mode: 0o100644, bytes: b"old output".to_vec(), digest: hex_digest(b"old output") });
-        session.baseline_commit = commit(&repo, tree(&repo, &baseline).unwrap(), None, "Previous v2 baseline").unwrap().to_string();
+        baseline.insert(
+            "main.aux".into(),
+            FileEntry {
+                large_size: None,
+                mode: 0o100644,
+                bytes: b"old output".to_vec(),
+                digest: hex_digest(b"old output"),
+            },
+        );
+        session.baseline_commit = commit(
+            &repo,
+            tree(&repo, &baseline).unwrap(),
+            None,
+            "Previous v2 baseline",
+        )
+        .unwrap()
+        .to_string();
         save_session(&dir, &session).unwrap();
         fs::write(dir.join("candidate/main.aux"), "new output").unwrap();
         assert!(changes(&dir).unwrap().is_empty());
@@ -1824,8 +2892,11 @@ mod tests {
         fs::remove_file(dir.join(MANIFEST_FILE_NAME)).unwrap(); // interrupted folder removal
         fs::remove_file(store.path().join("history.git")).unwrap();
         retire_legacy_workspace(&dir, &old).unwrap();
-        assert!(!dir.exists()); assert!(!store.path().join(".old.retired.json").exists());
-        fs::create_dir_all(&dir).unwrap(); old.version = 3; save_session(&dir, &old).unwrap();
+        assert!(!dir.exists());
+        assert!(!store.path().join(".old.retired.json").exists());
+        fs::create_dir_all(&dir).unwrap();
+        old.version = 4;
+        save_session(&dir, &old).unwrap();
         assert!(retire_legacy_workspace(&dir, &old).is_err());
         assert!(dir.join(MANIFEST_FILE_NAME).exists());
         assert_eq!(fs::read_to_string(project.path().join("a.tex")).unwrap(), "a original\n");
@@ -2371,7 +3442,7 @@ mod tests {
         retire_legacy_workspace(&dir, &old).unwrap();
         assert!(!dir.exists());
         assert_eq!(fs::read_to_string(project.path().join("a.tex")).unwrap(), "a original\n");
-        assert_eq!(load_session(&current_dir).unwrap().version, 2);
+        assert_eq!(load_session(&current_dir).unwrap().version, 3);
     }
 
     fn prepare_review(
@@ -2381,7 +3452,7 @@ mod tests {
         comments: Option<&Path>,
     ) {
         let records = changes(dir).unwrap();
-        let source = snapshot(dir, &session.source_commit).unwrap();
+        let source = snapshot_records(dir, &session.source_commit, &records).unwrap();
         let mut decisions = HashMap::new();
         let mut operations = Vec::new();
         for (path, accept) in paths {

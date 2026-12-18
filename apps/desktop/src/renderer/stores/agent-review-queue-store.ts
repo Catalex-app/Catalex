@@ -57,7 +57,7 @@ export interface ReviewQueueEntry {
   refinementRound?: number;
   projectChangePending?: boolean;
   interrupted?: boolean;
-  outsideStageNoticeShown?: boolean;
+  requiresExplicitReview?: boolean;
 }
 
 function previewDecisions(entry: ReviewQueueEntry) {
@@ -81,7 +81,8 @@ function reviewChanges(
   return preview.changes
     .filter(
       (change) =>
-        (!documentEditor && !reviewerStagePaths(change).length) ||
+        (!documentEditor &&
+          (change.blockedReason || !reviewerStagePaths(change).length)) ||
         !preview.conflicts.some(
           (conflict) => conflict.changeId === change.id,
         ) ||
@@ -89,6 +90,7 @@ function reviewChanges(
     )
     .map((change) => ({
       ...change,
+      fileSizeLimitBytes: preview.fileSizeLimitBytes,
       ancestorContent: change.oldContent,
       oldContent: Object.prototype.hasOwnProperty.call(
         preview.currentContents,
@@ -96,11 +98,15 @@ function reviewChanges(
       )
         ? preview.currentContents[change.id]
         : change.oldContent,
-      newContent:
-        editedContents?.[change.id] ??
-        (Object.prototype.hasOwnProperty.call(preview.mergedContents, change.id)
-          ? preview.mergedContents[change.id]
-          : change.newContent),
+      newContent: change.binary
+        ? null
+        : (editedContents?.[change.id] ??
+          (Object.prototype.hasOwnProperty.call(
+            preview.mergedContents,
+            change.id,
+          )
+            ? preview.mergedContents[change.id]
+            : change.newContent)),
     }));
 }
 
@@ -477,6 +483,15 @@ export const useAgentReviewQueueStore = create<{
             );
             const decision = previous && review.decisions[previous.id];
             if (!decision) return [];
+            if (
+              (previous?.requiresExplicitReview ||
+                change.requiresExplicitReview) &&
+              (!previous?.proposalRevision ||
+                previous.proposalRevision !== change.proposalRevision ||
+                (decision.proposalRevision &&
+                  decision.proposalRevision !== change.proposalRevision))
+            )
+              return [];
             refinementDecisions[changeKey(change)] = {
               accept: decision.accept,
               revision: changeVersion(change),
@@ -594,6 +609,7 @@ export const useAgentReviewQueueStore = create<{
                   file.relativePath === (change.newFilePath ?? change.filePath),
               );
               if (
+                !change.binary &&
                 file?.content !== undefined &&
                 change.kind !== "deleted" &&
                 file.content !==
@@ -678,8 +694,28 @@ export const useAgentReviewQueueStore = create<{
             update({ phase: "queued" });
             return;
           }
+          const requiresExplicitReview = !!(
+            head.requiresExplicitReview ||
+            head.preview?.requiresExplicitReview ||
+            head.preview?.incompleteFollow ||
+            head.preview?.changes.some(
+              (c) => c.requiresExplicitReview || c.outsideHistory,
+            ) ||
+            preview.requiresExplicitReview ||
+            preview.incompleteFollow ||
+            preview.changes.some(
+              (change) =>
+                change.requiresExplicitReview || change.outsideHistory,
+            )
+          );
           const autoApply =
-            head.session.mode === "edit" && !head.refinementRound;
+            head.session.mode === "edit" &&
+            !head.refinementRound &&
+            !requiresExplicitReview;
+          if (preview.incompleteFollow && !preview.changes.length)
+            throw new Error(
+              "Draft refresh incomplete. Check again before discarding.",
+            );
           if (preview.changes.length === 0 && head.session.dirtyBuffers?.length)
             throw new Error(
               "This recovered draft contains unsaved editor text. Its sandbox has been retained; copy the text before discarding it.",
@@ -695,29 +731,38 @@ export const useAgentReviewQueueStore = create<{
             const stageChanges = documentEditor
               ? preview.changes
               : preview.changes.filter(
-                  (change) => reviewerStagePaths(change).length,
+                  (change) =>
+                    !change.blockedReason && reviewerStagePaths(change).length,
                 );
-            const rejectOnly = !documentEditor && stageChanges.length === 0;
-            if (
-              !head.outsideStageNoticeShown &&
-              stageChanges.length < preview.changes.length
-            ) {
-              const dropped = preview.changes.filter(
-                (change) => !reviewerStagePaths(change).length,
+            const blocked = preview.changes.filter(
+              (change) => !stageChanges.includes(change),
+            );
+            if (blocked.length) {
+              const reasons = blocked.map(
+                (change) =>
+                  `${change.filePath} — ${change.blockedReason ?? "Only review section text can be applied"}`,
               );
-              const names = dropped
-                .slice(0, 3)
-                .map(({ filePath }) =>
-                  filePath.slice(filePath.lastIndexOf("/") + 1),
-                )
-                .join(", ");
-              const more =
-                dropped.length > 3 ? ` and ${dropped.length - 3} more` : "";
-              update({ outsideStageNoticeShown: true });
-              toast(
-                `Changes outside the review sections were not applied: ${names}${more}`,
-              );
+              toast("Blocked Reviewer changes", {
+                description: reasons.join(", "),
+              });
+              if (!stageChanges.length) {
+                update({
+                  preview,
+                  phase: "question",
+                  requiresExplicitReview: true,
+                  conflicts: blocked.map((change, i) => ({
+                    changeId: change.id,
+                    filePath: change.filePath,
+                    reason: reasons[i],
+                  })),
+                });
+                return;
+              }
             }
+            if (preview.incompleteFollow)
+              toast(
+                "Draft refresh incomplete. Check unchanged files before applying.",
+              );
             const conflicts = documentEditor
               ? preview.conflicts
               : preview.conflicts.filter((conflict) =>
@@ -727,6 +772,7 @@ export const useAgentReviewQueueStore = create<{
                 );
             update({
               preview,
+              requiresExplicitReview,
               editedContents: undefined,
               conflicts,
               phase: conflicts.some(
@@ -735,7 +781,7 @@ export const useAgentReviewQueueStore = create<{
                 ? "question"
                 : conflicts.length
                   ? "review"
-                  : autoApply || rejectOnly
+                  : autoApply
                     ? "applying"
                     : "review",
             });
@@ -747,11 +793,10 @@ export const useAgentReviewQueueStore = create<{
             ) {
               await get().show(id);
             } else if (!conflicts.length) {
-              if (autoApply || rejectOnly) {
+              if (autoApply) {
                 if (
-                  !rejectOnly &&
-                  (head.session.status !== "review" ||
-                    head.session.dirtyBuffers?.length)
+                  head.session.status !== "review" ||
+                  head.session.dirtyBuffers?.length
                 ) {
                   update({
                     phase: "question",
@@ -849,14 +894,6 @@ export const useAgentReviewQueueStore = create<{
             preview.sourceRevision,
             preview.conflictContents,
           );
-        if (
-          !documentEditor &&
-          changes.length &&
-          !changes.some((change) => reviewerStagePaths(change).length)
-        ) {
-          await useProposedChangesStore.getState().settleIfReviewed();
-          return;
-        }
         // The decision that leads here is still finishing. Keep the new review
         // marked as applying until it does: its controls are not offered while
         // a click on them would be ignored, and the editor stays read-only.
@@ -910,6 +947,9 @@ export const useAgentReviewQueueStore = create<{
                         change.id,
                         {
                           accept: previous.accept,
+                          ...(change.binary && change.proposalRevision
+                            ? { proposalRevision: change.proposalRevision }
+                            : {}),
                           ...(change.binary || change.newContent == null
                             ? {}
                             : { content: change.newContent }),
@@ -923,7 +963,9 @@ export const useAgentReviewQueueStore = create<{
             const pending = review.originalChanges.filter(
               (change) =>
                 !Object.prototype.hasOwnProperty.call(decisions, change.id) &&
-                (documentEditor || reviewerStagePaths(change).length > 0),
+                (documentEditor ||
+                  (!change.blockedReason &&
+                    reviewerStagePaths(change).length > 0)),
             );
             return {
               workspaceReview: next,
@@ -1056,6 +1098,7 @@ export const useAgentReviewQueueStore = create<{
           );
           const safe = fresh.changes.filter(
             (change) =>
+              !change.blockedReason &&
               !fresh.conflicts.some(
                 (conflict) => conflict.changeId === change.id,
               ),

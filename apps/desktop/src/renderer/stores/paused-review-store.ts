@@ -184,7 +184,7 @@ export const usePausedReviewStore = create<{
               backup: true,
             });
             useAgentChatStore.getState()._setAgentWorkspace(tabId, null);
-            const prompt = `The user chose to continue from the current document after a pause. Read this NEW sandbox first. Reconsider unfinished edits against the latest text; do not blindly replay them. Preserve user changes. The previous draft remains saved at ${item.session.candidateRoot}.\n\nUser request: ${item.prompt}\n\nPrevious unfinished edits:\n${JSON.stringify(fresh.changes.map((c) => ({ path: c.filePath, before: c.oldContent, proposed: c.newContent, kind: c.kind })))}`;
+            const prompt = `The user chose to continue from the current document after a pause. Read this NEW sandbox first. Reconsider unfinished edits against the latest text; do not blindly replay them. Preserve user changes. The previous draft remains saved at ${item.session.candidateRoot}.\n\nUser request: ${item.prompt}\n\nPrevious unfinished edits:\n${JSON.stringify(fresh.changes.map((c) => ({ path: c.filePath, before: c.oldContent, proposed: c.newContent, kind: c.kind, ...(c.requiresExplicitReview ? { requiresExplicitReview: true, oldSizeBytes: c.oldSizeBytes, newSizeBytes: c.newSizeBytes, proposalRevision: c.proposalRevision } : {}) })))}`;
             try {
               const send = useAgentChatStore.getState().sendPrompt;
               await send(prompt, item.context);

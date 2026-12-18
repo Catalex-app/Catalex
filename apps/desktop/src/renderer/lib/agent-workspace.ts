@@ -63,6 +63,12 @@ export interface AgentWorkspaceChange {
   /** Original baseline retained when the renderer projects oldContent to current. */
   ancestorContent?: string | null;
   newContent: string | null;
+  fileSizeLimitBytes?: number;
+  oldSizeBytes?: number | null;
+  newSizeBytes?: number | null;
+  outsideHistory?: boolean;
+  requiresExplicitReview?: boolean;
+  blockedReason?: string | null;
   binary: boolean;
   sourceChanged: boolean;
 }
@@ -102,6 +108,9 @@ export interface AgentWorkspaceApplyResult {
 }
 
 export interface AgentWorkspacePreview extends AgentWorkspaceReconciliation {
+  requiresExplicitReview?: boolean;
+  fileSizeLimitBytes?: number;
+  incompleteFollow?: boolean;
   conflicts: AgentWorkspaceConflict[];
   sourceRevision: string;
   projectRevision?: string;
@@ -142,6 +151,8 @@ export function ownEditDecisions(
   return fresh.changes.flatMap((change) =>
     change.kind === "modified" &&
     !change.binary &&
+    !change.requiresExplicitReview &&
+    !change.blockedReason &&
     change.newContent != null &&
     !clashing.has(change.id) &&
     !proposed.has(change.filePath)
@@ -226,12 +237,14 @@ export function applyAgentWorkspace(
   decisions: AgentWorkspaceDecision[],
   expectedSourceRevision?: string,
   expectedProjectRevision?: string,
+  automatic = false,
 ) {
   return withCommentPathMutation(projectRoot, () =>
     invoke<AgentWorkspaceApplyResult>("apply_agent_workspace", {
       projectRoot,
       sessionId,
       decisions,
+      ...(automatic ? { automatic } : {}),
       ...(expectedSourceRevision ? { expectedSourceRevision } : {}),
       ...(expectedProjectRevision ? { expectedProjectRevision } : {}),
     }),

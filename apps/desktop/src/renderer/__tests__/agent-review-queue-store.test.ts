@@ -123,6 +123,94 @@ beforeEach(() => {
 });
 
 describe("agent draft queue", () => {
+  it("keeps large files pending after Accept All and submits a revision-bound whole-file decision", async () => {
+    const draft = { ...session("a"), mode: "edit" as const, version: 3 };
+    const large = {
+      ...preview("a").changes[0],
+      id: "asset",
+      filePath: "asset.pdf",
+      oldFilePath: "asset.pdf",
+      newFilePath: "asset.pdf",
+      binary: true,
+      oldContent: null,
+      newContent: null,
+      oldSizeBytes: 12000000,
+      newSizeBytes: 15000000,
+      requiresExplicitReview: true,
+      outsideHistory: true,
+      proposalRevision: "asset-1",
+    };
+    const remaining = {
+      ...preview("a"),
+      session: draft,
+      changes: [large],
+      requiresExplicitReview: true,
+    };
+    const decisions: unknown[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "preview_agent_workspace")
+        return { ...remaining, changes: [...preview("a").changes, large] };
+      if (command === "apply_agent_workspace") {
+        decisions.push(args?.decisions);
+        return {
+          applied: true,
+          changedPaths: [],
+          conflicts: [],
+          remainingPreview: decisions.length === 1 ? remaining : undefined,
+        };
+      }
+    });
+    await useAgentReviewQueueStore.getState().enqueue(draft);
+    await useProposedChangesStore.getState().keepAll();
+    expect(decisions).toEqual([
+      [expect.objectContaining({ changeId: "a-change", accept: true })],
+    ]);
+    expect(useProposedChangesStore.getState().changes).toMatchObject([
+      {
+        id: "asset",
+        oldSizeBytes: 12000000,
+        newSizeBytes: 15000000,
+        outsideHistory: true,
+        requiresExplicitReview: true,
+        proposalRevision: "asset-1",
+      },
+    ]);
+    await useProposedChangesStore.getState().keepChange("asset");
+    expect(decisions[1]).toEqual([
+      { changeId: "asset", accept: true, proposalRevision: "asset-1" },
+    ]);
+  });
+
+  it("marks Edit application automatic only after a complete follow", async () => {
+    const draft = { ...session("a"), mode: "edit" as const, version: 3 };
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "preview_agent_workspace")
+        return {
+          ...preview("a"),
+          session: draft,
+          requiresExplicitReview: false,
+        };
+      if (command === "apply_agent_workspace")
+        return { applied: true, changedPaths: [], conflicts: [] };
+    });
+    await useAgentReviewQueueStore.getState().enqueue(draft);
+    expect(invoke).toHaveBeenCalledWith(
+      "apply_agent_workspace",
+      expect.objectContaining({ automatic: true }),
+    );
+    vi.mocked(invoke).mockClear();
+    vi.mocked(invoke).mockResolvedValue({
+      ...preview("a"),
+      session: draft,
+      incompleteFollow: true,
+    });
+    await useAgentReviewQueueStore.getState().enqueue(draft);
+    expect(useAgentReviewQueueStore.getState().entries[0].phase).toBe("review");
+    expect(invoke).not.toHaveBeenCalledWith(
+      "apply_agent_workspace",
+      expect.anything(),
+    );
+  });
   it("interrupts a changed project without applying, discarding, or advancing the draft", async () => {
     const checked = { ...preview("a"), projectRevision: "before" };
     vi.mocked(invoke).mockImplementation(async (command) => {
@@ -1321,7 +1409,12 @@ describe("Reviewer stage drafts", () => {
     projectRole: "reviewer",
     projectRoot: root,
   };
-  const paper = { ...stageChange("paper.pdf"), binary: true };
+  const paper = {
+    ...stageChange("paper.pdf"),
+    binary: true,
+    requiresExplicitReview: true,
+    blockedReason: "Only review stage files can be accepted",
+  };
   const summary = stageChange("summary.md");
   let mounted: Root | undefined;
   const mountStageFeed = async (id: string) => {
@@ -1517,12 +1610,14 @@ describe("Reviewer stage drafts", () => {
       });
       await useAgentReviewQueueStore.getState().enqueue(draft);
       const proposed = useProposedChangesStore.getState();
-      if (mode === "ask") {
-        expect(proposed.changes.map(({ filePath }) => filePath)).toEqual([
-          summary.filePath,
-        ]);
-        await proposed.keepChange(summary.id);
-      }
+      expect(useAgentReviewQueueStore.getState().entries[0]).toMatchObject({
+        phase: "review",
+        requiresExplicitReview: true,
+      });
+      expect(proposed.changes.map(({ filePath }) => filePath)).toEqual([
+        summary.filePath,
+      ]);
+      await proposed.keepChange(summary.id);
       expect(invoke).toHaveBeenCalledWith(
         "apply_agent_workspace",
         expect.objectContaining({
@@ -1531,9 +1626,12 @@ describe("Reviewer stage drafts", () => {
               accept: true,
               changeId: summary.id,
               proposalRevision: summary.proposalRevision,
-              ...(mode === "edit" ? { content: "Merged wording" } : {}),
             },
-            { accept: false, changeId: paper.id },
+            {
+              accept: false,
+              changeId: paper.id,
+              proposalRevision: paper.proposalRevision,
+            },
           ],
         }),
       );
@@ -1603,23 +1701,26 @@ describe("Reviewer stage drafts", () => {
     ]);
   });
 
-  it("retires a Reviewer approval draft containing only a non-stage edit", async () => {
+  it("keeps a blocked-only Reviewer draft visible for discard or refinement", async () => {
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "preview_agent_workspace") return stagePreview([paper]);
       if (command === "apply_agent_workspace")
         return { applied: true, changedPaths: [] };
     });
     await useAgentReviewQueueStore.getState().enqueue(reviewer);
-    expect(invoke).toHaveBeenCalledWith(
-      "apply_agent_workspace",
-      expect.objectContaining({
-        decisions: [{ accept: false, changeId: paper.id }],
-      }),
-    );
     expect(invoke).not.toHaveBeenCalledWith(
-      "reviewer_workflow_update",
+      "apply_agent_workspace",
       expect.anything(),
     );
-    expect(useAgentReviewQueueStore.getState().entries).toHaveLength(0);
+    expect(useAgentReviewQueueStore.getState().entries[0]).toMatchObject({
+      phase: "question",
+      conflicts: [
+        {
+          filePath: paper.filePath,
+          reason: expect.stringContaining(paper.blockedReason),
+        },
+      ],
+    });
+    expect(useProposedChangesStore.getState().changes).toHaveLength(0);
   });
 });
