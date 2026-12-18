@@ -169,11 +169,22 @@ test("delayed Locate highlights the destination once without per-frame native ma
   await pdf
     .locator('[data-page-number="7"]')
     .dblclick({ position: { x: 110, y: 110 } });
-  await page.clock.runFor(500);
-  await expect(editorHighlight).toBeInViewport();
   await expect(page.getByTestId("synctex-edit-calls")).toHaveText(
     String(editsBefore + 2),
   );
+  // Advance past the 220 ms delayed SyncTeX call, let React's MessageChannel
+  // commit the jump effect, then drive the 180 ms glide and highlight frame.
+  await page.clock.runFor(250);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => resolve();
+        channel.port2.postMessage(null);
+      }),
+  );
+  await page.clock.runFor(350);
+  await expect(editorHighlight).toBeInViewport();
   await saveEvidence(
     page,
     test.info().outputPath("double-click-located-editor.png"),
