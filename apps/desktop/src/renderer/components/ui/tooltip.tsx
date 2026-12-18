@@ -18,6 +18,7 @@ function TooltipProvider({
       <TooltipPrimitive.Provider
         delayDuration={hoverDelay ? TOOLTIP_HOVER_DELAY_MS : 0}
         skipDelayDuration={0}
+        disableHoverableContent
         {...props}
       >
         {children}
@@ -76,6 +77,7 @@ function TooltipTrigger({
 
 function TooltipContent({
   className,
+  style,
   sideOffset = 0,
   ref: forwardedRef,
   children,
@@ -89,6 +91,10 @@ function TooltipContent({
       const revision = ++revisionRef.current;
       const previous = contentRef.current;
       if (node) {
+        // The fixed Popper wrapper can intercept hits independently of its child.
+        const wrapper = node.parentElement;
+        if (wrapper?.hasAttribute("data-radix-popper-content-wrapper"))
+          wrapper.style.pointerEvents = "none";
         exitRef.current?.cancel();
         exitRef.current = null;
       } else if (previous && useSettingsStore.getState().showTooltips) {
@@ -114,10 +120,13 @@ function TooltipContent({
         data-slot="tooltip-content"
         sideOffset={sideOffset}
         className={cn(
+          "pointer-events-none select-none",
           "fade-in-0 zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-[10010] w-fit max-w-xs origin-(--radix-tooltip-content-transform-origin) animate-in break-words rounded-md bg-foreground px-3 py-1.5 text-background text-xs motion-reduce:animate-none",
           className,
         )}
         {...props}
+        // Override Radix's inline pointer-events: auto inside modal layers.
+        style={{ ...style, pointerEvents: "none" }}
         ref={ref}
       >
         {children}

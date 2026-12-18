@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
 test("shared hints respect timing, focus, visibility, disabled controls and composed triggers", async ({
@@ -63,6 +63,72 @@ test("shared hints respect timing, focus, visibility, disabled controls and comp
     page.getByLabel("Show tooltips", { exact: true }),
   ).not.toBeChecked();
   await expect(page.getByLabel("Hover delay")).not.toBeChecked();
+});
+
+async function hintCenter(tip: Locator) {
+  await expect(tip).toHaveCSS("opacity", "1");
+  return tip.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  });
+}
+
+for (const surface of ["main", "dialog"] as const) {
+  test(`a visible hint passes the first click through in ${surface}`, async ({
+    page,
+  }) => {
+    await page.goto("/?debug=tooltips");
+    const area = page.getByRole(surface);
+    if (surface === "dialog") {
+      await page.getByRole("button", { name: "Open dialog" }).click();
+      await expect(page.locator("body")).toHaveCSS("pointer-events", "none");
+      await expect(area).toHaveCSS("opacity", "1");
+    }
+
+    // Focus keeps the hint open while the pointer moves onto the target.
+    const trigger = area.getByRole("button", { name: "Show hint" });
+    const target = area.getByRole("button", { name: "Target (0)" });
+    const tip = page.locator('[data-slot="tooltip-content"]');
+    await trigger.focus();
+    const point = await hintCenter(tip);
+    await expect(tip).toHaveCSS("pointer-events", "none");
+    await expect(
+      page.locator("[data-radix-popper-content-wrapper]").filter({ has: tip }),
+    ).toHaveCSS("pointer-events", "none");
+    await page.mouse.move(point.x, point.y);
+    await expect(tip).toBeVisible();
+    expect(
+      await target.evaluate(
+        (button, { x, y }) => document.elementFromPoint(x, y) === button,
+        point,
+      ),
+    ).toBe(true);
+    await saveEvidence(page, `test-results/tooltip-overlap-${surface}.png`);
+    await page.mouse.click(point.x, point.y);
+    await expect(
+      area.getByRole("button", { name: "Target (1)" }),
+    ).toBeVisible();
+    await expect(tip).toHaveCount(0);
+
+    if (surface === "dialog") {
+      await trigger.focus();
+      await expect(tip).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(tip).toHaveCount(0);
+      await expect(area).toHaveAttribute("data-state", "open");
+    }
+  });
+}
+
+test("moving off the trigger into its hint dismisses it immediately", async ({
+  page,
+}) => {
+  await page.goto("/?debug=tooltips");
+  await page.getByRole("button", { name: "Show hint" }).hover();
+  const tip = page.locator('[data-slot="tooltip-content"]');
+  const { x, y } = await hintCenter(tip);
+  await page.mouse.move(x, y, { steps: 5 });
+  await expect(tip).toHaveCount(0, { timeout: 250 });
 });
 
 test("Appearance exposes searchable tooltip preferences", async ({ page }) => {

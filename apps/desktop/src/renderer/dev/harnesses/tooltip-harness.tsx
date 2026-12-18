@@ -4,6 +4,12 @@ import { renderDomHint, destroyDomHint } from "@/components/ui/dom-hint";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import {
   Popover,
   PopoverTrigger,
   PopoverContent,
@@ -14,6 +20,7 @@ export function TooltipHarness() {
   const show = useSettingsStore((s) => s.showTooltips);
   const delay = useSettingsStore((s) => s.tooltipHoverDelay);
   const [clicks, setClicks] = useState(0);
+  const [hits, setHits] = useState(0);
   const [dark, setDark] = useState(false);
   const host = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -22,6 +29,20 @@ export function TooltipHarness() {
     renderDomHint(element, "Agent badge", "Created by codex");
     return () => destroyDomHint(element);
   }, []);
+  const overlap = (
+    <div className="flex flex-col items-center gap-1">
+      <Button
+        className="w-48"
+        variant="outline"
+        onClick={() => setHits((count) => count + 1)}
+      >
+        Target ({hits})
+      </Button>
+      <Hint content="Overlapping hint" side="top">
+        <Button>Show hint</Button>
+      </Hint>
+    </div>
+  );
   return (
     <TooltipProvider>
       <main
@@ -95,6 +116,18 @@ export function TooltipHarness() {
           <span ref={host} />
         </div>
         <p className="mt-8">Saved {clicks} times</p>
+        <div className="mt-8 flex items-center gap-8">
+          {overlap}
+          <Dialog>
+            <DialogTrigger asChild>
+              <Button>Open dialog</Button>
+            </DialogTrigger>
+            <DialogContent aria-describedby={undefined} showCloseButton>
+              <DialogTitle>Tooltip overlap</DialogTitle>
+              {overlap}
+            </DialogContent>
+          </Dialog>
+        </div>
       </main>
     </TooltipProvider>
   );
