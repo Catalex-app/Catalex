@@ -335,7 +335,7 @@ fn tex_artifact(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|ext| ext.to_str()),
         Some("aux" | "log" | "toc" | "lof" | "lot" | "out" | "nav" | "snm" | "vrb"
-            | "bbl" | "blg" | "fls" | "fdb_latexmk" | "synctex" | "idx" | "ind"
+            | "blg" | "fls" | "fdb_latexmk" | "synctex" | "idx" | "ind"
             | "ilg" | "glo" | "gls" | "glg" | "fmt" | "xdv" | "bcf")
     ) || path.to_string_lossy().ends_with(".synctex.gz")
         || path.to_string_lossy().ends_with(".run.xml")
@@ -362,30 +362,52 @@ impl StagedInput {
     }
 }
 
+fn skipped_input_dir(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.starts_with('.') || matches!(name.as_ref(), "node_modules" | "target" | "dist")
+}
+
+fn excluded_input(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name == ".git" || tex_artifact(path)
+        || (path.parent() == Some(Path::new("")) && crate::comments::is_sidecar(&name))
+}
+
 fn collect_inputs(
     source: &Path,
+    canonical_source: &Path,
     relative: &Path,
-    files: &mut std::collections::BTreeSet<PathBuf>,
+    files: &mut std::collections::BTreeMap<PathBuf, PathBuf>,
     dirs: &mut Vec<PathBuf>,
     cancelled: &CancellationToken,
 ) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(source.join(relative))? {
+    use std::fs;
+    for entry in fs::read_dir(source.join(relative))? {
         check_staging(cancelled)?;
         let entry = entry?;
         let name = entry.file_name();
         let path = relative.join(&name);
-        let name = name.to_string_lossy();
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            if name.starts_with('.') || matches!(name.as_ref(), "node_modules" | "target" | "dist") {
+            if skipped_input_dir(&name) {
                 continue;
             }
             dirs.push(path.clone());
-            collect_inputs(source, &path, files, dirs, cancelled)?;
-        } else if kind.is_file() && name != ".git" && !tex_artifact(&path)
-            && !(relative.as_os_str().is_empty() && crate::comments::is_sidecar(&name))
-        {
-            files.insert(path);
+            collect_inputs(source, canonical_source, &path, files, dirs, cancelled)?;
+        } else if !excluded_input(&path) {
+            if kind.is_file() {
+                files.insert(path, entry.path());
+            } else if kind.is_symlink() {
+                let Ok(target) = fs::canonicalize(entry.path()) else { continue };
+                let Ok(local) = target.strip_prefix(canonical_source) else { continue };
+                if excluded_input(local)
+                    || local.parent().is_some_and(|dir| dir.iter().any(skipped_input_dir))
+                    || !fs::metadata(&target)?.is_file()
+                {
+                    continue;
+                }
+                files.insert(path, target);
+            }
         }
     }
     Ok(())
@@ -433,20 +455,27 @@ fn stage_inputs(source: &Path, cache: &Path, cancelled: &CancellationToken) -> s
         Err(err) => return Err(err),
     };
 
-    let mut files = std::collections::BTreeSet::new();
+    let canonical_source = fs::canonicalize(source)?;
+    let mut files = BTreeMap::new();
     let mut dirs = vec![PathBuf::new()];
-    collect_inputs(source, Path::new(""), &mut files, &mut dirs, cancelled)?;
+    collect_inputs(
+        source, &canonical_source, Path::new(""), &mut files, &mut dirs, cancelled,
+    )?;
+    // Submissions without bibliography sources may ship a prebuilt bibliography.
+    if files.keys().any(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("bib"))) {
+        files.retain(|path, _| !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("bbl")));
+    }
     fs::create_dir_all(cache)?;
     if work.is_symlink() {
         return Err(io::Error::other("Linked LaTeX build directory"));
     }
     for (path, stamp) in &staged {
         check_staging(cancelled)?;
-        if !files.contains(path) {
+        if !files.contains_key(path) {
             prune_staged_input(&work, path, stamp)?;
         }
     }
-    staged.retain(|path, _| files.contains(path));
+    staged.retain(|path, _| files.contains_key(path));
     for dir in dirs {
         check_staging(cancelled)?;
         let path = work.join(dir);
@@ -458,21 +487,28 @@ fn stage_inputs(source: &Path, cache: &Path, cancelled: &CancellationToken) -> s
 
     // Record completed inputs even if a later file fails or the build is cancelled.
     let mut budget = u64::MAX;
-    let result = files.into_iter().try_for_each(|relative| -> io::Result<()> {
+    let result = files.into_iter().try_for_each(|(relative, material_src)| -> io::Result<()> {
         check_staging(cancelled)?;
-        let src = source.join(&relative);
         let dst = work.join(&relative);
-        let metadata = fs::metadata(&src)?;
-        if metadata.len() == 0 {
-            // A read hydrates cloud placeholders. Re-stat in the materializer
-            // instead of buffering the downloaded file.
-            let _ = fs::File::open(&src)?.read(&mut [0])?;
-        } else if let Ok(target) = fs::symlink_metadata(&dst) {
-            if target.is_file() && target.len() == metadata.len() && target.modified()? == metadata.modified()? {
+        let metadata = fs::metadata(&material_src)?;
+        let target = fs::symlink_metadata(&dst).ok().filter(|meta| meta.is_file());
+        if let (Some(stamp), Some(target)) = (staged.get(&relative), target.as_ref()) {
+            if relative.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("bbl"))
+                && StagedInput::from_metadata(target)? != *stamp
+            {
+                // TeX replaced our copy. Leave the compiler's output alone.
+                return Ok(());
+            }
+            if metadata.len() != 0 && target.len() == metadata.len() && target.modified()? == metadata.modified()? {
                 return Ok(());
             }
         }
-        crate::private_files::materialize_isolated_file(&src, &dst, &mut budget)?;
+        if metadata.len() == 0 {
+            // A read hydrates cloud placeholders. Re-stat in the materializer
+            // instead of buffering the downloaded file.
+            let _ = fs::File::open(&material_src)?.read(&mut [0])?;
+        }
+        crate::private_files::materialize_isolated_file(&material_src, &dst, &mut budget)?;
         staged.insert(relative, StagedInput::from_metadata(&fs::metadata(dst)?)?);
         Ok(())
     });
@@ -2616,6 +2652,109 @@ Postamble:
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn staging_materializes_and_prunes_local_file_aliases() {
+        use std::{fs, os::unix::fs::symlink};
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let cache = tempfile::tempdir().unwrap();
+        let stage = || stage_inputs(root, cache.path(), &CancellationToken::new()).unwrap();
+        fs::create_dir(root.join("sections")).unwrap();
+        let source = root.join("sections/actual.tex");
+        fs::write(&source, "chapter").unwrap();
+        let alias = root.join("chapter.tex");
+        symlink("sections/actual.tex", &alias).unwrap();
+        stage();
+        let staged = persistent_build_dir(cache.path()).join("chapter.tex");
+        assert!(fs::symlink_metadata(&staged).unwrap().is_file());
+        assert_eq!(fs::read(&staged).unwrap(), b"chapter");
+        fs::write(&source, "edited").unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), b"chapter");
+        fs::remove_file(alias).unwrap();
+        stage();
+        assert!(!staged.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_skips_unsafe_aliases_and_prunes_replaced_inputs() {
+        use std::{fs, os::unix::fs::symlink};
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let cache = tempfile::tempdir().unwrap();
+        let work = persistent_build_dir(cache.path());
+        let stage = || stage_inputs(root, cache.path(), &CancellationToken::new()).unwrap();
+        let chapter = root.join("chapter.tex");
+        fs::write(&chapter, "original").unwrap();
+        stage();
+        assert!(work.join("chapter.tex").is_file());
+        fs::remove_file(&chapter).unwrap();
+        let external = cache.path().join("external.tex");
+        fs::write(&external, "external").unwrap();
+        symlink(external, chapter).unwrap();
+        fs::create_dir_all(root.join("sections/target")).unwrap();
+        fs::write(root.join("sections/target/internal"), "internal").unwrap();
+        fs::write(root.join("comments.json"), "private").unwrap();
+        symlink("sections", root.join("directory")).unwrap();
+        symlink("sections/target/internal", root.join("internal.tex")).unwrap();
+        symlink("comments.json", root.join("sidecar.tex")).unwrap();
+        symlink("missing", root.join("broken.tex")).unwrap();
+        stage();
+        for name in ["chapter.tex", "directory", "internal.tex", "sidecar.tex", "broken.tex"] {
+            assert!(fs::symlink_metadata(work.join(name)).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn staging_replaces_and_prunes_matching_unowned_cache_entries() {
+        use std::fs;
+        let project = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let work = persistent_build_dir(cache.path());
+        let source = project.path().join("figure.pdf");
+        let target = work.join("figure.pdf");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(&source, "clean").unwrap();
+        fs::write(&target, "stale").unwrap();
+        let modified = fs::metadata(&source).unwrap().modified().unwrap();
+        fs::File::options().write(true).open(&target).unwrap().set_modified(modified).unwrap();
+        assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), modified);
+
+        let cancel = CancellationToken::new();
+        stage_inputs(project.path(), cache.path(), &cancel).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"clean");
+        fs::remove_file(source).unwrap();
+        stage_inputs(project.path(), cache.path(), &cancel).unwrap();
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn staging_uses_prebuilt_bibliography_only_without_bib_sources() {
+        use std::fs;
+        let project = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let target = persistent_build_dir(cache.path()).join("main.bbl");
+        let stage = || stage_inputs(root, cache.path(), &CancellationToken::new()).unwrap();
+        fs::write(root.join("main.tex"), "document").unwrap();
+        fs::write(root.join("main.bbl"), "prebuilt").unwrap();
+        stage();
+        assert_eq!(fs::read(&target).unwrap(), b"prebuilt");
+        fs::write(root.join("refs.bib"), "sources").unwrap();
+        stage();
+        assert!(!target.exists());
+
+        fs::remove_file(root.join("refs.bib")).unwrap();
+        stage();
+        fs::write(&target, "generated by TeX").unwrap();
+        stage();
+        assert_eq!(fs::read(&target).unwrap(), b"generated by TeX");
+        fs::write(root.join("refs.bib"), "sources").unwrap();
+        stage();
+        assert_eq!(fs::read(&target).unwrap(), b"generated by TeX");
+    }
+
     #[test]
     fn staging_reuse_excludes_internal_files_and_prunes_only_owned_inputs() {
         use std::fs;
@@ -2634,6 +2773,7 @@ Postamble:
             fs::write(root.join(name), "excluded").unwrap();
         }
         fs::write(root.join("paper/main.tex"), r"\includegraphics{../fig/deep/chart.pdf}").unwrap();
+        fs::write(root.join("paper/refs.bib"), "references").unwrap();
         fs::write(root.join("paper/main.pdf"), "source").unwrap();
         let figure = "fig/deep/chart.pdf";
         fs::write(root.join(figure), "chart").unwrap();

@@ -102,6 +102,7 @@ pub struct GitHeadFileContent {
     pub repo_found: bool,
     pub head_content: Option<String>,
     pub ignored: bool,
+    pub unavailable: bool,
 }
 
 #[derive(Serialize)]
@@ -3129,79 +3130,46 @@ pub fn git_head_file_content(
                 repo_found: false,
                 head_content: None,
                 ignored: false,
+                unavailable: false,
             })
         }
     };
 
-    let ignored = repo
-        .status_file(Path::new(&file_path))
-        .map(|status| status.is_ignored())
-        .unwrap_or(false);
-
-    let head = match repo.head() {
-        Ok(head) => head,
-        Err(_) => {
-            return Ok(GitHeadFileContent {
-                repo_found: true,
-                head_content: None,
-                ignored,
-            })
+    let path = Path::new(&file_path);
+    let absent = || {
+        let indexed = repo.index().ok().and_then(|index| index.get_path(path, 0)).is_some();
+        GitHeadFileContent {
+            repo_found: true,
+            head_content: None,
+            ignored: !indexed && repo.is_path_ignored(path).unwrap_or(false),
+            unavailable: false,
         }
     };
-
-    let commit = match head.peel_to_commit() {
-        Ok(commit) => commit,
-        Err(_) => {
-            return Ok(GitHeadFileContent {
-                repo_found: true,
-                head_content: None,
-                ignored,
-            })
-        }
+    let Ok(commit) = repo.head().and_then(|head| head.peel_to_commit()) else {
+        return Ok(absent());
     };
-
     let tree = commit
         .tree()
         .map_err(|e| format!("Failed to read HEAD tree: {e}"))?;
-
-    let entry = match tree.get_path(Path::new(&file_path)) {
-        Ok(entry) => entry,
-        Err(_) => {
-            return Ok(GitHeadFileContent {
-                repo_found: true,
-                head_content: None,
-                ignored,
-            })
-        }
+    let Ok(entry) = tree.get_path(path) else {
+        return Ok(absent());
     };
 
-    let object = entry
-        .to_object(&repo)
-        .map_err(|e| format!("Failed to read HEAD object: {e}"))?;
-    let blob = match object.as_blob() {
-        Some(blob) => blob,
-        None => {
-            return Ok(GitHeadFileContent {
-                repo_found: true,
-                head_content: None,
-                ignored,
-            })
-        }
-    };
-
-    if blob.is_binary() {
-        return Ok(GitHeadFileContent {
-            repo_found: true,
-            head_content: None,
-            ignored,
-        });
-    }
-
-    Ok(GitHeadFileContent {
+    let mut result = GitHeadFileContent {
         repo_found: true,
-        head_content: Some(String::from_utf8_lossy(blob.content()).to_string()),
-        ignored,
-    })
+        head_content: None,
+        ignored: false,
+        unavailable: true,
+    };
+    if entry.kind() == Some(ObjectType::Blob) && blob_size(&repo, entry.id())? <= FILE_LIMIT {
+        let blob = repo.find_blob(entry.id())
+            .map_err(|e| format!("Failed to read HEAD object: {e}"))?;
+        if !blob.is_binary() {
+            result.head_content = Some(String::from_utf8_lossy(blob.content()).into_owned());
+            result.unavailable = false;
+        }
+    }
+    Ok(result)
 }
 
 fn index_entry_text(
@@ -5661,9 +5629,25 @@ mod tests {
     }
 
     #[test]
+    fn git_head_file_content_skips_oversized_text_even_with_a_small_worktree_file() {
+        let dir = setup_project(&[]);
+        let project = root(&dir);
+        git_project_init(project.clone()).unwrap();
+        let path = dir.path().join("large.tex");
+        fs::write(&path, vec![b'x'; FILE_LIMIT as usize + 1]).unwrap();
+        run_test_git(&project, &["add", "large.tex"]);
+        run_test_git(&project, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-m", "Large text"]);
+        fs::write(path, "small").unwrap();
+        let result = git_head_file_content(project, "large.tex".into()).unwrap();
+        assert!(result.repo_found && result.unavailable && !result.ignored && result.head_content.is_none());
+    }
+
+    #[test]
     fn test_git_head_file_content_distinguishes_ignored_and_untracked_files() {
         let dir = setup_project(&[
             (".gitignore", "*.aux\n"),
+            ("staged.tex", "staged\n"),
             ("main.tex", "tracked\n"),
             ("build.aux", "ignored\n"),
             ("draft.tex", "untracked\n"),
@@ -5678,19 +5662,27 @@ mod tests {
         run_test_git(&project_root, &["add", ".gitignore", "main.tex"]);
         run_test_git(&project_root, &["commit", "-m", "Initial"]);
 
+        run_test_git(&project_root, &["add", "staged.tex"]);
+        // Only HEAD tracks main.tex, and only the index tracks staged.tex.
+        run_test_git(&project_root, &["rm", "--cached", "main.tex"]);
+        fs::write(dir.path().join(".gitignore"), "*.aux\nmain.tex\nstaged.tex\n").unwrap();
+
+        let staged = git_head_file_content(project_root.clone(), "staged.tex".into()).unwrap();
+        assert!(!staged.ignored && !staged.unavailable && staged.head_content.is_none());
+
         let ignored = git_head_file_content(project_root.clone(), "build.aux".to_string()).unwrap();
-        assert!(ignored.repo_found);
+        assert!(ignored.repo_found && !ignored.unavailable);
         assert!(ignored.ignored);
         assert_eq!(ignored.head_content, None);
 
         let untracked =
             git_head_file_content(project_root.clone(), "draft.tex".to_string()).unwrap();
-        assert!(untracked.repo_found);
+        assert!(untracked.repo_found && !untracked.unavailable);
         assert!(!untracked.ignored);
         assert_eq!(untracked.head_content, None);
 
         let tracked = git_head_file_content(project_root, "main.tex".to_string()).unwrap();
-        assert!(tracked.repo_found);
+        assert!(tracked.repo_found && !tracked.unavailable);
         assert!(!tracked.ignored);
         assert_eq!(tracked.head_content.as_deref(), Some("tracked\n"));
     }

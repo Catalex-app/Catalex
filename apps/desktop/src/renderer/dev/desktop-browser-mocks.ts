@@ -792,8 +792,13 @@ export function ensureDesktopBrowserMocks() {
       if (gitHeadMode === "ignored") {
         return { repo_found: true, head_content: null, ignored: true };
       }
-      if (gitHeadMode === "untracked") {
-        return { repo_found: true, head_content: null, ignored: false };
+      if (gitHeadMode === "untracked" || gitHeadMode === "unavailable") {
+        return {
+          repo_found: true,
+          head_content: null,
+          ignored: false,
+          unavailable: gitHeadMode === "unavailable",
+        };
       }
       return { repo_found: false, head_content: null, ignored: false };
     }

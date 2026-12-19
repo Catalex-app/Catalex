@@ -186,7 +186,7 @@ export const useAgentReviewQueueStore = create<{
           (item) => item.session.sessionId === sessionId,
         );
         if (!entry || entry.interrupted) return Boolean(entry?.interrupted);
-        if (!entry.preview?.projectRevision) return false;
+        if (entry.preview?.projectRevision === undefined) return false;
         let changed = true;
         try {
           const current = await readReviewProjectState(
@@ -355,10 +355,12 @@ export const useAgentReviewQueueStore = create<{
           // displayed contents to the candidate before resuming the agent.
           for (const file of documentEditor ? doc.files : []) {
             if (file.content == null || file.isBinary) continue;
-            const change = review.originalChanges.find(
+            // The review store normalizes line endings. The preview retains
+            // the candidate's original bytes, including new files without a disk base.
+            const change = entry.preview.changes.find(
               (change) => change.filePath === file.relativePath,
             );
-            if (change?.workspaceChangeKind === "deleted") continue;
+            if (change?.kind === "deleted") continue;
             if (file.externalChange)
               throw new Error(
                 `Resolve the external change in ${file.relativePath} before refining.`,
@@ -367,9 +369,19 @@ export const useAgentReviewQueueStore = create<{
               !file.absolutePath.startsWith(`${entry.session.candidateRoot}/`)
             )
               throw new Error("The draft contains a file outside its sandbox.");
+            const candidate = change ? change.newContent : file.diskContent;
+            if (
+              !file.isDirty &&
+              candidate != null &&
+              file.content === normalizeDocumentText(candidate)
+            )
+              continue;
             await writeTexFileContent(
               file.absolutePath,
-              encodeDocumentText(file.content, file.diskContent ?? ""),
+              encodeDocumentText(
+                file.content,
+                file.diskContent ?? change?.newContent ?? "",
+              ),
             );
           }
           if (!documentEditor) {

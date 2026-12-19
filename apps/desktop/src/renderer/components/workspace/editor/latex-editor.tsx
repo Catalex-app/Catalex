@@ -330,6 +330,7 @@ interface GitHeadFileContent {
   repo_found: boolean;
   head_content: string | null;
   ignored: boolean;
+  unavailable?: boolean;
 }
 
 interface GitConflictFileContent {
@@ -4610,7 +4611,7 @@ export function LatexEditor({
   }, []);
 
   useEffect(() => {
-    if (!projectRoot || !activeFile || !isTextFile) {
+    if (!projectRoot || activeFile?.content === undefined || !isTextFile) {
       setGitHeadContent(undefined);
       return;
     }
@@ -4626,7 +4627,7 @@ export function LatexEditor({
     })
       .then((result) => {
         if (isCancelled) return;
-        if (!result.repo_found || result.ignored) {
+        if (!result.repo_found || result.ignored || result.unavailable) {
           setGitHeadContent(undefined);
           return;
         }
@@ -4639,7 +4640,13 @@ export function LatexEditor({
     return () => {
       isCancelled = true;
     };
-  }, [activeFile?.relativePath, gitHeadRefreshNonce, isTextFile, projectRoot]);
+  }, [
+    activeFile?.relativePath,
+    activeFile?.content === undefined,
+    gitHeadRefreshNonce,
+    isTextFile,
+    projectRoot,
+  ]);
 
   useEffect(() => {
     setActiveGitDeletionConflict(null);

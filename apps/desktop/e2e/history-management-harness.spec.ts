@@ -18,6 +18,9 @@ test("automatic history management shows usage, limits, and clearing", async ({
   const dialog = page.getByRole("dialog", { name: "Manage automatic history" });
   await expect(dialog).toContainText("42.0 MB of 250.0 MB");
   await expect(dialog).toContainText("14 snapshots");
+  await expect(dialog.getByText("Files over 12.0 MB")).toBeVisible();
+  await expect(dialog.getByText("0 files", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "0 files" })).toHaveCount(0);
   await expect(dialog).toContainText(
     "Recent and labeled snapshots may exceed this limit",
   );
@@ -139,22 +142,40 @@ for (const style of ["modern", "classic"]) {
       const dialog = page.getByRole("dialog", {
         name: "Manage automatic history",
       });
-      const summary = dialog.locator("summary");
-      await expect(summary).toContainText(
-        "2 files over 12.0 MB outside History · 61.0 MB",
+      await expect(dialog.getByText("Files over 12.0 MB")).toBeVisible();
+      await expect(
+        dialog.getByText("Not saved in automatic history."),
+      ).toBeVisible();
+      const disclosure = dialog.getByRole("button", {
+        name: "2 files · 61.0 MB",
+        exact: true,
+      });
+      await expect(disclosure).toHaveAttribute(
+        "aria-controls",
+        "history-excluded-files",
       );
-      await expect(dialog.getByText("data/results.csv")).toBeHidden();
+      await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+      const list = dialog.locator("#history-excluded-files");
+      await expect(list).toBeHidden();
       await saveEvidence(dialog, {
         path: `test-results/storage-${style}-${theme}-collapsed.png`,
         animations: "disabled",
       });
-      await summary.click();
-      await expect(dialog.getByText("data/results.csv")).toBeVisible();
-      await expect(dialog.getByText("19.0 MB")).toBeVisible();
+      await disclosure.click();
+      await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+      await expect(list.getByText("data/results.csv")).toBeVisible();
+      await expect(list.getByText("19.0 MB")).toBeVisible();
       await saveEvidence(dialog, {
         path: `test-results/storage-${style}-${theme}-expanded.png`,
         animations: "disabled",
       });
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+      await page
+        .getByRole("button", { name: "Manage automatic history" })
+        .click();
+      await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+      await expect(list).toBeHidden();
     });
   }
 }

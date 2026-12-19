@@ -423,20 +423,8 @@ fn resolve_conflict(
             // lock and rollback path as whole-file selection.
             crate::project_files::replace_file(&path, content.as_bytes())?;
             git(&["add", "--", &file_path])?;
-        } else if let Some(entry) = selected {
-            if blob_size(&repo, entry)? as u64 > DEFAULT_LARGE_FILE_LIMIT_BYTES {
-                fs::create_dir_all(path.parent().ok_or("Missing conflict directory")?)
-                    .map_err(|e| e.to_string())?;
-                crate::project_files::replace_streamed_file(
-                    &path,
-                    Some(entry.mode),
-                    |tmp| {
-                        let mut output = fs::File::create(tmp).map_err(|e| e.to_string())?;
-                        crate::history::stream_git_blob(&repo, entry.id, &mut output)
-                    },
-                    |_| Ok(()),
-                )?;
-            } else if choice == "ancestor" {
+        } else if selected.is_some() {
+            if choice == "ancestor" {
                 git(&["checkout-index", "--force", "--stage=1", "--", &file_path])?;
             } else {
                 git(&[
@@ -579,6 +567,19 @@ mod tests {
             read(&file.path, "ancestor", &updated.version).unwrap_err(),
             "This conflict version has no file"
         );
+    }
+
+    #[test]
+    fn oversized_conflict_checkout_applies_worktree_attributes() {
+        let mut incoming = vec![b'x'; DEFAULT_LARGE_FILE_LIMIT_BYTES as usize];
+        incoming.push(b'\n');
+        let dir = fixture(Some(b"ours\0"), Some(&incoming), false);
+        fs::write(dir.path().join(".gitattributes"), "*.bin text eol=crlf\n").unwrap();
+
+        resolve(&dir, "incoming").unwrap();
+        let worktree = fs::read(dir.path().join("figure.bin")).unwrap();
+        assert!(worktree.ends_with(b"\r\n"));
+        assert!(git(dir.path(), &["show", ":figure.bin"]).stdout == incoming);
     }
 
     #[test]

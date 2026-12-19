@@ -1806,7 +1806,11 @@ for (const style of ["modern", "classic"]) {
       await dialog.getByTestId("history-snapshot-older").click();
       const card = dialog.getByTestId("history-front-card");
       const file = card.getByTestId("history-file-survey.pdf");
-      await expect(file).toContainText("Outside");
+      await expect(file).toContainText("Skipped");
+      await file.getByText("Skipped").hover();
+      await expect(page.getByRole("tooltip")).toHaveText(
+        "Over 12.0 MB — not saved in History and left unchanged on restore.",
+      );
       await file.click();
       await expect(card).toContainText("survey.pdf · 19.0 MB");
       await expect(card).toContainText("Outside History (over 12.0 MB)");

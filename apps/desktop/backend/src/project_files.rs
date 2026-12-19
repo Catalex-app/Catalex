@@ -330,8 +330,22 @@ fn checked_save(path: &Path, expected: Option<&str>, content: &str) -> Result<Sa
 }
 
 fn checked_save_prepared(path: &Path, expected: Option<&str>, content: &str, mut prepared: impl FnMut(&Path)) -> Result<SaveResult, String> {
-    let current = match fs::read_to_string(path) {
-        Ok(text) => Some(text),
+    use crate::private_files::DEFAULT_LARGE_FILE_LIMIT_BYTES;
+    use std::io::Read;
+
+    if content.len() as u64 > DEFAULT_LARGE_FILE_LIMIT_BYTES {
+        return Err("The document is too large to save safely here. Reduce its size or save elsewhere.".into());
+    }
+    let current = match fs::File::open(path) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            let size = file.take(DEFAULT_LARGE_FILE_LIMIT_BYTES + 1)
+                .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if size as u64 > DEFAULT_LARGE_FILE_LIMIT_BYTES {
+                return Err("The file on disk is too large to overwrite safely. Reload or save elsewhere.".into());
+            }
+            Some(String::from_utf8(bytes).map_err(|e| e.to_string())?)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.to_string()),
     };
@@ -533,6 +547,31 @@ mod tests {
         fs::write(&file, "after").unwrap();
         // The sender lives on the debounce thread. Wait for its actual exit.
         assert_eq!(rx.recv_timeout(DEADLINE), Err(RecvTimeoutError::Disconnected));
+    }
+
+    #[test]
+    fn checked_save_rejects_oversized_edits_and_allows_a_smaller_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("main.tex");
+        fs::write(&path, "base").unwrap();
+        let large = "x".repeat(crate::private_files::DEFAULT_LARGE_FILE_LIMIT_BYTES as usize + 1);
+        let error = checked_save(&path, Some("base"), &large).err().unwrap();
+        assert!(error.contains("too large to save safely"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "base");
+        assert!(checked_save(&path, Some("base"), "small").unwrap().written);
+        assert_eq!(fs::read_to_string(path).unwrap(), "small");
+    }
+
+    #[test]
+    fn checked_save_rejects_oversized_external_replacement_without_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("main.tex");
+        fs::write(&path, "base").unwrap();
+        let replacement = vec![b'x'; crate::private_files::DEFAULT_LARGE_FILE_LIMIT_BYTES as usize + 1];
+        fs::write(&path, &replacement).unwrap();
+        let error = checked_save(&path, Some("base"), "local").err().unwrap();
+        assert!(error.contains("too large to overwrite safely"));
+        assert!(fs::read(path).unwrap() == replacement);
     }
 
     #[test]

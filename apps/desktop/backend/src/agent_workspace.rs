@@ -22,7 +22,9 @@ const SOURCE_SNAPSHOT_DIR_NAME: &str = "source-snapshot";
 #[cfg(test)]
 const BASELINE_DIR_NAME: &str = "baseline";
 const CANDIDATE_DIR_NAME: &str = "candidate";
-const MAX_TEXT_FILE_BYTES: u64 = DEFAULT_LARGE_FILE_LIMIT_BYTES;
+// Match the live editor in project-files.ts. History and draft storage
+// keep their separate DEFAULT_LARGE_FILE_LIMIT_BYTES limit.
+const MAX_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,7 +168,7 @@ type ReviewStamps = BTreeMap<String, FileIdentityStamp>;
 #[derive(Debug)]
 struct ReviewScan {
     stamps: ReviewStamps,
-    files_hash: Sha1,
+    git_state: ReviewProjectState,
     state: ReviewProjectState,
 }
 
@@ -249,15 +251,19 @@ fn scan_review_files(root: &Path) -> Result<ReviewScan, String> {
         // Wait for publication even if a file disappeared or changed mid-read.
         // Each retry drops the guard before walking the project again.
         let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
-        let (stamps, files_hash) = match inventory {
+        let (stamps, mut files_hash) = match inventory {
             Err(_) if attempt < REVIEW_ATTEMPTS => continue,
             result => result?,
         };
         if review_stamps(root)? != stamps {
             continue;
         }
-        let state = review_git_state(root, files_hash.clone())?;
-        return Ok(ReviewScan { stamps, files_hash, state });
+        let git_state = review_git_state(root, Some(&mut files_hash))?;
+        let state = ReviewProjectState {
+            revision: format!("{:x}", files_hash.finalize()),
+            git_pending: git_state.git_pending,
+        };
+        return Ok(ReviewScan { stamps, git_state, state });
     }
     Err("The project changed during review. Refresh the review.".into())
 }
@@ -266,28 +272,36 @@ fn scan_review_files(root: &Path) -> Result<ReviewScan, String> {
 // changes before using the unlocked scan for a preview or acceptance.
 fn review_scan_matches(root: &Path, scan: &ReviewScan) -> Result<bool, String> {
     Ok(review_stamps(root)? == scan.stamps
-        && review_git_state(root, scan.files_hash.clone())? == scan.state)
+        && review_git_state(root, None)? == scan.git_state)
 }
 
 /// Git index entries omit stat-cache data so a read-only status refresh is harmless.
-fn review_git_state(root: &Path, mut hash: Sha1) -> Result<ReviewProjectState, String> {
+fn review_git_state(root: &Path, mut project: Option<&mut Sha1>) -> Result<ReviewProjectState, String> {
+    // Feed the same Git snapshot into the full revision and a Git-only fingerprint.
+    let mut hash = Sha1::new();
+    let mut update = |bytes: &[u8]| {
+        hash.update(bytes);
+        if let Some(project) = project.as_mut() {
+            project.update(bytes);
+        }
+    };
     let mut git_pending = false;
     match git2::Repository::discover(root) {
         Ok(repo) => {
-            hash.update(format!("{:?}", repo.state()).as_bytes());
+            update(format!("{:?}", repo.state()).as_bytes());
             if let Ok(head) = repo.head() {
-                hash.update(head.name_bytes());
+                update(head.name_bytes());
                 if let Some(target) = head.target() {
-                    hash.update(target.as_bytes());
+                    update(target.as_bytes());
                 }
             }
             let index = repo.index().map_err(|error| error.to_string())?;
             for entry in index.iter() {
-                hash.update((entry.path.len() as u64).to_le_bytes());
-                hash.update(&entry.path);
-                hash.update(entry.id.as_bytes());
-                hash.update(entry.mode.to_le_bytes());
-                hash.update([(entry.flags >> 12 & 3) as u8]);
+                update(&(entry.path.len() as u64).to_le_bytes());
+                update(&entry.path);
+                update(entry.id.as_bytes());
+                update(&entry.mode.to_le_bytes());
+                update(&[(entry.flags >> 12 & 3) as u8]);
             }
             git_pending = repo.state() != git2::RepositoryState::Clean
                 || index.has_conflicts()
@@ -312,8 +326,21 @@ fn check_review_project(project_root: &str, expected: &str) -> Result<Arc<Review
 }
 
 pub(crate) fn project_apply_lock(project_root: &str) -> Result<Arc<Mutex<()>>, String> {
+    apply_lock_for_path(fs::canonicalize(project_root).map_err(|error| error.to_string())?)
+}
+
+// Listing and discarding drafts must still work after the source folder is removed.
+fn draft_cleanup_lock(project_root: &str) -> Result<Arc<Mutex<()>>, String> {
+    let root = match fs::canonicalize(project_root) {
+        Ok(root) => root,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => PathBuf::from(project_root),
+        Err(error) => return Err(error.to_string()),
+    };
+    apply_lock_for_path(root)
+}
+
+fn apply_lock_for_path(root: PathBuf) -> Result<Arc<Mutex<()>>, String> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    let root = fs::canonicalize(project_root).map_err(|error| error.to_string())?;
     let mut locks = LOCKS
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
@@ -824,6 +851,8 @@ pub fn agent_workspace_source_changed(
     session_id: String,
 ) -> Result<bool, String> {
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
+    let lock = project_apply_lock(&project_root)?;
+    let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let _history = crate::history::lock_history_operations();
     let dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
@@ -853,6 +882,8 @@ pub fn reconcile_agent_workspace(
     outcome: String,
 ) -> Result<AgentWorkspaceReconciliation, String> {
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
+    let lock = project_apply_lock(&project_root)?;
+    let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let _history = crate::history::lock_history_operations();
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
@@ -1039,20 +1070,21 @@ pub fn apply_agent_workspace(
             }
         }
     }
-    // Settlement is committed. If either inventory read fails or they disagree,
-    // keep the draft with an empty revision so the next review detects drift.
-    let stamps = result.remaining_preview.as_ref()
-        .and_then(|_| review_stamps(Path::new(&project_root)).ok());
+    // Keep an empty revision if the committed state cannot be verified after unlocking.
+    let root = Path::new(&project_root);
+    let settled = result.remaining_preview.as_ref().and_then(|_| {
+        Some((review_stamps(root).ok()?, review_git_state(root, None).ok()?))
+    });
     drop(_history);
     drop(_guard);
     drop(_comments);
-    if let (Some(preview), Some(stamps)) = (&mut result.remaining_preview, stamps) {
+    if let (Some(preview), Some((stamps, git_state))) = (&mut result.remaining_preview, settled) {
         #[cfg(test)]
         if let Some(edit) = tests::AFTER_SETTLEMENT.take() {
             edit(Path::new(&project_root));
         }
         if let Ok(scan) = review_scan(&project_root) {
-            if scan.stamps == stamps {
+            if scan.stamps == stamps && scan.git_state == git_state {
                 preview.project_revision.clone_from(&scan.state.revision);
             }
         }
@@ -1060,7 +1092,7 @@ pub fn apply_agent_workspace(
     Ok(result)
 }
 
-// Public callers hold the comments and history gates before journal recovery.
+// Public callers hold the comments, project and history locks before journal recovery.
 fn load_project_session(
     session_dir: &Path,
     project_root: &str,
@@ -1525,6 +1557,8 @@ pub fn discard_agent_workspace(
     session_id: String,
 ) -> Result<(), String> {
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
+    let lock = draft_cleanup_lock(&project_root)?;
+    let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let _history = crate::history::lock_history_operations();
     let session_dir = session_dir(&storage.agent_workspaces_dir, &session_id)?;
@@ -1617,6 +1651,8 @@ pub fn list_agent_workspaces(
     project_root: String,
 ) -> Result<Vec<AgentWorkspaceSession>, String> {
     let _comments = app.comments.lock_project_blocking(app.agent_comment_root(&project_root))?;
+    let lock = draft_cleanup_lock(&project_root)?;
+    let _guard = lock.lock().map_err(|_| "Project lock unavailable")?;
     let storage = project_storage::resolve_agent_storage(&app, &project_root)?;
     let _history = crate::history::lock_history_operations();
     if !storage.agent_workspaces_dir.exists() {
@@ -2278,14 +2314,8 @@ fn serialize_change_with_snapshot(
         .as_ref()
         .and_then(|entry| text_content(&entry.bytes));
     let binary = large
-        || record
-            .baseline
-            .as_ref()
-            .is_some_and(|entry| text_content(&entry.bytes).is_none())
-        || record
-            .candidate
-            .as_ref()
-            .is_some_and(|entry| text_content(&entry.bytes).is_none());
+        || (record.baseline.is_some() && old_content.is_none())
+        || (record.candidate.is_some() && new_content.is_none());
     Ok(AgentWorkspaceChange {
         id: record.id.clone(),
         proposal_revision: proposal_revision(record),
@@ -2301,8 +2331,8 @@ fn serialize_change_with_snapshot(
             .new_path
             .as_ref()
             .map(|relative| candidate_root.join(relative).to_string_lossy().to_string()),
-        old_content: if large { None } else { old_content },
-        new_content: if large { None } else { new_content },
+        old_content: if binary { None } else { old_content },
+        new_content: if binary { None } else { new_content },
         old_size_bytes: record.baseline.as_ref().map(FileEntry::size),
         new_size_bytes: record.candidate.as_ref().map(FileEntry::size),
         outside_history: large,
@@ -2658,6 +2688,20 @@ mod tests {
     }
 
     #[test]
+    fn draft_cleanup_shares_the_apply_lock_even_after_source_removal() {
+        let project = TempDir::new().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let path = root.to_str().unwrap();
+        let lock = project_apply_lock(path).unwrap();
+        let _guard = lock.lock().unwrap();
+        let alias = root.join(".");
+        assert!(draft_cleanup_lock(alias.to_str().unwrap()).unwrap().try_lock().is_err());
+        project.close().unwrap();
+        assert!(project_apply_lock(path).is_err());
+        assert!(draft_cleanup_lock(path).unwrap().try_lock().is_err());
+    }
+
+    #[test]
     fn review_scan_retries_drift_during_hashing() {
         let temp = TempDir::new().unwrap();
         AFTER_HASH.set(Some(|root| fs::write(root.join("other.tex"), "published").unwrap()));
@@ -2724,6 +2768,28 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("pending.tex")).unwrap(), "external");
         assert!(remaining.project_revision.is_empty());
         assert!(check_review_project(&remaining.session.project_root, &remaining.project_revision).is_err());
+    }
+
+    #[test]
+    fn post_settlement_git_only_drift_blocks_the_next_apply() {
+        let temp = TempDir::new().unwrap();
+        let remaining = accept_first_file(&temp, Some(|root| {
+            let stamps = review_stamps(root).unwrap();
+            let repo = git2::Repository::init(root).unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(Path::new("accepted.tex")).unwrap();
+            index.write().unwrap();
+            assert_eq!(review_stamps(root).unwrap(), stamps);
+        }));
+        assert!(remaining.project_revision.is_empty());
+        let app = crate::host::ServiceState::with_storage(
+            temp.path().join("data"), temp.path().join("cache"), temp.path().join("resources"),
+        );
+        let error = apply_agent_workspace(
+            app, remaining.session.project_root, remaining.session.session_id, vec![],
+            Some(remaining.source_revision), Some(remaining.project_revision), false,
+        ).unwrap_err();
+        assert!(error.starts_with("project_changed:"), "{error}");
     }
 
     #[test]
@@ -3149,6 +3215,20 @@ mod tests {
         .unwrap();
         assert_eq!(restored.tab_id, "recovered-tab");
         assert_eq!(load_session(&dir).unwrap().tab_id, "recovered-tab");
+    }
+
+    #[test]
+    fn text_above_editor_limit_stays_in_history_for_whole_file_review() {
+        let project = TempDir::new().unwrap();
+        let workspaces = TempDir::new().unwrap();
+        fs::write(project.path().join("main.tex"), "original").unwrap();
+        let session = prepare(&project, &workspaces, vec![]);
+        let dir = session_dir(workspaces.path(), &session.session_id).unwrap();
+        let candidate = Path::new(&session.candidate_root).join("main.tex");
+        fs::write(candidate, vec![b'x'; 5 * 1024 * 1024]).unwrap();
+        let change = serialize_change(&dir, &session, &reconcile_records(&dir).unwrap()[0]).unwrap();
+        assert!(!change.outside_history && !change.requires_explicit_review);
+        assert!(change.binary && change.old_content.is_none() && change.new_content.is_none());
     }
 
     #[test]

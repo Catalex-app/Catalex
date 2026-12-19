@@ -1,6 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -63,6 +70,18 @@ async function openHarness(page: Page, initialText = "80%") {
           isDirectory: entry.isDirectory(),
           isFile: entry.isFile(),
         }));
+      }
+      if (command === "plugin:fs|stat") {
+        if (!path.startsWith(`${root}/`) && path !== root)
+          throw new Error("Outside test repository");
+        const info = await stat(path);
+        return {
+          isFile: info.isFile(),
+          isDirectory: info.isDirectory(),
+          isSymlink: info.isSymbolicLink(),
+          size: info.size,
+          mtime: info.mtime.toISOString(),
+        };
       }
       if (command === "plugin:fs|read_text_file") {
         if (!path.startsWith(`${root}/`)) return [];

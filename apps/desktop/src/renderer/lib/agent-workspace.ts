@@ -246,7 +246,9 @@ export function applyAgentWorkspace(
       decisions,
       ...(automatic ? { automatic } : {}),
       ...(expectedSourceRevision ? { expectedSourceRevision } : {}),
-      ...(expectedProjectRevision ? { expectedProjectRevision } : {}),
+      ...(expectedProjectRevision !== undefined
+        ? { expectedProjectRevision }
+        : {}),
     }),
   );
 }

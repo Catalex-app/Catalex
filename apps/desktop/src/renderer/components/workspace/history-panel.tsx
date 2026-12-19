@@ -13,6 +13,7 @@ import { invoke } from "@/lib/desktop/core";
 import { Hint } from "@/components/ui/tooltip";
 import { useEffect, useRef, useState, useCallback } from "react";
 import {
+  ChevronDownIcon,
   HistoryIcon,
   LoaderIcon,
   TagIcon,
@@ -46,6 +47,7 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { Progress } from "@/components/ui/progress";
 
 import {
   Select,
@@ -137,6 +139,15 @@ export function HistoryPanel({
   const [managementDialogOpen, setManagementDialogOpen] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [pendingLimit, setPendingLimit] = useState<number | null>(null);
+
+  const [excludedExpanded, setExcludedExpanded] = useState(false);
+  const excludedFileCount = storageInfo?.excludedFileCount ?? 0;
+  const managementVisible =
+    managementDialogOpen && !confirmingClear && pendingLimit === null;
+
+  useEffect(() => {
+    setExcludedExpanded(false);
+  }, [managementVisible, projectRoot]);
 
   // Init history when project opens
   useEffect(() => {
@@ -409,11 +420,11 @@ export function HistoryPanel({
       </Dialog>
 
       <Dialog
-        open={managementDialogOpen && !confirmingClear && pendingLimit === null}
+        open={managementVisible}
         onOpenChange={handleManagementDialogChange}
       >
         <DialogContent
-          className="sm:max-w-md"
+          className="max-h-[calc(100svh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-md"
           aria-describedby={undefined}
           onCloseAutoFocus={(event) => {
             if (confirmingClear || pendingLimit !== null)
@@ -438,7 +449,7 @@ export function HistoryPanel({
             </div>
           </DialogHeader>
 
-          <div className="space-y-4">
+          <div className="-m-1 min-h-0 space-y-4 overflow-y-auto p-1 [scrollbar-width:none]">
             <div>
               <div className="flex items-center justify-between gap-3 text-sm">
                 <span className="font-medium">Storage used</span>
@@ -451,60 +462,20 @@ export function HistoryPanel({
                       )}`}
                 </span>
               </div>
-              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
-                <div
-                  className="h-full rounded-full bg-primary transition-[width]"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      storageInfo && storageInfo.limitBytes > 0
-                        ? (storageInfo.usageBytes / storageInfo.limitBytes) *
-                            100
-                        : 0,
-                    )}%`,
-                  }}
-                />
-              </div>
+              <Progress
+                className="mt-2 h-1.5 bg-background ring-1 ring-border/60 ring-inset dark:bg-muted"
+                value={Math.min(
+                  100,
+                  storageInfo && storageInfo.limitBytes > 0
+                    ? (storageInfo.usageBytes / storageInfo.limitBytes) * 100
+                    : 0,
+                )}
+              />
               <div className="mt-2 text-muted-foreground text-xs">
                 {storageInfo
                   ? `${storageInfo.snapshotCount} snapshot${storageInfo.snapshotCount === 1 ? "" : "s"}`
                   : "Snapshot count unavailable"}
               </div>
-              {storageInfo?.fileSizeLimitBytes && (
-                <div className="mt-1 text-muted-foreground text-xs">
-                  {storageInfo.excludedFileCount ? (
-                    <details>
-                      <summary className="cursor-pointer hover:text-foreground">
-                        {storageInfo.excludedFileCount}{" "}
-                        {storageInfo.excludedFileCount === 1 ? "file" : "files"}{" "}
-                        over {formatBytes(storageInfo.fileSizeLimitBytes)}{" "}
-                        outside History ·{" "}
-                        {formatBytes(storageInfo.excludedTotalBytes ?? 0)}
-                      </summary>
-                      <ul className="mt-1 max-h-28 space-y-1 overflow-y-auto rounded-md bg-muted/50 px-2 py-1.5">
-                        {storageInfo.excludedFiles?.map(
-                          ({ path, sizeBytes }) => (
-                            <li
-                              className="flex justify-between gap-3"
-                              key={path}
-                            >
-                              <span className="min-w-0 break-all">{path}</span>
-                              <span className="shrink-0 tabular-nums">
-                                {formatBytes(sizeBytes)}
-                              </span>
-                            </li>
-                          ),
-                        )}
-                      </ul>
-                    </details>
-                  ) : (
-                    <>
-                      Files over {formatBytes(storageInfo.fileSizeLimitBytes)}{" "}
-                      stay outside History.
-                    </>
-                  )}
-                </div>
-              )}
             </div>
 
             <div className="flex items-center justify-between gap-4">
@@ -538,6 +509,58 @@ export function HistoryPanel({
               </Select>
             </div>
 
+            {!!storageInfo?.fileSizeLimitBytes && (
+              <div>
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div className="font-medium text-sm">
+                      Files over {formatBytes(storageInfo.fileSizeLimitBytes)}
+                    </div>
+                    <div className="text-muted-foreground text-xs">
+                      Not saved in automatic history.
+                    </div>
+                  </div>
+                  {excludedFileCount > 0 ? (
+                    <Button
+                      variant="ghost"
+                      className="h-8 shrink-0 gap-2 rounded-lg px-1 font-normal"
+                      aria-expanded={excludedExpanded}
+                      aria-controls="history-excluded-files"
+                      onClick={() => setExcludedExpanded(!excludedExpanded)}
+                    >
+                      <span className="shrink-0 text-right font-mono text-xs tabular-nums">
+                        {excludedFileCount}{" "}
+                        {excludedFileCount === 1 ? "file" : "files"} ·{" "}
+                        {formatBytes(storageInfo.excludedTotalBytes ?? 0)}
+                      </span>
+                      <ChevronDownIcon
+                        className={`size-3.5 transition-transform ${excludedExpanded ? "rotate-180" : ""}`}
+                      />
+                    </Button>
+                  ) : (
+                    <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
+                      0 files
+                    </span>
+                  )}
+                </div>
+                {excludedExpanded && excludedFileCount > 0 && (
+                  <ul
+                    id="history-excluded-files"
+                    className="app-scrollbar mt-2 max-h-28 space-y-1 overflow-y-auto rounded-lg border border-border/60 bg-background/70 px-2.5 py-2 text-muted-foreground text-xs dark:bg-muted/70"
+                  >
+                    {storageInfo.excludedFiles?.map(({ path, sizeBytes }) => (
+                      <li className="flex justify-between gap-3" key={path}>
+                        <span className="min-w-0 break-all">{path}</span>
+                        <span className="shrink-0 tabular-nums">
+                          {formatBytes(sizeBytes)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
             {managementError && (
               <div
                 role="alert"
@@ -547,38 +570,36 @@ export function HistoryPanel({
                 <span>{managementError}</span>
               </div>
             )}
-
-            <div className="border-t pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="w-auto shrink-0"
-                  onClick={() =>
-                    void invoke("open_settings_window", {
-                      section: "storage",
-                    }).catch((error) =>
-                      useHistoryStore.setState({
-                        managementError: String(error),
-                      }),
-                    )
-                  }
-                >
-                  <HardDriveIcon className="size-3.5" />
-                  Manage all projects
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="w-auto shrink-0 text-destructive hover:text-destructive"
-                  onClick={() => setConfirmingClear(true)}
-                >
-                  <Trash2Icon className="size-3.5" />
-                  Clear history
-                </Button>
-              </div>
-            </div>
           </div>
+
+          <DialogFooter className="flex-row flex-wrap items-center justify-between gap-2 border-t pt-4 sm:justify-between">
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-auto shrink-0"
+              onClick={() =>
+                void invoke("open_settings_window", {
+                  section: "storage",
+                }).catch((error) =>
+                  useHistoryStore.setState({
+                    managementError: String(error),
+                  }),
+                )
+              }
+            >
+              <HardDriveIcon className="size-3.5" />
+              Manage all projects
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="w-auto shrink-0 text-destructive hover:text-destructive"
+              onClick={() => setConfirmingClear(true)}
+            >
+              <Trash2Icon className="size-3.5" />
+              Clear history
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
       <Dialog

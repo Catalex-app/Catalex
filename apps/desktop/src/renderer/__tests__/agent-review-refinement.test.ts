@@ -564,6 +564,13 @@ describe("review refinement lifecycle", () => {
 
   it("keeps the draft review and does not resume when saving fails", async () => {
     await openReview();
+    useDocumentStore.setState({
+      files: files().map((file) =>
+        file.id === "pending.tex"
+          ? { ...file, content: "Edited pending", isDirty: true }
+          : file,
+      ),
+    });
     vi.mocked(writeTexFileContent).mockRejectedValueOnce(
       new Error("Disk full"),
     );
@@ -624,6 +631,13 @@ describe("review feedback send integration", () => {
 
   it("does not consume feedback or add a user message when draft saving fails", async () => {
     await openReview();
+    useDocumentStore.setState({
+      files: files().map((file) =>
+        file.id === "pending.tex"
+          ? { ...file, content: "Edited pending", isDirty: true }
+          : file,
+      ),
+    });
     vi.mocked(writeTexFileContent).mockRejectedValueOnce(
       new Error("Disk full"),
     );
@@ -646,6 +660,13 @@ describe("review feedback send integration", () => {
 
   it("serializes double sends during the asynchronous draft save", async () => {
     await openReview();
+    useDocumentStore.setState({
+      files: files().map((file) =>
+        file.id === "pending.tex"
+          ? { ...file, content: "Edited pending", isDirty: true }
+          : file,
+      ),
+    });
     let release!: () => void;
     const saving = new Promise<void>((resolve) => {
       release = resolve;

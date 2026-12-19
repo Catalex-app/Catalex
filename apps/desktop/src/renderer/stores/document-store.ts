@@ -33,6 +33,7 @@ import {
   createDirectory,
   join,
   LARGE_FILE_THRESHOLD,
+  MAX_TEXT_FILE_BYTES,
   TextFileTooLarge,
   type ProjectFileType,
   exists,
@@ -2239,6 +2240,11 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       start.files.map((file) => [file.relativePath, file]),
     );
     const observed = new Map<string, string | null>();
+    const tooLarge = new Map<string, number>();
+    const updatedSizes = new Map<string, number>();
+    for (const { relativePath, fileSize } of tree?.files ?? []) {
+      if (fileSize > 0) updatedSizes.set(relativePath, fileSize);
+    }
     const images = new Map<string, string>();
     const pdfTimes = new Map<string, number>();
     // Wait for our own writes before reading their notifications.
@@ -2249,13 +2255,21 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
           (file) =>
             !selected ||
             selected.has(file.relativePath) ||
-            (diskPaths && !diskPaths.has(file.relativePath)),
+            (diskPaths && !diskPaths.has(file.relativePath)) ||
+            (updatedSizes.has(file.relativePath) &&
+              updatedSizes.get(file.relativePath) !== file.fileSize),
         )
         .map(async (file) => {
           try {
             if (!(await exists(file.absolutePath))) {
               observed.set(file.relativePath, null);
             } else if (file.content !== undefined && !file.isBinary) {
+              if ((file.fileSize ?? 0) > MAX_TEXT_FILE_BYTES) {
+                updatedSizes.set(
+                  file.relativePath,
+                  (await stat(file.absolutePath)).size,
+                );
+              }
               observed.set(
                 file.relativePath,
                 await readTexFileContent(file.absolutePath),
@@ -2268,8 +2282,27 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
             } else if (file.type === "pdf") {
               const info = await stat(file.absolutePath);
               pdfTimes.set(file.relativePath, info.mtime?.getTime() ?? 0);
+            } else if (!file.isBinary && file.type !== "image") {
+              const { size } = await stat(file.absolutePath);
+              updatedSizes.set(file.relativePath, size);
+              if (
+                size <= MAX_TEXT_FILE_BYTES &&
+                (size <= LARGE_FILE_THRESHOLD ||
+                  file.type === "tex" ||
+                  file.type === "bib" ||
+                  file.type === "style")
+              ) {
+                observed.set(
+                  file.relativePath,
+                  await readTexFileContent(file.absolutePath),
+                );
+              }
             }
           } catch (error) {
+            if (error instanceof TextFileTooLarge) {
+              tooLarge.set(file.relativePath, error.size);
+              return;
+            }
             // A locked or partially replaced file is not evidence of deletion.
             log.debug("External file read deferred", {
               path: file.relativePath,
@@ -2286,8 +2319,31 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       generation !== gitOperationGeneration
     )
       return;
+    const warnings: string[] = [];
     set((state) => {
-      let files = state.files.flatMap((file) => {
+      let files = state.files.flatMap((current) => {
+        const path = current.relativePath;
+        const oversized = tooLarge.get(path);
+        const size = oversized ?? updatedSizes.get(path);
+        const file =
+          size !== undefined && size !== current.fileSize
+            ? { ...current, fileSize: size }
+            : current;
+        if (oversized !== undefined) {
+          if (file.isDirty) {
+            if ((current.fileSize ?? 0) <= MAX_TEXT_FILE_BYTES)
+              warnings.push(path);
+            return [file];
+          }
+          return [
+            {
+              ...file,
+              content: undefined,
+              diskContent: undefined,
+              externalChange: undefined,
+            },
+          ];
+        }
         if (observed.has(file.relativePath)) {
           const disk = observed.get(file.relativePath)!;
           const initial = initialFiles.get(file.relativePath);
@@ -2304,6 +2360,15 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
             (!state.openFileIds.includes(file.id) || file.content === undefined)
           )
             return [];
+          if (disk !== null && file.content === undefined && !file.isDirty)
+            return [
+              {
+                ...file,
+                content: normalizeDocumentText(disk),
+                diskContent: disk,
+                externalChange: undefined,
+              },
+            ];
           return [reconcileFile(file, disk)];
         }
         const diskModifiedAt = pdfTimes.get(file.relativePath);
@@ -2346,6 +2411,10 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         contentGeneration: state.contentGeneration + Number(changed),
       };
     });
+    for (const path of warnings)
+      toast.warning(
+        `${path} is now too large to reload. Your unsaved edits are still open.`,
+      );
   },
 
   resolveExternalFile: async (id, changeId, content) => {

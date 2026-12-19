@@ -230,7 +230,7 @@ test("pending AI review survives Home navigation and an app reload", async ({
   expect(resolvedAfterReopen).toBe(0);
 });
 
-test("ignored files hide Git line markers while untracked files keep them", async ({
+test("ignored and unavailable Git baselines hide line markers while untracked files keep them", async ({
   page,
 }) => {
   await page.goto("/?debug=editor-diff&deferDiff=1&gitHead=ignored", {
@@ -257,6 +257,14 @@ test("ignored files hide Git line markers while untracked files keep them", asyn
     path: "test-results/editor-untracked-file-gutter.png",
     fullPage: true,
   });
+
+  await page.evaluate(() => {
+    const url = new URL(location.href);
+    url.searchParams.set("gitHead", "unavailable");
+    history.replaceState(null, "", url);
+    window.dispatchEvent(new Event("catalex:git-stats-refresh"));
+  });
+  await expect(editor.locator(".cm-gitChangeGutter")).toHaveCount(0);
 });
 
 test("a narrow two-way Git review keeps its navigator with the title", async ({

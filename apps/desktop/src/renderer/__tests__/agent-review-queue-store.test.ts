@@ -13,6 +13,7 @@ import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useHistoryStore } from "@/stores/history-store";
 import { useDocumentStore } from "@/stores/document-store";
 import { useProposedChangesStore } from "@/stores/proposed-changes-store";
+import { applyAgentWorkspace } from "@/lib/agent-workspace";
 import type {
   AgentWorkspacePreview,
   AgentWorkspaceSession,
@@ -123,6 +124,57 @@ beforeEach(() => {
 });
 
 describe("agent draft queue", () => {
+  it.each([
+    false,
+    true,
+  ])("preserves a new CRLF candidate during refinement (edited: %s)", async (edited) => {
+    const draft = preview("a");
+    draft.changes[0] = {
+      ...draft.changes[0],
+      kind: "added",
+      oldFilePath: null,
+      oldContent: null,
+      newContent: "first\r\nsecond\r\n",
+    };
+    draft.currentContents = {};
+    draft.mergedContents = {};
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "preview_agent_workspace") return draft;
+      if (command === "resume_agent_workspace")
+        return { ...draft.session, status: "active" };
+    });
+    const write = vi
+      .spyOn(projectFiles, "writeTexFileContent")
+      .mockResolvedValue();
+    try {
+      useAgentChatStore.setState({ activeTabId: "a" });
+      const queue = useAgentReviewQueueStore.getState();
+      await queue.enqueue(draft.session);
+      useDocumentStore.setState({
+        files: [
+          {
+            id: "main.tex",
+            name: "main.tex",
+            relativePath: "main.tex",
+            absolutePath: "/a/candidate/main.tex",
+            type: "tex",
+            content: edited ? "first\nedited\n" : "first\nsecond\n",
+            isDirty: edited,
+          },
+        ],
+      });
+      await queue.beginRefinement("a");
+      if (edited)
+        expect(write).toHaveBeenCalledExactlyOnceWith(
+          "/a/candidate/main.tex",
+          "first\r\nedited\r\n",
+        );
+      else expect(write).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it("keeps large files pending after Accept All and submits a revision-bound whole-file decision", async () => {
     const draft = { ...session("a"), mode: "edit" as const, version: 3 };
     const large = {
@@ -211,6 +263,42 @@ describe("agent draft queue", () => {
       expect.anything(),
     );
   });
+  it("interrupts review on an empty revision and forwards it to the apply guard", async () => {
+    const draft = { ...preview("a"), projectRevision: "" };
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "preview_agent_workspace") return draft;
+      if (command === "review_project_state")
+        return { revision: "current", gitPending: false };
+      if (command === "apply_agent_workspace")
+        throw new Error("project_changed: stale review");
+    });
+    const queue = useAgentReviewQueueStore.getState();
+    await queue.enqueue(draft.session);
+    expect(await queue.checkProject("a")).toBe(true);
+    expect(useAgentReviewQueueStore.getState().entries[0].interrupted).toBe(
+      true,
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "apply_agent_workspace",
+      expect.anything(),
+    );
+
+    // A direct apply must still send the sentinel to the backend.
+    await expect(
+      applyAgentWorkspace(
+        "/project",
+        "a",
+        [],
+        draft.sourceRevision,
+        draft.projectRevision,
+      ),
+    ).rejects.toThrow("project_changed:");
+    expect(invoke).toHaveBeenCalledWith(
+      "apply_agent_workspace",
+      expect.objectContaining({ expectedProjectRevision: "" }),
+    );
+  });
+
   it("interrupts a changed project without applying, discarding, or advancing the draft", async () => {
     const checked = { ...preview("a"), projectRevision: "before" };
     vi.mocked(invoke).mockImplementation(async (command) => {

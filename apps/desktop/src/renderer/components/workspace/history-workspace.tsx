@@ -1106,9 +1106,18 @@ function HistoryStage({
                       ) : null;
                     if (excluded.has(file.relativePath))
                       return (
-                        <span className="shrink-0 text-[10px] text-muted-foreground">
-                          Outside
-                        </span>
+                        <Hint
+                          onPointerMove={(event) => event.stopPropagation()}
+                          content={
+                            preview?.fileSizeLimitBytes
+                              ? `Over ${formatBytes(preview.fileSizeLimitBytes)} — not saved in History and left unchanged on restore.`
+                              : "Not saved in History and left unchanged on restore."
+                          }
+                        >
+                          <span className="text-[10px] text-muted-foreground">
+                            Skipped
+                          </span>
+                        </Hint>
                       );
                     if (
                       currentAssets.some(

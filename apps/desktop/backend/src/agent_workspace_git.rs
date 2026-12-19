@@ -1471,11 +1471,16 @@ pub(super) fn prepare_reviewed_settlement(
             changed_paths.insert(path.clone());
         }
         if let (Some(path), None) = (&operation.write_path, &operation.write_bytes) {
-            let file = candidate_before
+            let mut file = candidate_before
                 .get(path)
                 .cloned()
                 .flatten()
                 .ok_or("Missing reviewed candidate")?;
+            if let Some(existing) = before.get(path).and_then(Option::as_ref).and_then(StoredFile::mode) {
+                match &mut file {
+                    StoredFile::Git { mode, .. } | StoredFile::Staged { mode, .. } => *mode = Some(existing),
+                }
+            }
             after.insert(path.clone(), Some(file));
             changed_paths.insert(path.clone());
         }
@@ -3728,6 +3733,31 @@ mod tests {
         assert!(!dir.join(SETTLEMENT).exists());
         assert!(!dir.join("rollback").exists());
         assert_eq!(changes(&dir).unwrap().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accepting_large_files_preserves_existing_modes_and_uses_new_file_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = TempDir::new().unwrap();
+        let store = TempDir::new().unwrap();
+        let source = project.path().join("existing");
+        large(&source, 1);
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
+        let session = start(&project, &store);
+        let dir = store.path().join(&session.session_id);
+        for (name, seed) in [("existing", 2), ("added", 3)] {
+            let path = dir.join("candidate").join(name);
+            large(&path, seed);
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        prepare_review(&dir, &session, &[("existing", true), ("added", true)], None);
+        apply_settlement_files(&dir).unwrap();
+        load_session(&dir).unwrap();
+        assert_eq!(fs::read(&source).unwrap()[0], 2);
+        assert_eq!(fs::metadata(source).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_eq!(file_mode(&project.path().join("added")).unwrap(), 0o100755);
     }
 
     #[cfg(unix)]
