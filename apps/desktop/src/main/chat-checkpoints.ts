@@ -375,6 +375,10 @@ async function writeSharedChat(
   if (typeof id !== "string" || !/^[a-zA-Z0-9_-]+$/.test(id))
     throw new Error("Invalid shared session ID.");
   const now = Math.floor(Date.now() / 1000);
+  const models =
+    tab.modelSelection && typeof tab.modelSelection === "object"
+      ? (tab.modelSelection as Record<string, unknown>)
+      : state;
   const metadata = {
     id,
     title: tab.title || "New Chat",
@@ -385,9 +389,9 @@ async function writeSharedChat(
     ),
     archived: previous?.archived ?? Boolean(tab.archived),
     last_provider: tab.provider,
-    last_claude_model: state.selectedClaudeModel ?? null,
-    last_codex_model: state.selectedCodexModel ?? null,
-    last_pi_model: state.selectedPiModel ?? null,
+    last_claude_model: models.selectedClaudeModel ?? null,
+    last_codex_model: models.selectedCodexModel ?? null,
+    last_pi_model: models.selectedPiModel ?? null,
     provider_session_ids: tab.providerSessionIds ?? {},
     provider_sync_cursors: tab.providerSyncCursors ?? {},
     reviewStage: tab.reviewStage,

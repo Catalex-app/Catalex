@@ -267,6 +267,9 @@ test("Storage supports empty inventory, errors, search, and project budget chang
   await project.getByRole("combobox").click();
   await page.getByRole("option", { name: "500.0 MB", exact: true }).click();
   await expect(project.getByRole("combobox")).toHaveText("500.0 MB");
+  await expect(
+    page.getByText("History budget saved. Cleanup runs on the next snapshot."),
+  ).toBeVisible();
   await project.getByRole("button", { name: "Remove stored data…" }).click();
   await page
     .getByRole("dialog")

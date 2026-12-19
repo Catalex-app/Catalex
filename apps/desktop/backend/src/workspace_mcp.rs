@@ -768,7 +768,7 @@ pub(crate) mod tests {
             target_path: "appendix.tex".into(),
             backend: crate::latex::CompilerBackend::Latexmk,
             engine: crate::latex::TexEngine::XeLaTeX,
-            auto_engine: false,
+            auto_engine: false, installation: None,
             root_folder: String::new(), main_file_chosen: false };
         let second = connection
             .begin_turn("/draft-b".into(), Some(context.clone()))

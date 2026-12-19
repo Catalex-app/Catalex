@@ -28,6 +28,12 @@ Much better support for large projects, along with a round of smaller fixes to m
 - Comment range handles: Handles stay in place across editor updates instead of briefly disappearing and turning drags into text selections.
 - Tooltips: Shared hover tooltips are now click-through so they never swallow clicks on nearby buttons or tabs.
 
+**Agents and settings**
+
+- Antigravity permissions and models: Default **Approve for me** now auto-approves Catalex's own tools without needing to toggle the permission picker first; blank model selections display **CLI default**, and unavailable saved models prompt you to choose an available model instead of silently falling back.
+- Multi-tab chat isolation and live defaults: Queued prompts, `/compact`, forked chats, paused chat restores, and saved session metadata keep each tab's own model and effort settings; paused drafts keep their **This draft** writing-mode label visible while typing follow-ups; changing default provider, model, or thinking level in Settings updates open unsent new chats immediately.
+- Verification and storage details: Agent LaTeX verification now uses the LaTeX installation selected in Settings, and closed-project History budget notifications accurately state that cleanup runs on the next snapshot.
+
 ## [0.5.1]
 
 ### TL;DR

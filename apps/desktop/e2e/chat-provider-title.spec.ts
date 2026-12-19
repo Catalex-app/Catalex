@@ -835,25 +835,33 @@ test("Antigravity is opt-in and labels the selected model in Full chat", async (
       ],
     });
   }, models);
-  await pane.getByRole("button", { name: /Model settings/ }).click();
+  const modelTrigger = pane.getByRole("button", { name: /Model settings/ });
+  const send = pane.locator("[data-composer-submit]:visible");
+  const draft = pane.locator("[data-chat-composer-input]:visible");
+  await modelTrigger.click();
   await page
     .getByRole("group", { name: "Provider", exact: true })
     .getByRole("button", { name: "Antigravity", exact: true })
     .click();
+  await draft.fill("Test model");
   await setAntigravityModel(retiredModel);
+  await expect(draft).toHaveValue("Test model");
+  await expect(modelTrigger).toHaveText("Choose a model");
+  await expect(send).toBeDisabled();
+  await saveEvidence(page, test.info().outputPath("unavailable-model.png"));
   await expect(
-    page.getByRole("button", {
-      name: `${retiredModel} (saved default)`,
-      exact: true,
-    }),
-  ).toHaveClass(/bg-accent/);
+    page.getByRole("button", { name: new RegExp(retiredModel) }),
+  ).toHaveCount(0);
   await expect.poll(savedAntigravityModel).toBe(retiredModel);
   await setAntigravityModel("");
+  await expect(modelTrigger).toHaveText("CLI default");
+  await expect(send).toBeEnabled();
   const model = page.getByRole("button", {
     name: "Gemini Fixture",
     exact: true,
   });
-  await expect(model).toHaveClass(/bg-accent/);
+  await expect(model).not.toHaveClass(/(?:^|\s)bg-accent(?:\s|$)/);
+  await saveEvidence(page, test.info().outputPath("cli-default.png"));
   const effort = page.getByRole("group", { name: "Effort" });
   await expect(effort.locator('[aria-pressed="true"]')).toHaveCount(0);
   await expect.poll(savedAntigravityModel).toBe("");
@@ -1043,6 +1051,11 @@ test("provider and writing permissions share one menu and a paused draft shows i
   await expect(
     pane.getByText("This draft: Auto-apply", { exact: true }),
   ).toBeVisible();
+  const followUp = pane.locator("[data-chat-composer-input]:visible");
+  await followUp.fill("Keep working on this draft");
+  await expect(
+    pane.getByText("This draft: Auto-apply", { exact: true }),
+  ).toBeVisible();
   await button.click();
   const agent = page.getByRole("group", {
     name: "Agent permission",
@@ -1144,6 +1157,25 @@ test("provider and writing permissions share one menu and a paused draft shows i
     "Available in a new chat. Codex keeps this chat’s approval setting.",
   );
   await saveEvidence(page, test.info().outputPath("permission-menu.png"));
+  await page.keyboard.press("Escape");
+  await page.evaluate(async () => {
+    const { useAgentChatStore } = await import(
+      performance
+        .getEntriesByType("resource")
+        .find(({ name }) =>
+          new URL(name).pathname.endsWith("/agent-chat-store.ts"),
+        )!.name
+    );
+    const state = useAgentChatStore.getState();
+    const tab = state.tabs.find(
+      (item: { id: string }) => item.id === state.activeTabId,
+    );
+    state._setAgentWorkspace(tab.id, { ...tab.agentWorkspace, mode: "ask" });
+  });
+  await expect(followUp).toHaveValue("Keep working on this draft");
+  await expect(
+    pane.getByText("This draft: Need approval", { exact: true }),
+  ).toBeVisible();
 });
 
 test("the composer overlaps permission icons at both widths and lists Pi last", async ({

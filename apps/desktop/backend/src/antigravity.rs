@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 pub struct AntigravityProcessState {
     turns: Mutex<HashMap<(String, String), Arc<Turn>>>,
     mode_notices: Mutex<HashSet<String>>,
+    model_notices: Mutex<HashSet<(String, String)>>,
 }
 
 struct Turn {
@@ -429,7 +430,7 @@ async fn configure_model(
     session: &str,
     value: Option<&str>,
     config: &mut Value,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     if let Some(value) = value.filter(|value| !value.is_empty()) {
         if let Some(option) = config["configOptions"]
             .as_array()
@@ -439,8 +440,19 @@ async fn configure_model(
             // `agy models` also lists model IDs with an explicit thinking level.
             let offered_variant = value.rsplit_once('-').is_some_and(|(id, level)|
                 matches!(level, "low" | "medium" | "high" | "xhigh" | "max") && offered(id));
-            if option["currentValue"] != value && (offered(value) || offered_variant)
-            {
+            if !offered(value) && !offered_variant {
+                if !select_values(option).any(|item| item["value"].is_string()) {
+                    return Ok(None);
+                }
+                let fallback = option["currentValue"].as_str()
+                    .filter(|current| !current.is_empty())
+                    .map(|current| format!(r#""{current}""#))
+                    .unwrap_or_else(|| "the CLI default model".into());
+                return Ok(Some(format!(
+                    r#"Antigravity model "{value}" is unavailable. Using {fallback} for this turn."#
+                )));
+            }
+            if option["currentValue"] != value {
                 *config = acp
                     .request(
                         "session/set_config_option",
@@ -452,7 +464,7 @@ async fn configure_model(
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn reply(row: &Value, selection: Option<&Value>) -> Value {
@@ -636,7 +648,7 @@ async fn run_turn(
         .ok_or("Antigravity did not open a session.")?;
     *turn.session.lock().unwrap() = Some(session.into());
     options(window, &args.tab_id, &config);
-    configure_model(acp, session, args.model.as_deref(), &mut config).await?;
+    let model_notice = configure_model(acp, session, args.model.as_deref(), &mut config).await?;
     let (prompt, permission_mode) = match operation {
         Operation::Compact => {
             acp.require_compact(session).await?;
@@ -656,7 +668,7 @@ async fn run_turn(
     } else {
         false
     };
-    let auto_approval_server = (permission_mode == Some("auto") && !mode_rejected)
+    let auto_approval_server = (mode == Some("auto") && !mode_rejected)
         .then_some(workspace_server);
     options(window, &args.tab_id, &config);
     let id = acp
@@ -673,6 +685,14 @@ async fn run_turn(
         &args.tab_id,
         json!({"sessionId":session}),
     );
+    if let (Some(text), Some(model)) = (model_notice, &args.model) {
+        let key = (session.to_owned(), model.clone());
+        if window.service.antigravity.model_notices.lock().await.insert(key) {
+            output(window, "antigravity-activity", &args.tab_id, json!({
+                "kind":"text_delta", "item_id":uuid::Uuid::new_v4().to_string(), "text":text
+            }));
+        }
+    }
     if mode_rejected && window.service.antigravity.mode_notices.lock().await.insert(session.into()) {
         output(window, "antigravity-activity", &args.tab_id, json!({
             "kind":"text_delta", "item_id":uuid::Uuid::new_v4().to_string(),
@@ -908,6 +928,13 @@ mod tests {
             assert!(output.status.success(), "ACP fixture subprocess failed");
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert_eq!(stdout.matches("Antigravity rejected the selected permission.").count(), 1);
+            let notices: Vec<_> = stdout.lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|row| row["event"] == "antigravity-activity" && row["payload"]["kind"] == "text_delta")
+                .filter_map(|row| row["payload"]["text"].as_str().map(str::to_owned))
+                .filter(|text| text.starts_with("Antigravity model "))
+                .collect();
+            assert_eq!(notices, [r#"Antigravity model "no-longer-offered" is unavailable. Using "offered" for this turn."#]);
             let mut usage = stdout.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
                 .filter(|row| row["event"] == "antigravity-usage").peekable();
             assert!(usage.peek().is_some());
@@ -942,7 +969,10 @@ while IFS= read -r line; do
     *'"method":"session/resume"'*)
       case "$PWD" in */second|*/approved) ;; *) exit 16;; esac
       case "$line" in *'"sessionId":"same-session"'*) ;; *) exit 17;; esac
-      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[]}}' ;;
+      case "$PWD" in
+        */approved) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"category":"model","id":"model","currentValue":"offered","options":[{"value":"offered","name":"Offered"}]}]}}' ;;
+        *) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[]}}' ;;
+      esac ;;
     *'"method":"session/set_mode"'*)
       case "$line" in
         *'"modeId":"auto"'*)
@@ -1042,6 +1072,13 @@ done
             ("second", "default", "workspace", true),
             ("second", "accept-edits", "workspace", true),
             ("second", "cli", "workspace", true),
+            ("approved", "untouched", "workspace", false),
+            ("approved", "untouched", "lazy", false),
+            ("second", "untouched", "workspace", true),
+            ("second", "untouched", "lazy", true),
+            ("approved", "untouched", "third-party", true),
+            ("approved", "untouched", "unknown", true),
+            ("approved", "untouched", "lazy-unknown", true),
             ("approved", "auto", "workspace", false),
             ("approved", "auto", "lazy", false),
             ("approved", "default", "lazy", true),
@@ -1066,10 +1103,11 @@ done
                 session_id: (draft != "first").then(|| "same-session".into()),
                 tab_id: "tab".into(),
                 model: Some("no-longer-offered".into()),
-                permission: Some(mode.into()),
+                permission: (mode != "untouched").then(|| mode.into()),
                 compile_context: None,
             };
-            let operation = Operation::Prompt(format!("Fixture prompt {mode} {tool}"));
+            let expected_mode = args.permission.as_deref().unwrap_or("auto");
+            let operation = Operation::Prompt(format!("Fixture prompt {expected_mode} {tool}"));
             let turn = Turn {
                 session: std::sync::Mutex::new(args.session_id.clone()),
                 cancel: CancellationToken::new(),

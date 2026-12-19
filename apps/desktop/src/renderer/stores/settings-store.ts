@@ -116,11 +116,21 @@ function isCodexExplicitPolicy(value: unknown): value is CodexExplicitPolicy {
   return value === "never" || value === "on-request";
 }
 
+export function effectiveAgentPermission(
+  permissions: AgentPermissions,
+  provider: PermissionProvider,
+): string {
+  return permissions[provider] ?? (provider === "codex" ? "never" : "auto");
+}
+
 export function codexPermissionForThread(
   settings: Pick<SettingsState, "agentPermissions" | "codexExplicitPolicies">,
   threadId: string | null | undefined,
 ): string {
-  const permission = settings.agentPermissions.codex ?? "never";
+  const permission = effectiveAgentPermission(
+    settings.agentPermissions,
+    "codex",
+  );
   return permission === "cli" && threadId
     ? (settings.codexExplicitPolicies[threadId] ?? permission)
     : permission;

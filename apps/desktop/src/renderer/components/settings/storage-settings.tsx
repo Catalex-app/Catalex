@@ -615,7 +615,7 @@ export function StorageSettings() {
                         void action(
                           "desktop:storage:limit",
                           { projectId: project.id, bytes: Number(value) },
-                          "History budget saved. Cleanup runs when the project is reopened.",
+                          "History budget saved. Cleanup runs on the next snapshot.",
                         )
                       }
                     >

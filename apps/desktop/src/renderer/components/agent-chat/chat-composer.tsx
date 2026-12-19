@@ -18,7 +18,6 @@ import {
   findAntigravityModel,
   groupAntigravityModels,
   pickAntigravityModel,
-  savedAntigravityModelLabel,
   selectAntigravityModel,
 } from "@/lib/antigravity-models";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
@@ -59,6 +58,7 @@ import {
   AGENT_CLI_PERMISSION_OPTION,
   AGENT_PERMISSION_OPTIONS,
   codexPermissionForThread,
+  effectiveAgentPermission,
   useSettingsStore,
 } from "@/stores/settings-store";
 import { ChatErrorPanel } from "./chat-error-panel";
@@ -596,29 +596,24 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   );
   const antigravityModel = useSettingsStore((s) => s.antigravityModel);
   const isAntigravity = selectedProvider === "antigravity";
-  const agyModels = antigravity.options.find(
-    (option) => option.category === "model",
-  );
   const agyGroups = useMemo(
     () => groupAntigravityModels(antigravity.models),
     [antigravity.models],
   );
   const { group: agyGroup, effort: agyEffort } = findAntigravityModel(
     agyGroups,
-    antigravityModel || agyModels?.currentValue || "",
+    antigravityModel,
   );
   const agyModelOptions = agyGroups.map(({ value, label }) => ({
     id: value,
     name: label,
   }));
   const agySelectedId = agyGroup?.value ?? antigravityModel;
-  const agySavedLabel =
-    antigravityModel && !agyGroup
-      ? savedAntigravityModelLabel(antigravityModel)
-      : undefined;
-  if (agySavedLabel) {
-    agyModelOptions.unshift({ id: antigravityModel, name: agySavedLabel });
-  }
+  const agyModelUnavailable =
+    antigravity.status === "ready" &&
+    agyGroups.length > 0 &&
+    !!antigravityModel &&
+    !agyGroup;
   const checkAntigravity = antigravity.checkStatus;
   useEffect(() => {
     void checkAntigravity();
@@ -738,7 +733,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   );
   const codexModelsReady = !!selectedCodexModelInfo;
   const modelSelectionBlocked = isAntigravity
-    ? antigravity.status !== "ready"
+    ? antigravity.status !== "ready" || agyModelUnavailable
     : selectedProvider === "pi"
       ? !piModelsReady
       : selectedProvider === "claude"
@@ -760,7 +755,9 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     [selectedCodexModelInfo],
   );
   const pickerLabel = isAntigravity
-    ? (agyGroup?.label ?? agySavedLabel ?? "Antigravity")
+    ? agyModelUnavailable
+      ? "Choose a model"
+      : (agyGroup?.label ?? (antigravityModel || "CLI default"))
     : selectedProvider === "pi"
       ? piPickerLabel
       : selectedProvider === "claude"
@@ -1359,7 +1356,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       ? codexPermission
       : selectedProvider === "pi"
         ? undefined
-        : (agentPermissions[selectedProvider] ?? "auto");
+        : effectiveAgentPermission(agentPermissions, selectedProvider);
 
   const agentPermissionOption = providerPermissionOptions.find(
     (option) => option.value === activePermission,
@@ -2266,7 +2263,9 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
           Boolean(context.filePath)),
     );
 
-  const modelSendBlocked = modelSelectionBlocked && !isBusy;
+  const modelSendBlocked =
+    modelSelectionBlocked &&
+    (!isBusy || (isAntigravity && agyModelUnavailable));
   const messageSendBlocked = modelSendBlocked || Boolean(sendBlockedReason);
   const handleSend = useCallback(() => {
     const trimmed = input.trim();
@@ -2473,9 +2472,8 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   }, [modelPickerOpen]);
 
   const showContinue = pauseState === "paused" && !hasMessageInput;
-  const pausedDraftMode = showContinue
-    ? queueTab?.agentWorkspace?.mode
-    : undefined;
+  const pausedDraftMode =
+    pauseState === "paused" ? queueTab?.agentWorkspace?.mode : undefined;
   const isStopping = pauseState === "pausing" || !!queueTab?.cancelledByUser;
   const showStop = isStreaming && !hasMessageInput;
   const submitControl = (

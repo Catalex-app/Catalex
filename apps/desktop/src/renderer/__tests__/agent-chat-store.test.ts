@@ -7,6 +7,7 @@ import {
   useAgentChatStore,
   type AgentStreamMessage,
 } from "@/stores/agent-chat-store";
+import { useSettingsStore } from "@/stores/settings-store";
 import { useDocumentStore } from "@/stores/document-store";
 
 describe("lastCommunicationProvider", () => {
@@ -84,11 +85,17 @@ describe("forkSessionAtMessage", () => {
   it("uses the source title for a Reviewer stage fork", async () => {
     const store = useAgentChatStore.getState();
     try {
+      store.setSelectedClaudeModel("source-model");
+      store.setEffortLevel("high");
       const tabId = store.createTab("summary");
       const tab = useAgentChatStore
         .getState()
         .tabs.find(({ id }) => id === tabId)!;
       expect(tab.title).toBe("New Chat");
+      expect(tab.modelSelection).toMatchObject({
+        selectedClaudeModel: "source-model",
+        effortLevel: "high",
+      });
       const source = {
         ...tab,
         title: "Check my draft",
@@ -103,6 +110,7 @@ describe("forkSessionAtMessage", () => {
         useAgentChatStore.getState().tabs.find(({ id }) => id === forkId),
       ).toMatchObject({
         title: "Check my draft (fork)",
+        modelSelection: tab.modelSelection,
         reviewStage: "summary",
       });
     } finally {
@@ -247,6 +255,8 @@ describe("forkSessionAtMessage", () => {
 it("forks a paged chat in the backend and loads only its latest page", async () => {
   useAgentChatStore.getState().restoreProjectTabs("/paged");
   useDocumentStore.setState({ projectRoot: "/paged" });
+  useAgentChatStore.getState().setSelectedCodexModel("paged-model");
+  useAgentChatStore.getState().setSelectedCodexFastMode(true);
   const base = useAgentChatStore.getState().tabs[0];
   const messages: AgentStreamMessage[] = Array.from(
     { length: 1000 },
@@ -284,6 +294,9 @@ it("forks a paged chat in the backend and loads only its latest page", async () 
   });
   const id = await useAgentChatStore.getState().forkSessionAtMessage(850);
   const fork = useAgentChatStore.getState().tabs.find((tab) => tab.id === id)!;
+  expect(fork.modelSelection).toEqual(base.modelSelection);
+  expect(fork.modelSelection).not.toBe(base.modelSelection);
+  expect(fork).not.toHaveProperty("selectedCodexModel");
   expect(fork.messages).toHaveLength(200);
   expect(fork.history).toEqual({ start: 651, total: 851 });
   expect(fork.messages[0].uuid).toBe("saved-651");
@@ -346,5 +359,133 @@ describe("latest exchange details", () => {
       model: undefined,
       effort: undefined,
     });
+  });
+});
+
+describe("Settings defaults in open chats", () => {
+  it("updates only changed fields on active and background unsent drafts", () => {
+    const settings = useSettingsStore.getState();
+    const chat = useAgentChatStore.getState();
+    try {
+      useSettingsStore.setState({
+        enabledProviders: {
+          claude: true,
+          codex: true,
+          pi: true,
+          antigravity: true,
+        },
+        defaultAgent: "codex",
+      });
+      chat.restoreProjectTabs("/drafts");
+      const first = useAgentChatStore.getState().activeTabId;
+      chat.saveDraft(first, { input: "First", pinnedContexts: [] });
+      chat.setSelectedCodexModel("custom-codex");
+      chat.setSelectedCodexFastMode(true);
+      chat.setSelectedPiModel("custom-pi");
+      const second = chat.createTab();
+      chat.saveDraft(second, { input: "Second", pinnedContexts: [] });
+      chat.setProvider("pi");
+      const before = useAgentChatStore.getState();
+      useSettingsStore.setState({ latexInstallation: "/unrelated" });
+      expect(useAgentChatStore.getState()).toBe(before);
+      useSettingsStore.setState({ defaultClaudeModel: "new-claude" });
+      const updated = useAgentChatStore.getState();
+      expect(updated).toMatchObject({
+        selectedProvider: "pi",
+        selectedClaudeModel: "new-claude",
+        selectedCodexModel: "custom-codex",
+        selectedPiModel: "custom-pi",
+      });
+      expect(updated.tabs).toEqual(
+        before.tabs.map((tab) => ({
+          ...tab,
+          modelSelection: {
+            ...tab.modelSelection,
+            selectedClaudeModel: "new-claude",
+          },
+        })),
+      );
+      useSettingsStore.setState({ defaultAgent: "claude" });
+      expect(useAgentChatStore.getState().tabs).toEqual(
+        updated.tabs.map((tab) => ({ ...tab, provider: "claude" })),
+      );
+      expect(useAgentChatStore.getState().selectedProvider).toBe("claude");
+      useSettingsStore.setState({
+        defaultClaudeEffortLevel: "high",
+        defaultCodexModel: "new-codex",
+        defaultCodexReasoningEffort: "low",
+        defaultPiModel: "new-pi",
+        defaultPiReasoningEffort: "high",
+      });
+      const models = {
+        selectedClaudeModel: "new-claude",
+        effortLevel: "high",
+        selectedCodexModel: "new-codex",
+        selectedCodexReasoningEffort: "low",
+        selectedCodexFastMode: true,
+        selectedPiModel: "new-pi",
+        selectedPiReasoningEffort: "high",
+      };
+      expect(useAgentChatStore.getState()).toMatchObject(models);
+      expect(useAgentChatStore.getState().tabs).toMatchObject([
+        { id: first, draft: { input: "First" }, modelSelection: models },
+        { id: second, draft: { input: "Second" }, modelSelection: models },
+      ]);
+      useSettingsStore.setState(({ enabledProviders }) => ({
+        enabledProviders: { ...enabledProviders, claude: false },
+      }));
+      expect(useAgentChatStore.getState().selectedProvider).toBe("codex");
+      expect(
+        useAgentChatStore
+          .getState()
+          .tabs.every((tab) => tab.provider === "codex"),
+      ).toBe(true);
+    } finally {
+      useSettingsStore.setState(settings);
+      useAgentChatStore.setState(chat);
+    }
+  });
+
+  it("leaves active sent, paused, running, resumed and queued chats untouched", () => {
+    const settings = useSettingsStore.getState();
+    const chat = useAgentChatStore.getState();
+    try {
+      chat.restoreProjectTabs("/conversations");
+      const base = useAgentChatStore.getState().tabs[0];
+      const conversations = [
+        { ...base, messages: [{ type: "user" as const }] },
+        { ...base, id: "paused", pauseState: "paused" as const },
+        { ...base, id: "running", isStreaming: true },
+        { ...base, id: "resumed", sessionId: "native" },
+        {
+          ...base,
+          id: "queued",
+          queuedPrompts: [{ id: "queued", prompt: "Later", context: [] }],
+        },
+      ];
+      useAgentChatStore.setState({
+        tabs: [...conversations, { ...base, id: "draft" }],
+      });
+      const before = useAgentChatStore.getState();
+      useSettingsStore.setState({
+        defaultAgent: "claude",
+        defaultClaudeModel: "changed",
+        defaultClaudeEffortLevel: "low",
+      });
+      const after = useAgentChatStore.getState();
+      expect(after.selectedProvider).toBe(before.selectedProvider);
+      expect(after.selectedClaudeModel).toBe(before.selectedClaudeModel);
+      expect(after.effortLevel).toBe(before.effortLevel);
+      conversations.forEach((tab, index) =>
+        expect(after.tabs[index]).toBe(tab),
+      );
+      expect(
+        after.tabs.find((tab) => tab.id === "draft")?.modelSelection
+          ?.selectedClaudeModel,
+      ).toBe("changed");
+    } finally {
+      useSettingsStore.setState(settings);
+      useAgentChatStore.setState(chat);
+    }
   });
 });

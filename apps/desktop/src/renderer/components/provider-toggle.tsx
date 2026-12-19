@@ -2,6 +2,7 @@ import {
   AGENT_CLI_PERMISSION_OPTION,
   AGENT_PERMISSION_OPTIONS,
   type ChatProvider,
+  effectiveAgentPermission,
   useSettingsStore,
 } from "@/stores/settings-store";
 import type { ComponentProps } from "react";
@@ -88,9 +89,7 @@ export function ProviderPermissionSettings({
     <SettingsRow title="Agent permission">
       <SettingsDropdown
         ariaLabel="Agent permission"
-        value={
-          permissions[provider] ?? (provider === "codex" ? "never" : "auto")
-        }
+        value={effectiveAgentPermission(permissions, provider)}
         options={[
           ...AGENT_PERMISSION_OPTIONS[provider],
           AGENT_CLI_PERMISSION_OPTION,

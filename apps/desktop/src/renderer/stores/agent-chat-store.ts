@@ -4,7 +4,11 @@ import {
 } from "@/lib/agent-runtime-project";
 import { createStore, type StateCreator } from "zustand";
 import type { ReviewStep } from "../../reviewer-guidance";
-import { createPanelStore, isChatPanelOpen } from "@/lib/panel-window-runtime";
+import {
+  createPanelStore,
+  getPanelWindowSession,
+  isChatPanelOpen,
+} from "@/lib/panel-window-runtime";
 import { startsChatModelSection } from "@/lib/chat-model-sections";
 import {
   HARNESSES,
@@ -50,6 +54,7 @@ import { getLatexProjectOptions, useDocumentStore } from "./document-store";
 import type { AgentQuestion, SavedAgentQuestion } from "./agent-question-store";
 import {
   codexPermissionForThread,
+  effectiveAgentPermission,
   buildInitialCompilerChoice,
   type ChatProvider,
   type ClaudeEffortLevel,
@@ -168,8 +173,9 @@ export type {
 export type ProviderSessionIds = Partial<Record<ChatProvider, string>>;
 export type ProviderSyncCursors = Partial<Record<ChatProvider, number>>;
 
-function getDefaultProvider(): ChatProvider {
-  const { defaultAgent, enabledProviders } = useSettingsStore.getState();
+function getDefaultProvider(
+  { defaultAgent, enabledProviders } = useSettingsStore.getState(),
+): ChatProvider {
   return enabledProviders[defaultAgent]
     ? defaultAgent
     : enabledProviders.claude
@@ -183,11 +189,9 @@ function getDefaultProvider(): ChatProvider {
             : defaultAgent;
 }
 
-function getAgentDefaults() {
-  const settings = useSettingsStore.getState();
-
+function getAgentDefaults(settings = useSettingsStore.getState()) {
   return {
-    selectedProvider: getDefaultProvider(),
+    selectedProvider: getDefaultProvider(settings),
     selectedClaudeModel: settings.defaultClaudeModel,
     selectedPiModel: settings.defaultPiModel,
     selectedPiReasoningEffort: settings.defaultPiReasoningEffort,
@@ -418,6 +422,7 @@ export function lastCommunicationProvider(tab: TabState | undefined) {
 function makeDefaultTab(
   id: string,
   provider: ChatProvider = getDefaultProvider(),
+  modelSelection = resolveModelSelection(),
 ): TabState {
   return {
     id,
@@ -427,6 +432,7 @@ function makeDefaultTab(
     pausedRequest: null,
     title: "New Chat",
     provider,
+    modelSelection,
     sessionId: null,
     sharedSessionId: null,
     providerSessionIds: {},
@@ -784,6 +790,7 @@ interface AgentChatState {
     projectRoot: string | null,
     tabs?: TabState[],
     activeTabId?: string,
+    legacySelection?: Partial<ChatModelSelection>,
   ) => void;
   // ── Projected fields (from active tab — read by consumers) ──
   selectedProvider: ChatProvider;
@@ -1022,6 +1029,7 @@ async function syncTabToSharedSession(
         });
       });
     };
+    const models = tab.modelSelection ?? state;
     const result = tab.history
       ? await persistPaged()
       : await invoke<SaveSharedSessionResult>("save_shared_session", {
@@ -1030,9 +1038,9 @@ async function syncTabToSharedSession(
           title: tab.title,
           ...(tab.reviewStage ? { reviewStage: tab.reviewStage } : {}),
           lastProvider: tab.provider,
-          lastClaudeModel: state.selectedClaudeModel,
-          lastCodexModel: state.selectedCodexModel,
-          lastPiModel: state.selectedPiModel,
+          lastClaudeModel: models.selectedClaudeModel,
+          lastCodexModel: models.selectedCodexModel,
+          lastPiModel: models.selectedPiModel,
           providerSessionIds: tab.providerSessionIds,
           providerSyncCursors: tab.providerSyncCursors,
           messages: tab.messages,
@@ -1262,11 +1270,36 @@ type ChatModelSelection = Pick<
   AgentChatState,
   (typeof modelSelectionKeys)[number]
 >;
-function readModelSelection(state: AgentChatState): ChatModelSelection {
+function resolveModelSelection(
+  selection?: Partial<ChatModelSelection>,
+  fallback?: Partial<ChatModelSelection>,
+): ChatModelSelection {
+  const defaults = { ...getAgentDefaults(), selectedCodexFastMode: false };
   return Object.fromEntries(
-    modelSelectionKeys.map((key) => [key, state[key]]),
+    modelSelectionKeys.map((key) => [
+      key,
+      selection?.[key] ?? fallback?.[key] ?? defaults[key],
+    ]),
   ) as ChatModelSelection;
 }
+
+function claudeEffortForSelection(selection: ChatModelSelection) {
+  const { selectedClaudeModel, effortLevel } = selection;
+  const claudeModelInfo = findClaudeModel(
+    mergeClaudeModels(
+      useClaudeSetupStore.getState().models,
+      useSettingsStore.getState().customModels,
+    ),
+    selectedClaudeModel,
+  );
+  const supportedClaudeEfforts = claudeModelEfforts(claudeModelInfo);
+  return claudeModelInfo
+    ? supportedClaudeEfforts.includes(effortLevel)
+      ? effortLevel
+      : supportedClaudeEfforts[0]
+    : effortLevel;
+}
+
 function updateModelSelection(
   state: AgentChatState,
   changes: Partial<ChatModelSelection>,
@@ -1278,8 +1311,7 @@ function updateModelSelection(
         ? {
             ...tab,
             modelSelection: {
-              ...readModelSelection(state),
-              ...tab.modelSelection,
+              ...resolveModelSelection(tab.modelSelection, state),
               ...changes,
             },
           }
@@ -1297,12 +1329,21 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   chatProjectRoot: null,
   isLeavingProject: false,
   reviewStageSelections: {},
-  restoreProjectTabs: (projectRoot, savedTabs, savedActiveTabId) => {
+  restoreProjectTabs: (
+    projectRoot,
+    savedTabs,
+    savedActiveTabId,
+    legacySelection,
+  ) => {
     set(getAgentDefaults());
     const tabs = savedTabs?.length
       ? savedTabs.map((tab) => ({
           ...makeDefaultTab(tab.id, tab.provider),
           ...tab,
+          modelSelection: resolveModelSelection(
+            tab.modelSelection,
+            legacySelection,
+          ),
           runtimeSessionKey: nextRuntimeSessionKey(),
           roundTiming: tab.roundTiming
             ? { ...tab.roundTiming, runningSince: null }
@@ -1450,7 +1491,10 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     set((state) => ({
       ...applyTabUpdate(state, activeTabId, {
         ...(canApplyProviderDefault ? { provider: selectedProvider } : {}),
-        modelSelection: { ...readModelSelection(state), ...llmDefaults },
+        modelSelection: {
+          ...resolveModelSelection(state),
+          ...llmDefaults,
+        },
       }),
       ...llmDefaults,
       ...(canApplyProviderDefault ? { selectedProvider } : {}),
@@ -1741,6 +1785,11 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     )
       return;
     const requestedProvider = requestedState.provider;
+    // Direct sends use the visible composer. A targeted send can run while
+    // another tab owns that projection, so never inherit it as a fallback.
+    const selection = resolveModelSelection(
+      targetTabId ? requestedState.modelSelection : get(),
+    );
     const compact = userPrompt.trim().match(/^\/compact(?:\s+([\s\S]*))?$/);
     if (compact) {
       if (!HARNESSES[requestedProvider].compact) {
@@ -1788,6 +1837,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       }
       set((state) =>
         applyTabUpdate(state, requestedTab, {
+          modelSelection: selection,
           compacting: true,
           retryRequest: null,
           roundTiming: {
@@ -1822,10 +1872,9 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       get()._setProviderStatus(requestedTab, requestedProvider, "compacting");
       acceptPrompt();
       try {
-        const settings = get();
         const piModel = findPiModel(
           usePiSetupStore.getState().models,
-          settings.selectedPiModel,
+          selection.selectedPiModel,
         );
         if (requestedProvider === "pi" && !piModel)
           throw new Error("Choose an available Pi model before compacting.");
@@ -1840,10 +1889,10 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           sourceProjectPath: projectRoot,
           model:
             requestedProvider === "codex"
-              ? settings.selectedCodexModel
-              : settings.selectedClaudeModel,
-          reasoningEffort: settings.selectedCodexReasoningEffort,
-          effortLevel: settings.effortLevel,
+              ? selection.selectedCodexModel
+              : selection.selectedClaudeModel,
+          reasoningEffort: selection.selectedCodexReasoningEffort,
+          effortLevel: claudeEffortForSelection(selection),
           ...(requestedProvider === "pi"
             ? {}
             : {
@@ -1853,9 +1902,10 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
                         useSettingsStore.getState(),
                         requestedState.sessionId,
                       )
-                    : useSettingsStore.getState().agentPermissions[
-                        requestedProvider
-                      ],
+                    : effectiveAgentPermission(
+                        useSettingsStore.getState().agentPermissions,
+                        requestedProvider,
+                      ),
               }),
           ...(requestedProvider === "antigravity"
             ? {
@@ -1866,10 +1916,10 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           ...(requestedProvider === "pi"
             ? {
                 piConfig: piConfigFromSettings(),
-                model: settings.selectedPiModel,
+                model: selection.selectedPiModel,
                 reasoningEffort: resolvePiThinkingLevel(
                   piModel,
-                  settings.selectedPiReasoningEffort,
+                  selection.selectedPiReasoningEffort,
                 ),
               }
             : {}),
@@ -1963,17 +2013,8 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         requestedConversation
     )
       return;
-    const currentState = get();
-    const requested = currentState.tabs.find((tab) => tab.id === requestedTab);
-    const state = targetTabId
-      ? {
-          ...currentState,
-          activeTabId: requestedTab,
-          selectedProvider: requestedProvider,
-          ...(requested ? requested.modelSelection : {}),
-        }
-      : currentState;
-    const { activeTabId } = state;
+    const state = get();
+    const activeTabId = requestedTab;
     const activeTab = state.tabs.find((t) => t.id === activeTabId);
     if (
       activeTab &&
@@ -2056,29 +2097,16 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       }
     }
 
+    const selectedProvider = activeTab.provider;
     const {
-      selectedProvider,
       selectedClaudeModel,
       selectedCodexModel,
       selectedCodexReasoningEffort,
       selectedCodexFastMode,
       selectedPiModel,
       selectedPiReasoningEffort,
-      effortLevel,
-    } = state;
-    const claudeModelInfo = findClaudeModel(
-      mergeClaudeModels(
-        useClaudeSetupStore.getState().models,
-        useSettingsStore.getState().customModels,
-      ),
-      selectedClaudeModel,
-    );
-    const supportedClaudeEfforts = claudeModelEfforts(claudeModelInfo);
-    const claudeEffort = claudeModelInfo
-      ? supportedClaudeEfforts.includes(effortLevel)
-        ? effortLevel
-        : supportedClaudeEfforts[0]
-      : effortLevel;
+    } = selection;
+    const claudeEffort = claudeEffortForSelection(selection);
     const piEffort = resolvePiThinkingLevel(
       findPiModel(usePiSetupStore.getState().models, selectedPiModel),
       selectedPiReasoningEffort,
@@ -2215,6 +2243,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         }
       } else messages.push(userMessage);
       const tabUpdates: Partial<TabState> = {
+        modelSelection: selection,
         promptQueuePaused: false,
         lastActivityAt: Math.floor(Date.now() / 1000),
         messages,
@@ -2586,6 +2615,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         backend,
         engine,
         autoEngine,
+        installation: settings.latexInstallation,
       };
     })();
     const invocationMode =
@@ -2621,7 +2651,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
             runtimeSessionKey,
             model: claudeModel,
             effortLevel: claudeEffort,
-            permission: permissions.claude,
+            permission: effectiveAgentPermission(permissions, "claude"),
             compileContext: verificationContext,
           });
         } else {
@@ -2633,7 +2663,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
             runtimeSessionKey,
             model: claudeModel,
             effortLevel: claudeEffort,
-            permission: permissions.claude,
+            permission: effectiveAgentPermission(permissions, "claude"),
             compileContext: verificationContext,
           });
         }
@@ -2669,7 +2699,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
             prompt,
             tabId: activeTabId,
             model: settings.antigravityModel || null,
-            permission: permissions.antigravity,
+            permission: effectiveAgentPermission(permissions, "antigravity"),
             compileContext: verificationContext,
           },
         );
@@ -3142,7 +3172,11 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     log.debug("Creating new tab");
     const state = get();
     const id = nextTabId();
-    const newTab = makeDefaultTab(id, state.selectedProvider);
+    const newTab = makeDefaultTab(
+      id,
+      state.selectedProvider,
+      resolveModelSelection(state),
+    );
     const activeTab = state.tabs.find((tab) => tab.id === state.activeTabId);
     if (reviewStage) {
       newTab.reviewStage = reviewStage;
@@ -3287,11 +3321,13 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         )
           return null;
         const id = nextTabId();
-        const metadata = makeDefaultTab(id, source.provider);
-        Object.assign(metadata, source.modelSelection, {
-          reviewStage: source.reviewStage,
-          title: `${source.title.trim() || "New Chat"} (fork)`,
-        });
+        const metadata = makeDefaultTab(
+          id,
+          source.provider,
+          resolveModelSelection(source.modelSelection),
+        );
+        metadata.reviewStage = source.reviewStage;
+        metadata.title = `${source.title.trim() || "New Chat"} (fork)`;
         const fork = await invoke<TabState>("desktop:chat:fork", {
           projectRoot,
           tabId,
@@ -3390,8 +3426,11 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     }
 
     const id = nextTabId();
-    const forkedTab = makeDefaultTab(id, sourceTab.provider);
-    Object.assign(forkedTab, sourceTab.modelSelection);
+    const forkedTab = makeDefaultTab(
+      id,
+      sourceTab.provider,
+      resolveModelSelection(sourceTab.modelSelection),
+    );
     forkedTab.reviewStage = sourceTab.reviewStage;
     forkedTab.title = `${sourceTab.title.trim() || "New Chat"} (fork)`;
     forkedTab.messages = sourceTab.messages
@@ -3629,7 +3668,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         ),
         activeTabId: newActive.id,
         selectedProvider: newActive.provider,
-        ...newActive.modelSelection,
+        ...resolveModelSelection(newActive.modelSelection),
         // Project new active tab
         messages: newActive.messages,
         sessionId: newActive.sessionId,
@@ -3686,7 +3725,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         },
       }),
       selectedProvider: targetTab.provider,
-      ...targetTab.modelSelection,
+      ...resolveModelSelection(targetTab.modelSelection),
       messages: targetTab.messages,
       sessionId: targetTab.sessionId,
       isStreaming: targetTab.isStreaming,
@@ -4174,6 +4213,49 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
 const create = createPanelStore("chat");
 export const useAgentChatStore = create<AgentChatState>()(createAgentChatState);
 
+// Pop-outs share their owner’s stores and receive its updates.
+if (!getPanelWindowSession()?.stores.chat)
+  useSettingsStore.subscribe((settings, previous) => {
+    const { selectedProvider, ...models } = getAgentDefaults(settings);
+    const before = getAgentDefaults(previous);
+    const providerChanged = selectedProvider !== before.selectedProvider;
+    const changes = Object.fromEntries(
+      Object.entries(models).filter(
+        ([key, value]) => before[key as keyof typeof models] !== value,
+      ),
+    );
+    const modelsChanged = Object.keys(changes).length > 0;
+    if (!providerChanged && !modelsChanged) return;
+
+    useAgentChatStore.setState((state) => {
+      if (!state.tabs.some(isNewChatTab)) return state;
+      let projection: Partial<AgentChatState> = {};
+      const tabs = state.tabs.map((tab) => {
+        if (!isNewChatTab(tab)) return tab;
+        const active = tab.id === state.activeTabId;
+        if (active)
+          projection = {
+            ...changes,
+            ...(providerChanged && { selectedProvider }),
+          };
+        return {
+          ...tab,
+          ...(providerChanged && { provider: selectedProvider }),
+          ...(modelsChanged && {
+            modelSelection: {
+              ...resolveModelSelection(
+                tab.modelSelection,
+                active ? state : undefined,
+              ),
+              ...changes,
+            },
+          }),
+        };
+      });
+      return { tabs, ...projection };
+    });
+  });
+
 const projectedChatKeys = [
   "activeTabId",
   "selectedProvider",
@@ -4218,7 +4300,7 @@ export function createChatPanelStore(tabId: string) {
   owner.setState((state) => ({
     tabs: state.tabs.map((tab) =>
       tab.id === tabId && !tab.modelSelection
-        ? { ...tab, modelSelection: readModelSelection(state) }
+        ? { ...tab, modelSelection: resolveModelSelection(tab.modelSelection) }
         : tab,
     ),
   }));
@@ -4291,8 +4373,7 @@ export function createChatPanelStore(tabId: string) {
             ? {
                 ...tab,
                 modelSelection: {
-                  ...readModelSelection(current),
-                  ...tab.modelSelection,
+                  ...resolveModelSelection(tab.modelSelection, current),
                   ...modelChanges,
                 },
               }

@@ -287,7 +287,12 @@ export async function restoreProjectChats(projectRoot: string) {
   }
   useAgentChatStore
     .getState()
-    .restoreProjectTabs(projectRoot, tabs, saved?.activeTabId);
+    .restoreProjectTabs(
+      projectRoot,
+      tabs,
+      saved?.activeTabId,
+      saved ?? undefined,
+    );
   const active = useAgentChatStore
     .getState()
     .tabs.find((tab) => tab.id === useAgentChatStore.getState().activeTabId);
@@ -295,19 +300,6 @@ export async function restoreProjectChats(projectRoot: string) {
     await useAgentChatStore
       .getState()
       .loadHistory(active.id, Math.max(0, active.history.total - 200), 200);
-  if (saved)
-    useAgentChatStore.setState((state) => ({
-      selectedPiModel: saved.selectedPiModel ?? state.selectedPiModel,
-      selectedPiReasoningEffort:
-        saved.selectedPiReasoningEffort ?? state.selectedPiReasoningEffort,
-      selectedClaudeModel:
-        saved.selectedClaudeModel ?? state.selectedClaudeModel,
-      selectedCodexModel: saved.selectedCodexModel ?? state.selectedCodexModel,
-      selectedCodexReasoningEffort:
-        saved.selectedCodexReasoningEffort ??
-        state.selectedCodexReasoningEffort,
-      effortLevel: saved.effortLevel ?? state.effortLevel,
-    }));
 }
 
 /** Checkpoint running turns too, so an unexpected app exit restores them paused. */

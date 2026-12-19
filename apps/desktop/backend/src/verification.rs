@@ -35,9 +35,22 @@ pub struct VerificationContext {
     pub engine: crate::latex::TexEngine,
     #[serde(default)]
     pub auto_engine: bool,
+    #[serde(default)]
+    pub installation: Option<String>,
 }
 
 impl VerificationContext {
+    fn compile_inputs(&self, project_path: &str) -> crate::latex::CompileInputs {
+        crate::latex::CompileInputs {
+            project_dir: project_path.to_string(),
+            main_file: self.target_path.clone(),
+            backend: Some(self.backend),
+            engine: (!self.auto_engine).then_some(self.engine),
+            installation: self.installation.clone(),
+            root_folder: Some(self.root_folder.clone()),
+        }
+    }
+
     fn has_unresolved_selection(&self) -> bool {
         self.root_id.is_empty() && (self.main_file_chosen || !self.root_folder.is_empty())
     }
@@ -507,14 +520,7 @@ async fn compile(
     let compile_result = crate::latex::compile_latex_published(
         &app,
         &compiler_state,
-        crate::latex::CompileInputs {
-            project_dir: project_path.to_string(),
-            main_file: context.target_path.clone(),
-            backend: Some(context.backend),
-            engine: (!context.auto_engine).then_some(context.engine),
-            installation: None,
-            root_folder: Some(context.root_folder.clone()),
-        },
+        context.compile_inputs(project_path),
         None,
         operation.clone(),
     ).await;
@@ -1006,13 +1012,25 @@ mod tests {
         let context = |folder: &str, chosen| VerificationContext {
             root_id: "main.tex".into(), target_path: "main.tex".into(), root_folder: folder.into(),
             main_file_chosen: chosen, backend: crate::latex::CompilerBackend::Tectonic,
-            engine: crate::latex::TexEngine::XeLaTeX, auto_engine: true,
+            engine: crate::latex::TexEngine::XeLaTeX, auto_engine: true, installation: None,
         };
         assert_eq!(chosen_by_user(&context("", false)), json!({"rootFile": false, "rootFolder": false}));
         assert_eq!(chosen_by_user(&context("paper", true)), json!({"rootFile": true, "rootFolder": true}));
         // Requests from before this field existed mean an automatic main file.
         let old: VerificationContext = serde_json::from_value(json!({"rootId":"a.tex","targetPath":"a.tex","backend":"tectonic","engine":"xelatex"})).unwrap();
         assert!(!old.main_file_chosen);
+        assert_eq!(old.compile_inputs("/project").installation, None);
+    }
+
+    #[test]
+    fn verification_forwards_the_selected_latex_installation() {
+        for installation in [None, Some("/custom/tex/bin")] {
+            let context: VerificationContext = serde_json::from_value(json!({
+                "rootId":"main.tex", "targetPath":"main.tex", "backend":"latexmk",
+                "engine":"xelatex", "installation":installation
+            })).unwrap();
+            assert_eq!(context.compile_inputs("/project").installation.as_deref(), installation);
+        }
     }
     use std::fs;
     use tempfile::TempDir;
@@ -1052,7 +1070,7 @@ mod tests {
             main_file_chosen: true,
             backend: crate::latex::CompilerBackend::Latexmk,
             engine: crate::latex::TexEngine::Latex,
-            auto_engine: false,
+            auto_engine: false, installation: None,
         };
         let chosen_folder = VerificationContext {
             target_path: String::new(),
@@ -1123,7 +1141,7 @@ mod tests {
             let file = format!("{name}.tex");
             if !source.is_empty() { fs::write(Path::new(project).join(&file), source).unwrap(); }
             let context = VerificationContext { root_id: file.clone(), target_path: file.clone(),
-                root_folder: String::new(), backend: crate::latex::CompilerBackend::Latexmk, engine, auto_engine: auto, main_file_chosen: false };
+                root_folder: String::new(), backend: crate::latex::CompilerBackend::Latexmk, engine, auto_engine: auto, installation: None, main_file_chosen: false };
             let result = compile(&window, project, "tab", &context, project, &cancelled).await;
             assert_eq!(result.success, succeeds, "{name}: {:?}", result.payload);
             assert_eq!(result.payload["actualEngine"], json!(expected), "{name}");
@@ -1139,7 +1157,7 @@ mod tests {
         let context = VerificationContext {
             root_id: "paper/main.tex".into(), target_path: "paper/main.tex".into(),
             root_folder: "paper".into(), backend: crate::latex::CompilerBackend::Latexmk,
-            engine: crate::latex::TexEngine::Latex, auto_engine: false, main_file_chosen: false };
+            engine: crate::latex::TexEngine::Latex, auto_engine: false, installation: None, main_file_chosen: false };
         assert!(validate_project_scope(project, Some(&context)).is_ok());
         let state = workspace_state(&window, project, project, Some(&context)).await;
         assert_eq!(state.payload["root"]["folder"], "paper");
@@ -1216,7 +1234,7 @@ mod tests {
             root_folder: String::new(),
             backend: crate::latex::CompilerBackend::Latexmk,
             engine: crate::latex::TexEngine::XeLaTeX,
-            auto_engine: false, main_file_chosen: false };
+            auto_engine: false, installation: None, main_file_chosen: false };
         assert!(validate_project_scope(project.path().to_str().unwrap(), Some(&valid)).is_ok());
 
         let invalid = VerificationContext {

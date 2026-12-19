@@ -118,6 +118,7 @@ function resetStores() {
     totalOutputTokens: 0,
     selectedClaudeModel: "opus",
     selectedCodexModel: "gpt-5.4",
+    selectedCodexFastMode: false,
     selectedCodexReasoningEffort: "medium",
     selectedPiModel: JSON.stringify(["fixture", "pi-model"]),
     selectedPiReasoningEffort: "medium",
@@ -147,6 +148,7 @@ function resetStores() {
     activeTabId: "tab-default",
   });
   useSettingsStore.setState({
+    latexInstallation: null,
     defaultAgentExecutionMode: "default",
     enabledProviders: {
       claude: true,
@@ -185,6 +187,116 @@ function resetStores() {
 
 describe("Multi-tab merge triggers", () => {
   beforeEach(resetStores);
+  it.each([
+    "Follow up",
+    "/compact",
+  ])("drains %s with the background tab's inherited model and supported effort", async (prompt) => {
+    const chat = useAgentChatStore.getState();
+    chat.setSelectedClaudeModel("source");
+    chat.setEffortLevel("max");
+    useClaudeSetupStore.setState({
+      models: [
+        {
+          value: "source",
+          displayName: "Source",
+          description: "",
+          supportedEffortLevels: ["high"],
+        },
+      ],
+    });
+    const id = chat.createTab();
+    useAgentChatStore.setState(({ tabs }) => ({
+      chatProjectRoot: "/project",
+      tabs: tabs.map((tab) =>
+        tab.id === id
+          ? {
+              ...tab,
+              sessionId: "session",
+              providerSessionIds: { claude: "session" },
+            }
+          : tab,
+      ),
+    }));
+    expect(chat.enqueuePrompt(id, prompt, [])).toBe(true);
+    const active = chat.createTab();
+    chat.setSelectedClaudeModel("other");
+    chat.setEffortLevel("low");
+    await chat._runNextQueuedPrompt(id);
+    expect(invoke).toHaveBeenCalledWith(
+      prompt === "/compact" ? "compact_claude_session" : "resume_claude_code",
+      expect.objectContaining({
+        tabId: id,
+        model: "source",
+        effortLevel: "high",
+      }),
+    );
+    expect(useAgentChatStore.getState()).toMatchObject({
+      activeTabId: active,
+      selectedClaudeModel: "other",
+      effortLevel: "low",
+    });
+  });
+
+  it("uses stable defaults for a legacy queued Codex tab without borrowing fast mode", async () => {
+    const chat = useAgentChatStore.getState();
+    useAgentChatStore.setState(({ tabs }) => ({
+      chatProjectRoot: "/project",
+      tabs: tabs.map((tab) => ({
+        ...tab,
+        provider: "codex",
+        modelSelection: undefined,
+      })),
+    }));
+    expect(chat.enqueuePrompt("tab-default", "Edit", [])).toBe(true);
+    chat.createTab();
+    chat.setSelectedCodexModel("other");
+    chat.setSelectedCodexReasoningEffort("other-effort");
+    chat.setSelectedCodexFastMode(true);
+    await chat._runNextQueuedPrompt("tab-default");
+    const defaults = useSettingsStore.getState();
+    expect(invoke).toHaveBeenCalledWith(
+      "execute_codex_code",
+      expect.objectContaining({
+        model: defaults.defaultCodexModel,
+        reasoningEffort: defaults.defaultCodexReasoningEffort,
+        fastMode: false,
+      }),
+    );
+  });
+
+  it("saves shared model metadata from the background chat", async () => {
+    const chat = useAgentChatStore.getState();
+    chat.setSelectedClaudeModel("source-claude");
+    chat.setSelectedCodexModel("source-codex");
+    chat.setSelectedPiModel("source-pi");
+    chat._appendMessage("tab-default", { type: "assistant" });
+    chat.createTab();
+    chat.setSelectedClaudeModel("other-claude");
+    chat.setSelectedCodexModel("other-codex");
+    chat.setSelectedPiModel("other-pi");
+    vi.mocked(invoke).mockClear();
+    await chat._syncSharedSession("tab-default");
+    expect(invoke).toHaveBeenCalledWith(
+      "save_shared_session",
+      expect.objectContaining({
+        lastClaudeModel: "source-claude",
+        lastCodexModel: "source-codex",
+        lastPiModel: "source-pi",
+      }),
+    );
+  });
+
+  it("sends a blank Antigravity selection as the CLI default with effective Auto permission", async () => {
+    useSettingsStore.setState({ antigravityModel: "", agentPermissions: {} });
+    const chat = useAgentChatStore.getState();
+    chat.setProvider("antigravity");
+    await chat.sendPrompt("Start");
+    expect(invoke).toHaveBeenCalledWith(
+      "execute_antigravity_code",
+      expect.objectContaining({ model: null, permission: "auto" }),
+    );
+  });
+
   it("pauses mixed Edit turns before applying and leaves later tabs queued", async () => {
     const draft = {
       ...mockWorkspaceSession,
@@ -990,6 +1102,7 @@ describe("Multi-tab merge triggers", () => {
             backend: "latexmk",
             engine: "pdflatex",
             autoEngine: undefined,
+            installation: null,
           },
         }),
       );
@@ -1022,6 +1135,7 @@ describe("Multi-tab merge triggers", () => {
       } as any);
       useSettingsStore.setState({
         compilerBackend: "latexmk",
+        latexInstallation: "/custom/tex/bin",
         compilerEngine: "auto",
         compilerChoicesByRoot: {},
       });
@@ -1050,6 +1164,7 @@ describe("Multi-tab merge triggers", () => {
             backend: "latexmk",
             engine: "lualatex",
             autoEngine: undefined,
+            installation: "/custom/tex/bin",
           },
         }),
       );
@@ -1157,6 +1272,7 @@ describe("Multi-tab merge triggers", () => {
             backend: "latexmk",
             engine: "xelatex",
             autoEngine: undefined,
+            installation: null,
           },
         }),
       );

@@ -105,6 +105,41 @@ describe("project chat lifecycle", () => {
     });
   });
 
+  it("restores the paused tab's selection before legacy checkpoint fields", async () => {
+    const [paused, other] = runningTabs();
+    checkpoints.set("/one", {
+      version: 1,
+      activeTabId: other.id,
+      tabs: [
+        {
+          ...paused,
+          modelSelection: {
+            selectedClaudeModel: "paused-model",
+            effortLevel: "high",
+            selectedCodexFastMode: true,
+          },
+        },
+        { ...other, isStreaming: false, turnPhase: null },
+      ],
+      selectedClaudeModel: "other-model",
+      effortLevel: "low",
+      selectedPiModel: "legacy-pi",
+    });
+    await restoreProjectChats("/one");
+    const state = useAgentChatStore.getState();
+    const expected = {
+      selectedClaudeModel: "paused-model",
+      effortLevel: "high",
+      selectedCodexFastMode: true,
+      selectedPiModel: "legacy-pi",
+    };
+    expect(state).toMatchObject({ activeTabId: paused.id, ...expected });
+    expect(state.tabs[0]).toMatchObject({
+      pauseState: "paused",
+      modelSelection: expected,
+    });
+  });
+
   it("keeps Antigravity usage when reopening and resuming the same chat", async () => {
     const tab = useAgentChatStore.getState().tabs[0];
     useAgentChatStore.setState({

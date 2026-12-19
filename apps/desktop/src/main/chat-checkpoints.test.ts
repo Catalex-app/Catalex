@@ -308,12 +308,20 @@ it("prepares all unseen resume context while keeping renderer messages windowed"
   }));
   await saveChatCheckpoint(dir, {
     version: 1,
+    selectedClaudeModel: "other",
+    selectedCodexModel: "other",
+    selectedPiModel: "other",
     tabs: [
       {
         id: "one",
         runtimeSessionKey: "run",
         sharedSessionId: "shared",
         provider: "codex",
+        modelSelection: {
+          selectedClaudeModel: "claude-one",
+          selectedCodexModel: "codex-one",
+          selectedPiModel: "pi-one",
+        },
         messages,
       },
     ],
@@ -360,6 +368,11 @@ it("prepares all unseen resume context while keeping renderer messages windowed"
     await fs.readFile(path.join(dir, "..", "shared.json"), "utf8"),
   );
   expect(shared.messages).toEqual(messages);
+  expect(shared).toMatchObject({
+    last_claude_model: "claude-one",
+    last_codex_model: "codex-one",
+    last_pi_model: "pi-one",
+  });
   expect(shared.created_at).toBe(123);
   expect(shared.archived).toBe(true);
   await fs.rm(path.join(dir, "..", "shared.json"));

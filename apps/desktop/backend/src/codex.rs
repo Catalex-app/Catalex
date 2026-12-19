@@ -2889,7 +2889,7 @@ mod tests {
                     root_id: draft.into(), target_path: "main.tex".into(),
                     backend: crate::latex::CompilerBackend::Latexmk,
                     engine: crate::latex::TexEngine::LuaLaTeX,
-                    auto_engine: false,
+                    auto_engine: false, installation: None,
                     root_folder: String::new(), main_file_chosen: false };
                 let mut events = handle.notifications.subscribe();
                 let requests_before = handle.next_request_id.load(Ordering::SeqCst);
