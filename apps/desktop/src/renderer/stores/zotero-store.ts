@@ -161,6 +161,7 @@ interface ZoteroState {
   error: string | null;
 
   initForProject: (projectRoot: string | null) => Promise<void>;
+  clearError: () => void;
   refreshStatus: () => Promise<ZoteroStatus | null>;
   refreshBrowse: (options?: ZoteroBrowseOptions) => Promise<void>;
   saveWebApiKey: (apiKey: string) => Promise<boolean>;
@@ -464,6 +465,8 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
         });
       }
     },
+
+    clearError: () => set({ error: null }),
 
     refreshStatus: async () => {
       set({ isLoadingStatus: true });

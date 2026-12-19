@@ -389,11 +389,6 @@ html.solar-mode body::after {
     --sidebar-action-overhang: 5px;
   }
 
-  .sidebar-zotero-actions {
-    /* A centered 12px icon has 2px of padding in each 16px button. */
-    --sidebar-action-overhang: 2px;
-  }
-
   [data-review-discussion-row]:has(> [data-review-discussion-toggle]:hover) > [data-sidebar-row] {
     @apply bg-sidebar-accent/50;
   }

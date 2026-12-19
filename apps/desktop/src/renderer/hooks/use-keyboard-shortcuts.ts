@@ -14,6 +14,7 @@ import {
   matchesKeyboardShortcut,
 } from "@/lib/keyboard-shortcuts";
 import { useSettingsStore } from "@/stores/settings-store";
+import { useDocumentStore } from "@/stores/document-store";
 
 const zoomActions = [
   { id: "zoom-in", label: "Zoom In", run: zoomInApp },
@@ -88,6 +89,16 @@ export function useKeyboardShortcuts(enableWorkspaceShortcuts = true) {
       if (action === "open-settings") {
         e.preventDefault();
         invoke("open_settings_window").catch(console.error);
+        return;
+      }
+
+      if (action === "zotero-quick-cite") {
+        const docState = useDocumentStore.getState();
+        if (!docState.projectRoot || docState.projectRole === "reviewer") {
+          return;
+        }
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("catalex-open-zotero-quick-cite"));
         return;
       }
 

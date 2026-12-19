@@ -427,6 +427,16 @@ test("sidebar sections align their rows and keep header actions separate", async
         webUsername: null,
         webUserId: null,
       },
+      projectConfig: {
+        enabled: true,
+        scope: { mode: "all", libraries: [], collections: [], tags: [] },
+        targetBibPath: "references.bib",
+        lastSyncedAt: null,
+        itemKeyMap: {},
+      },
+      libraries: [
+        { id: "user", kind: "user", name: "My Library", groupId: null },
+      ],
       collections: [
         {
           key: "sample",
@@ -436,6 +446,7 @@ test("sidebar sections align their rows and keep header actions separate", async
           itemCount: 4,
         },
       ],
+      tags: [],
     });
     const documentModule = "/src/renderer/stores/document-store.ts";
     const { useDocumentStore } = await import(documentModule);

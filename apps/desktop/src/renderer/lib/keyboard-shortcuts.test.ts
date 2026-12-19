@@ -85,6 +85,21 @@ describe("keyboard shortcuts", () => {
       ),
     ).toBe("save-file");
 
+    expect(resolveKeyboardShortcut({}, "zotero-quick-cite")).toBe(
+      "Mod+Shift+KeyK",
+    );
+    expect(
+      getKeyboardShortcutActionForEvent(
+        new KeyboardEvent("keydown", {
+          code: "KeyK",
+          ctrlKey: true,
+          shiftKey: true,
+          key: "K",
+        }),
+        {},
+      ),
+    ).toBe("zotero-quick-cite");
+
     const overrides = { "save-file": "Mod+Shift+KeyK" } as const;
     expect(resolveKeyboardShortcut(overrides, "save-file")).toBe(
       "Mod+Shift+KeyK",

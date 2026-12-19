@@ -3,6 +3,7 @@ export type KeyboardShortcutActionId =
   | "save-file"
   | "new-window"
   | "open-settings"
+  | "zotero-quick-cite"
   | "zoom-in"
   | "zoom-out"
   | "zoom-reset"
@@ -43,6 +44,13 @@ export const KEYBOARD_SHORTCUT_ACTIONS: readonly KeyboardShortcutAction[] = [
     description: "Open the Settings window",
     group: "General",
     defaultBinding: "Mod+Comma",
+  },
+  {
+    id: "zotero-quick-cite",
+    label: "Zotero Quick Cite",
+    description: "Search and insert Zotero citations",
+    group: "General",
+    defaultBinding: "Mod+Shift+KeyK",
   },
   {
     id: "zoom-in",

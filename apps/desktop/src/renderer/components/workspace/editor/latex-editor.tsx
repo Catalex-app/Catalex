@@ -4357,6 +4357,54 @@ export function LatexEditor({
     setInlineCommentsByFile,
   ]);
 
+  useEffect(() => {
+    const handleInsertEditorText = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ text: string; inserted?: boolean }>
+      ).detail;
+      if (!detail || typeof detail.text !== "string" || detail.inserted) return;
+      const view = viewRef.current;
+      if (
+        !view ||
+        !isTextFile ||
+        !(isLatexDocument || isMarkdownDocument) ||
+        isLargeFileNotLoaded ||
+        isReviewDisplay ||
+        reviewingSnapshot ||
+        view.state.readOnly ||
+        !view.state.facet(EditorView.editable)
+      ) {
+        return;
+      }
+      const { from, to } = view.state.selection.main;
+      const nextCursor = from + detail.text.length;
+      view.dispatch({
+        changes: { from, to, insert: detail.text },
+        selection: { anchor: nextCursor },
+        scrollIntoView: true,
+      });
+      view.focus();
+      detail.inserted = true;
+    };
+    window.addEventListener(
+      "catalex-insert-editor-text",
+      handleInsertEditorText,
+    );
+    return () => {
+      window.removeEventListener(
+        "catalex-insert-editor-text",
+        handleInsertEditorText,
+      );
+    };
+  }, [
+    isTextFile,
+    isLatexDocument,
+    isMarkdownDocument,
+    isLargeFileNotLoaded,
+    isReviewDisplay,
+    reviewingSnapshot,
+  ]);
+
   const inlineCommentFilePath = activeFile?.relativePath;
   const [selectedAnnotation, setSelectedAnnotation] = useState<{
     id: string;

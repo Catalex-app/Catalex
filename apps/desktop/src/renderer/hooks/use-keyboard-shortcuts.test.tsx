@@ -10,6 +10,8 @@ import { useSettingsStore } from "@/stores/settings-store";
 
 const mocks = vi.hoisted(() => ({
   documentState: {
+    projectRoot: "/proj" as string | null,
+    projectRole: "author" as "author" | "reviewer",
     setIsSaving: vi.fn(),
     saveCurrentFile: vi.fn(() => Promise.resolve()),
   },
@@ -33,6 +35,8 @@ describe("useKeyboardShortcuts", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    mocks.documentState.projectRoot = "/proj";
+    mocks.documentState.projectRole = "author";
     useSettingsStore.setState({ keyboardShortcutOverrides: {} });
     toggleCapture = vi.fn();
     window.addEventListener("toggle-capture-mode", toggleCapture);
@@ -86,5 +90,56 @@ describe("useKeyboardShortcuts", () => {
 
     expect(event.defaultPrevented).toBe(false);
     expect(toggleCapture).not.toHaveBeenCalled();
+  });
+
+  it("dispatches catalex-open-zotero-quick-cite in Author workspace only", () => {
+    const openQuickCite = vi.fn();
+    window.addEventListener("catalex-open-zotero-quick-cite", openQuickCite);
+    try {
+      const authorEvent = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        code: "KeyK",
+        key: "K",
+        ctrlKey: true,
+        shiftKey: true,
+      });
+      window.dispatchEvent(authorEvent);
+      expect(authorEvent.defaultPrevented).toBe(true);
+      expect(openQuickCite).toHaveBeenCalledTimes(1);
+
+      openQuickCite.mockClear();
+      mocks.documentState.projectRole = "reviewer";
+      const reviewerEvent = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        code: "KeyK",
+        key: "K",
+        ctrlKey: true,
+        shiftKey: true,
+      });
+      window.dispatchEvent(reviewerEvent);
+      expect(reviewerEvent.defaultPrevented).toBe(false);
+      expect(openQuickCite).not.toHaveBeenCalled();
+
+      mocks.documentState.projectRole = "author";
+      mocks.documentState.projectRoot = null;
+      const welcomeEvent = new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        code: "KeyK",
+        key: "K",
+        ctrlKey: true,
+        shiftKey: true,
+      });
+      window.dispatchEvent(welcomeEvent);
+      expect(welcomeEvent.defaultPrevented).toBe(false);
+      expect(openQuickCite).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener(
+        "catalex-open-zotero-quick-cite",
+        openQuickCite,
+      );
+    }
   });
 });

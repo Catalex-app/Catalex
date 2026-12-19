@@ -86,7 +86,8 @@ import {
   SettingsIcon,
   LogOutIcon,
   SidebarIcon,
-  UserIcon,
+  KeyRoundIcon,
+  SearchIcon,
   GitMergeIcon,
   BotMessageSquareIcon,
 } from "lucide-react";
@@ -120,7 +121,12 @@ import {
   indexOutlinePositions,
   findCurrentOutlineLine,
 } from "@/lib/document-outline";
-import { ZoteroPanel } from "@/components/workspace/zotero-panel";
+import {
+  ZoteroApiKeyDialog,
+  ZoteroPanel,
+} from "@/components/workspace/zotero-panel";
+import { ZoteroQuickCiteDialog } from "@/components/workspace/zotero-quick-cite-dialog";
+import { formatZoteroSourceLabel } from "@/lib/zotero-scope";
 import { SessionListPanel } from "@/components/agent-chat/session-list-panel";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
@@ -186,6 +192,7 @@ const log = createLogger("sidebar");
 const MIN_BOTTOM_SECTION_HEIGHT = 56;
 const MAX_BOTTOM_SECTION_HEIGHT = 720;
 const MIN_PRIMARY_SECTION_HEIGHT = 64;
+const DEFAULT_ZOTERO_BODY_HEIGHT = 112;
 const DEFAULT_SYSTEM_PROMPTS_BODY_HEIGHT = 72;
 const SIDEBAR_SECTION_TRANSITION_MS = 180;
 const SKIP_FILE_MOVE_CONFIRMATION_STORAGE_KEY =
@@ -943,17 +950,34 @@ function SidebarDefault({
     [commentFiles, commentsLoaded],
   );
   const zoteroStatus = useZoteroStore((s) => s.status);
+  const zoteroProjectConfig = useZoteroStore((s) => s.projectConfig);
+  const zoteroEnabled = Boolean(zoteroProjectConfig?.enabled);
   const zoteroConnected = Boolean(zoteroStatus?.connected);
-  const zoteroSourceLabel =
-    zoteroStatus?.activeTransport === "local"
-      ? zoteroStatus.bbtAvailable
-        ? "Local · Zotero + BBT"
-        : "Local · Zotero"
-      : (zoteroStatus?.webUsername ?? "Web API");
+  const zoteroSourceLabel = formatZoteroSourceLabel(zoteroStatus);
   const zoteroLoadingBrowse = useZoteroStore((s) => s.isLoadingBrowse);
+  const zoteroInitForProject = useZoteroStore((s) => s.initForProject);
+  const zoteroRefreshStatus = useZoteroStore((s) => s.refreshStatus);
   const zoteroRefreshBrowse = useZoteroStore((s) => s.refreshBrowse);
   const zoteroClearWebApiKey = useZoteroStore((s) => s.clearWebApiKey);
+  const zoteroSetProjectEnabled = useZoteroStore((s) => s.setProjectEnabled);
+  const shortcutOverrides = useSettingsStore(
+    (s) => s.keyboardShortcutOverrides,
+  );
+  const quickCiteShortcut = useMemo(
+    () =>
+      formatKeyboardShortcut(
+        resolveKeyboardShortcut(shortcutOverrides, "zotero-quick-cite"),
+      ),
+    [shortcutOverrides],
+  );
+  const [zoteroQuickCiteOpen, setZoteroQuickCiteOpen] = useState(false);
+  const [zoteroApiKeyDialogOpen, setZoteroApiKeyDialogOpen] = useState(false);
   const [filesStackHeight, setFilesStackHeight] = useState(0);
+
+  useEffect(() => {
+    if (!window.catalex || disableInteractiveIntegrations) return;
+    void zoteroInitForProject(projectRoot);
+  }, [disableInteractiveIntegrations, projectRoot, zoteroInitForProject]);
   const [isFilesCollapsed, setIsFilesCollapsed] = useState(false);
   const [isSessionsCollapsed, setIsSessionsCollapsed] = useState(false);
   const [isSystemPromptsCollapsed, setIsSystemPromptsCollapsed] =
@@ -1073,7 +1097,7 @@ function SidebarDefault({
     startResize: startZoteroResize,
     setHeight: setZoteroHeight,
   } = useBottomSectionResize(
-    168,
+    DEFAULT_ZOTERO_BODY_HEIGHT,
     () => {
       const stackHeight = getFilesModeStackHeight();
       if (!stackHeight) return {};
@@ -1129,7 +1153,6 @@ function SidebarDefault({
       if (!stackHeight) return;
       const defaultHeight = getFilesModeDefaultPanelHeight();
       setOutlineHeight(defaultHeight);
-      setZoteroHeight(defaultHeight);
       filesModePanelHeightsInitializedRef.current = true;
       observer.disconnect();
     };
@@ -1152,7 +1175,7 @@ function SidebarDefault({
       cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, [getFilesModeDefaultPanelHeight, setOutlineHeight, setZoteroHeight]);
+  }, [getFilesModeDefaultPanelHeight, setOutlineHeight]);
 
   useEffect(() => {
     if (isSectionResizing || layoutOutlineCollapsed) return;
@@ -1337,6 +1360,28 @@ function SidebarDefault({
     setIsZoteroCollapsed((value) => (canCollapsePanel(value) ? !value : value));
   }, [canCollapsePanel]);
 
+  const handleToggleZoteroEnabled = useCallback(() => {
+    const nextEnabled = !zoteroEnabled;
+    if (nextEnabled) {
+      setIsZoteroCollapsed(false);
+    } else if (canCollapsePanel(isZoteroCollapsed)) {
+      setIsZoteroCollapsed(true);
+    }
+    void zoteroSetProjectEnabled(nextEnabled);
+  }, [
+    canCollapsePanel,
+    isZoteroCollapsed,
+    zoteroEnabled,
+    zoteroSetProjectEnabled,
+  ]);
+
+  const handleRefreshZotero = useCallback(async () => {
+    const refreshed = await zoteroRefreshStatus();
+    if (refreshed?.connected) {
+      await zoteroRefreshBrowse();
+    }
+  }, [zoteroRefreshBrowse, zoteroRefreshStatus]);
+
   const toggleSystemPromptsPanel = useCallback(() => {
     setIsSystemPromptsCollapsed((value) =>
       canCollapsePanel(value) ? !value : value,
@@ -1495,53 +1540,89 @@ function SidebarDefault({
               label={isZoteroCollapsed ? "Expand Zotero" : "Collapse Zotero"}
               icon={
                 <span
+                  data-zotero-status-dot={
+                    !zoteroEnabled
+                      ? "off"
+                      : zoteroConnected
+                        ? "connected"
+                        : "disconnected"
+                  }
                   className={cn(
-                    "size-1.5 rounded-full",
-                    zoteroConnected
-                      ? "bg-foreground"
-                      : "bg-muted-foreground/30",
+                    "size-1.5 rounded-full transition-colors",
+                    !zoteroEnabled
+                      ? "bg-muted-foreground/30"
+                      : zoteroConnected
+                        ? "bg-emerald-600 dark:bg-emerald-400"
+                        : "bg-amber-500 dark:bg-amber-400",
                   )}
                 />
               }
               collapsed={isZoteroCollapsed}
               onToggle={toggleZoteroPanel}
               actions={
-                zoteroConnected && !isZoteroCollapsed ? (
-                  <>
-                    <Hint content="Refresh">
-                      <button
-                        className="rounded p-1 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
+                <>
+                  {!isZoteroCollapsed && zoteroEnabled && zoteroConnected ? (
+                    <Hint
+                      content={
+                        quickCiteShortcut
+                          ? `Cite & browse (${quickCiteShortcut})`
+                          : "Cite & browse"
+                      }
+                    >
+                      <SidebarSectionAction
+                        icon={SearchIcon}
+                        aria-label="Cite & browse Zotero"
+                        className="@[252px]/file-sidebar:inline-flex hidden"
                         onClick={(e) => {
                           e.stopPropagation();
-                          void zoteroRefreshBrowse();
+                          setZoteroQuickCiteOpen(true);
                         }}
-                        aria-label="Refresh"
-                      >
-                        <RefreshCwIcon
-                          className={cn(
-                            "size-3.5",
-                            zoteroLoadingBrowse && "animate-spin",
-                          )}
-                        />
-                      </button>
+                      />
                     </Hint>
+                  ) : null}
+                  {!isZoteroCollapsed && zoteroEnabled ? (
                     <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          className="rounded p-1 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
-                          onClick={(e) => e.stopPropagation()}
-                          aria-label="Zotero settings"
-                        >
-                          <SettingsIcon className="size-3.5" />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-48">
-                        <div className="flex items-center gap-2 px-2 py-1">
-                          <UserIcon className="size-3.5 text-muted-foreground" />
+                      <Hint content="Zotero settings">
+                        <DropdownMenuTrigger asChild>
+                          <SidebarSectionAction
+                            icon={SettingsIcon}
+                            aria-label="Zotero settings"
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                        </DropdownMenuTrigger>
+                      </Hint>
+                      <DropdownMenuContent align="end" className="w-52">
+                        <div className="flex items-center gap-2 px-2 py-1.5">
+                          <span
+                            className={cn(
+                              "size-1.5 shrink-0 rounded-full",
+                              zoteroConnected
+                                ? "bg-emerald-600 dark:bg-emerald-400"
+                                : "bg-amber-500 dark:bg-amber-400",
+                            )}
+                          />
                           <span className="truncate text-muted-foreground text-xs">
                             {zoteroSourceLabel}
                           </span>
                         </div>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          onClick={() => void handleRefreshZotero()}
+                        >
+                          <RefreshCwIcon
+                            className={cn(
+                              "mr-2 size-3.5",
+                              zoteroLoadingBrowse && "animate-spin",
+                            )}
+                          />
+                          Refresh Zotero
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => setZoteroApiKeyDialogOpen(true)}
+                        >
+                          <KeyRoundIcon className="mr-2 size-3.5" />
+                          Web API key…
+                        </DropdownMenuItem>
                         {zoteroStatus?.webConfigured && (
                           <>
                             <DropdownMenuSeparator />
@@ -1555,8 +1636,40 @@ function SidebarDefault({
                         )}
                       </DropdownMenuContent>
                     </DropdownMenu>
-                  </>
-                ) : null
+                  ) : null}
+                  <Hint
+                    content={
+                      zoteroEnabled
+                        ? "Disable Zotero for this project"
+                        : "Enable Zotero for this project"
+                    }
+                  >
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={zoteroEnabled}
+                      aria-label={
+                        zoteroEnabled
+                          ? "Disable Zotero for this project"
+                          : "Enable Zotero for this project"
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleZoteroEnabled();
+                      }}
+                      className={cn(
+                        "mr-1 flex h-5 items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring",
+                        !isZoteroCollapsed && zoteroEnabled && "ml-0.5",
+                      )}
+                    >
+                      <SettingsSwitch
+                        checked={zoteroEnabled}
+                        size="sm"
+                        indicatorOnly
+                      />
+                    </button>
+                  </Hint>
+                </>
               }
             />
             <CollapsibleSectionBody
@@ -1565,7 +1678,10 @@ function SidebarDefault({
             >
               <div className="h-full min-h-0">
                 <div className="h-full overflow-hidden">
-                  <ZoteroPanel />
+                  <ZoteroPanel
+                    onOpenQuickCite={() => setZoteroQuickCiteOpen(true)}
+                    onOpenApiKeyDialog={() => setZoteroApiKeyDialogOpen(true)}
+                  />
                 </div>
               </div>
             </CollapsibleSectionBody>
@@ -1606,6 +1722,16 @@ function SidebarDefault({
 
       {/* Footer */}
       <SidebarUtilityControls mode={assistantMode} />
+
+      <ZoteroQuickCiteDialog
+        open={zoteroQuickCiteOpen}
+        onOpenChange={setZoteroQuickCiteOpen}
+        onOpenApiKeyDialog={() => setZoteroApiKeyDialogOpen(true)}
+      />
+      <ZoteroApiKeyDialog
+        open={zoteroApiKeyDialogOpen}
+        onOpenChange={setZoteroApiKeyDialogOpen}
+      />
     </div>
   );
 }
