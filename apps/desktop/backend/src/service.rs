@@ -413,9 +413,138 @@ async fn dispatch(
             }
             result(agent_workspace::list_agent_workspaces(service.clone(), project_root))
         }),
-        "zotero_start_oauth" => result(zotero::zotero_start_oauth(&service.zotero).await),
-        "zotero_complete_oauth" => result(zotero::zotero_complete_oauth(&service.zotero).await),
-        "zotero_cancel_oauth" => result(zotero::zotero_cancel_oauth(&service.zotero).await),
+        "zotero_status" => {
+            let local_only = service.agent_project_role() == project_storage::ProjectRole::Reviewer
+                || argument::<Option<bool>>(&args, "localOnly")?.unwrap_or(false);
+            value(service.zotero.status(local_only).await)
+        }
+        "zotero_save_web_api_key" => {
+            if service.agent_project_role() == project_storage::ProjectRole::Reviewer {
+                Err(json!("Zotero account settings are unavailable in reviewer mode."))
+            } else {
+                result(
+                    service
+                        .zotero
+                        .save_web_api_key(&service, &argument::<String>(&args, "apiKey")?)
+                        .await,
+                )
+            }
+        }
+        "zotero_clear_web_api_key" => {
+            if service.agent_project_role() == project_storage::ProjectRole::Reviewer {
+                Err(json!("Zotero account settings are unavailable in reviewer mode."))
+            } else {
+                result(service.zotero.clear_web_api_key(&service).await)
+            }
+        }
+        "zotero_get_project_config" => tokio::task::block_in_place(|| {
+            result(
+                service
+                    .zotero
+                    .get_project_config(&service, &argument::<String>(&args, "projectRoot")?),
+            )
+        }),
+        "zotero_set_project_config" => {
+            if service.agent_project_role() == project_storage::ProjectRole::Reviewer {
+                Err(json!("Zotero project settings cannot be modified in reviewer mode."))
+            } else {
+                result(
+                    service
+                        .zotero
+                        .set_project_config(
+                            &service,
+                            &argument::<String>(&args, "projectRoot")?,
+                            argument(&args, "config")?,
+                        )
+                        .await,
+                )
+            }
+        }
+        "zotero_migrate_legacy" => {
+            if service.agent_project_role() == project_storage::ProjectRole::Reviewer {
+                Err(json!("Zotero migration is unavailable in reviewer mode."))
+            } else {
+                result(
+                    service
+                        .zotero
+                        .migrate_legacy(&service, argument(&args, "payload")?)
+                        .await,
+                )
+            }
+        }
+        "zotero_browse" => {
+            let local_only = service.agent_project_role() == project_storage::ProjectRole::Reviewer
+                || argument::<Option<bool>>(&args, "localOnly")?.unwrap_or(false);
+            let req = zotero::ZoteroBrowseRequest {
+                project_root: argument(&args, "projectRoot")?,
+                library_id: argument(&args, "libraryId")?,
+                collection_key: argument(&args, "collectionKey")?,
+                tag_prefix: argument(&args, "tagPrefix")?,
+                local_only,
+            };
+            result(service.zotero.browse(&service, req).await)
+        }
+        "zotero_search" => {
+            let mut req: zotero::ZoteroSearchRequest = argument(&args, "request")?;
+            if service.agent_project_role() == project_storage::ProjectRole::Reviewer {
+                req.local_only = true;
+            }
+            result(service.zotero.search(&service, req).await)
+        }
+        "zotero_get_items" => {
+            let items: Vec<zotero::ZoteroItemRef> = argument(&args, "items")?;
+            let include_fulltext =
+                argument::<Option<bool>>(&args, "includeFulltext")?.unwrap_or(false);
+            let local_only = service.agent_project_role() == project_storage::ProjectRole::Reviewer
+                || argument::<Option<bool>>(&args, "localOnly")?.unwrap_or(false);
+            result(
+                service
+                    .zotero
+                    .get_items(&items, include_fulltext, local_only)
+                    .await,
+            )
+        }
+        "zotero_prepare_bib_merge" => {
+            if service.agent_project_role() == project_storage::ProjectRole::Reviewer {
+                Err(json!("Modifying .bib files is unavailable in reviewer mode."))
+            } else {
+                let project_root: String = argument(&args, "projectRoot")?;
+                let existing_content: String = argument(&args, "existingContent")?;
+                let mode: zotero::ZoteroBibMergeMode = argument(&args, "mode")?;
+                let items: Option<Vec<zotero::ZoteroItemRef>> = argument(&args, "items")?;
+                result(
+                    service
+                        .zotero
+                        .prepare_bib_merge(
+                            &service,
+                            &project_root,
+                            &existing_content,
+                            mode,
+                            items.as_deref(),
+                            false,
+                        )
+                        .await,
+                )
+            }
+        }
+        "zotero_record_sync" => {
+            if service.agent_project_role() == project_storage::ProjectRole::Reviewer {
+                Err(json!("Recording Zotero sync is unavailable in reviewer mode."))
+            } else {
+                result(
+                    service
+                        .zotero
+                        .record_sync(
+                            &service,
+                            &argument::<String>(&args, "projectRoot")?,
+                            argument(&args, "targetBibPath")?,
+                            argument(&args, "itemKeyMap")?,
+                            argument(&args, "lastSyncedAt")?,
+                        )
+                        .await,
+                )
+            }
+        }
         "list_shared_sessions" => result(
             shared_sessions::list_shared_sessions(service.clone(), argument(&args, "projectPath")?)
                 .await,

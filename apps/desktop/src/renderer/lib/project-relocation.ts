@@ -1,7 +1,6 @@
 import { invoke } from "@/lib/desktop/core";
 import { copyProjectEntry, useProjectStore } from "@/stores/project-store";
 import { useSettingsStore } from "@/stores/settings-store";
-import { useZoteroStore } from "@/stores/zotero-store";
 import type { ProjectRole } from "../../project-role";
 
 /**
@@ -48,9 +47,6 @@ export async function relocateProject(
       from,
       to,
     ),
-  }));
-  useZoteroStore.setState((state) => ({
-    syncedCollections: copyProjectEntry(state.syncedCollections, from, to),
   }));
   useProjectStore.getState().relocateRecentProject(from, role, to);
   return "moved";

@@ -8,7 +8,6 @@ import {
   type ProposedChange,
   useProposedChangesStore,
 } from "@/stores/proposed-changes-store";
-import { useZoteroStore } from "@/stores/zotero-store";
 
 function writeFromAnotherWindow(key: string, state: unknown, version = 0) {
   const value = JSON.stringify({ state, version });
@@ -51,15 +50,6 @@ beforeEach(() => {
     workspaceReviewsByProject: {},
   });
   useAgentReviewQueueStore.setState({ entries: [] });
-  useZoteroStore.setState({
-    apiKey: null,
-    userID: null,
-    username: null,
-    syncedCollections: {},
-    isAuthenticated: false,
-    isValidating: false,
-    collections: [],
-  });
   vi.clearAllMocks();
 });
 
@@ -200,45 +190,6 @@ describe("persisted state across windows", () => {
     expect(
       savedState("catalex-proposed-changes").workspaceReviewsByProject,
     ).toEqual({});
-  });
-
-  it("shares Zotero collections and clears authentication on remote disconnect", () => {
-    const collection = {
-      collectionKey: "papers",
-      name: "Papers",
-      bibFileName: "papers.bib",
-      libraryVersion: 1,
-      keyMap: {},
-    };
-    useZoteroStore.setState({ isValidating: true });
-    writeFromAnotherWindow("catalex-zotero", {
-      apiKey: "test-only-placeholder",
-      userID: "test-user",
-      username: "Test",
-      syncedCollections: {
-        "/one": { papers: collection },
-        "/two": { papers: collection },
-      },
-    });
-    expect(useZoteroStore.getState()).toMatchObject({
-      isAuthenticated: true,
-      isValidating: true,
-    });
-    useZoteroStore.getState().removeCollection("papers");
-    expect(savedState("catalex-zotero").syncedCollections["/two"]).toEqual({
-      papers: collection,
-    });
-    writeFromAnotherWindow("catalex-zotero", {
-      apiKey: null,
-      userID: null,
-      username: null,
-      syncedCollections: {},
-    });
-    expect(useZoteroStore.getState()).toMatchObject({
-      apiKey: null,
-      isAuthenticated: false,
-      isValidating: true,
-    });
   });
 
   it("ignores session storage events even when their key matches", () => {

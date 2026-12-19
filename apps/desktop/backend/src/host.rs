@@ -20,7 +20,7 @@ pub struct ServiceState {
     pub comments: Arc<crate::comments::CommentService>,
     pub project_files: Arc<crate::project_files::ProjectFiles>,
     pub questions: crate::agent_questions::AgentQuestions,
-    pub zotero: crate::zotero::ZoteroOAuthState,
+    pub zotero: Arc<crate::zotero::ZoteroService>,
 }
 
 impl ServiceState {
@@ -56,6 +56,9 @@ impl ServiceState {
         let reviewer_chat_storage = project.as_ref().map(|(root, paths, _)| {
             (root.clone(), paths.project_id.clone(), data_dir.with_file_name("sessions"))
         });
+        let zotero = retained
+            .map(|base| base.zotero.clone())
+            .unwrap_or_else(|| Arc::new(crate::zotero::ZoteroService::new(data_dir.clone())));
         Arc::new(Self {
             data_dir,
             cache_dir,
@@ -71,7 +74,7 @@ impl ServiceState {
             comments: retained.map(|base| base.comments.clone()).unwrap_or_default(),
             project_files: retained.map(|base| base.project_files.clone()).unwrap_or_default(),
             questions: Default::default(),
-            zotero: Default::default(),
+            zotero,
         })
     }
 

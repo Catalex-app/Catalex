@@ -942,13 +942,17 @@ function SidebarDefault({
       ),
     [commentFiles, commentsLoaded],
   );
-  const zoteroAuthenticated = useZoteroStore((s) => s.isAuthenticated);
-  const zoteroUsername = useZoteroStore((s) => s.username);
-  const zoteroLoadingCollections = useZoteroStore(
-    (s) => s.isLoadingCollections,
-  );
-  const zoteroLoadCollections = useZoteroStore((s) => s.loadCollections);
-  const zoteroDisconnect = useZoteroStore((s) => s.disconnect);
+  const zoteroStatus = useZoteroStore((s) => s.status);
+  const zoteroConnected = Boolean(zoteroStatus?.connected);
+  const zoteroSourceLabel =
+    zoteroStatus?.activeTransport === "local"
+      ? zoteroStatus.bbtAvailable
+        ? "Local · Zotero + BBT"
+        : "Local · Zotero"
+      : (zoteroStatus?.webUsername ?? "Web API");
+  const zoteroLoadingBrowse = useZoteroStore((s) => s.isLoadingBrowse);
+  const zoteroRefreshBrowse = useZoteroStore((s) => s.refreshBrowse);
+  const zoteroClearWebApiKey = useZoteroStore((s) => s.clearWebApiKey);
   const [filesStackHeight, setFilesStackHeight] = useState(0);
   const [isFilesCollapsed, setIsFilesCollapsed] = useState(false);
   const [isSessionsCollapsed, setIsSessionsCollapsed] = useState(false);
@@ -1493,7 +1497,7 @@ function SidebarDefault({
                 <span
                   className={cn(
                     "size-1.5 rounded-full",
-                    zoteroAuthenticated
+                    zoteroConnected
                       ? "bg-foreground"
                       : "bg-muted-foreground/30",
                   )}
@@ -1502,21 +1506,21 @@ function SidebarDefault({
               collapsed={isZoteroCollapsed}
               onToggle={toggleZoteroPanel}
               actions={
-                zoteroAuthenticated && !isZoteroCollapsed ? (
+                zoteroConnected && !isZoteroCollapsed ? (
                   <>
                     <Hint content="Refresh">
                       <button
                         className="rounded p-1 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
                         onClick={(e) => {
                           e.stopPropagation();
-                          zoteroLoadCollections();
+                          void zoteroRefreshBrowse();
                         }}
                         aria-label="Refresh"
                       >
                         <RefreshCwIcon
                           className={cn(
                             "size-3.5",
-                            zoteroLoadingCollections && "animate-spin",
+                            zoteroLoadingBrowse && "animate-spin",
                           )}
                         />
                       </button>
@@ -1526,22 +1530,29 @@ function SidebarDefault({
                         <button
                           className="rounded p-1 text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground"
                           onClick={(e) => e.stopPropagation()}
+                          aria-label="Zotero settings"
                         >
                           <SettingsIcon className="size-3.5" />
                         </button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="start" className="w-44">
+                      <DropdownMenuContent align="start" className="w-48">
                         <div className="flex items-center gap-2 px-2 py-1">
                           <UserIcon className="size-3.5 text-muted-foreground" />
                           <span className="truncate text-muted-foreground text-xs">
-                            {zoteroUsername}
+                            {zoteroSourceLabel}
                           </span>
                         </div>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem onClick={zoteroDisconnect}>
-                          <LogOutIcon className="mr-2 size-3.5" />
-                          Disconnect
-                        </DropdownMenuItem>
+                        {zoteroStatus?.webConfigured && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              onClick={() => void zoteroClearWebApiKey()}
+                            >
+                              <LogOutIcon className="mr-2 size-3.5" />
+                              Clear Web API key
+                            </DropdownMenuItem>
+                          </>
+                        )}
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </>

@@ -52,7 +52,7 @@ import {
 } from "./chat-checkpoints";
 import { WorkspaceStateStorage } from "./workspace-state-storage";
 import { PdfSnapshots } from "./pdf-snapshots";
-import { RENDERER_CSP } from "./security";
+import { isAllowedExternalUrl, RENDERER_CSP } from "./security";
 import {
   signedMacBuild,
   downloadMacUpdate,
@@ -422,7 +422,10 @@ function presentWindow(win: BrowserWindow, maximize = false) {
 
 async function openExternal(value: unknown) {
   if (typeof value !== "string") throw new Error("A URL or path is required.");
-  if (/^(https?:|mailto:)/i.test(value)) return shell.openExternal(value);
+  if (/^(https?:|mailto:|zotero:)/i.test(value)) {
+    if (!isAllowedExternalUrl(value)) throw new Error("Invalid external URL.");
+    return shell.openExternal(value);
+  }
   const file = value.startsWith("file:") ? fileURLToPath(value) : value;
   const error = await shell.openPath(await files.check(file));
   if (error) throw new Error(error);

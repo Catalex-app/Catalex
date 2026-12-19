@@ -417,10 +417,24 @@ test("sidebar sections align their rows and keep header actions separate", async
     const zoteroModule = "/src/renderer/stores/zotero-store.ts";
     const { useZoteroStore } = await import(zoteroModule);
     useZoteroStore.setState({
-      isAuthenticated: true,
-      apiKey: null,
+      status: {
+        connected: true,
+        activeTransport: "local",
+        localAvailable: true,
+        localStatus: "available",
+        bbtAvailable: false,
+        webConfigured: false,
+        webUsername: null,
+        webUserId: null,
+      },
       collections: [
-        { key: "sample", name: "References", parentKey: false, itemCount: 4 },
+        {
+          key: "sample",
+          libraryId: "user",
+          name: "References",
+          parentKey: null,
+          itemCount: 4,
+        },
       ],
     });
     const documentModule = "/src/renderer/stores/document-store.ts";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RENDERER_CSP } from "./security";
+import { isAllowedExternalUrl, RENDERER_CSP } from "./security";
 
 const directives = new Map(
   RENDERER_CSP.split(";").map((directive) => {
@@ -53,13 +53,41 @@ describe("packaged renderer content policy", () => {
     expect(connections).toEqual(
       expect.arrayContaining([
         "catalex-asset:",
-        "https://api.zotero.org",
         "https://ccfddl.github.io",
         "https://ccfddl.com",
       ]),
     );
+    expect(connections).not.toContain("https://api.zotero.org");
     for (const unrestricted of ["*", "http:", "https:", "file:", "ipc:"]) {
       expect(connections).not.toContain(unrestricted);
     }
+  });
+});
+
+describe("external URL allowlist", () => {
+  it("allows https, http, mailto, and zotero deep links", () => {
+    expect(isAllowedExternalUrl("https://www.zotero.org/settings/keys")).toBe(
+      true,
+    );
+    expect(isAllowedExternalUrl("http://example.com")).toBe(true);
+    expect(isAllowedExternalUrl("mailto:author@example.com")).toBe(true);
+    expect(isAllowedExternalUrl("zotero://select/library/items/ABCD1234")).toBe(
+      true,
+    );
+    expect(
+      isAllowedExternalUrl("zotero://open-pdf/library/items/PDFKEY12?page=3"),
+    ).toBe(true);
+  });
+
+  it("rejects disallowed protocols and URLs containing whitespace or control characters", () => {
+    expect(isAllowedExternalUrl("javascript:alert(1)")).toBe(false);
+    expect(isAllowedExternalUrl("file:///etc/passwd")).toBe(false);
+    expect(isAllowedExternalUrl("zotero://select/library/items/A B")).toBe(
+      false,
+    );
+    expect(isAllowedExternalUrl("zotero://select/library/items/A\nB")).toBe(
+      false,
+    );
+    expect(isAllowedExternalUrl("https://example.com/\tfoo")).toBe(false);
   });
 });
