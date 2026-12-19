@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.5.2]
+
+### TL;DR
+
+Much better support for large projects, along with a round of smaller fixes to make Catalex feel more reliable and robust.
+
+- **Fast, lightweight large-file handling:** Agent drafts (Author and Reviewer) and LaTeX builds now use APFS zero-copy cloning on macOS, and files over 8 MB stay outside automatic History so snapshots stay small and fast.
+- **Large files are still protected, and PDFs stay smooth:** Even in auto-apply mode, agent changes to files over 8 MB pause for explicit review (with a clear Rewind note), compiled PDFs stream from disk, and the editor guards against freezing on huge text files.
+- **A more polished navigation experience:** Fixed Split-view scroll jumps, missing PDF locate highlights, and comment-handle drag misses. Also, hover tooltips no longer block clicks!
+
+### Full Changelog
+
+**Large files and performance**
+
+- Zero-copy cloning: Agent drafts, concurrent multi-tab workspaces, Reviewer mirrors, and LaTeX build staging use APFS copy-on-write cloning on macOS, with a bounded streaming fallback on copy-only volumes.
+- Automatic History (8 MB limit): Files over 8 MB are excluded from local History snapshots. **Rewind** leaves them unchanged on disk, marks them **Skipped** with a hover explanation, and lists skipped large files before restoring.
+- Manage automatic history: Added a dedicated expandable **Files over 8.0 MB** section, aligned the dialog to Catalex's shared smooth resize layout, and refined the storage bar in light and dark themes.
+- Agent file review: Even when auto-apply is enabled, agent changes to files over 8 MB always pause for explicit **Accept** or **Reject**, showing a **Cannot undo in Rewind** (or **Outside History**) note while preserving file permissions and crash-safe settlement recovery.
+- Editor and PDFs: Compiled PDFs load from file-backed snapshots instead of copying raw bytes over IPC, Reviewer PDF extraction enforces page and byte bounds, and the text editor caps live loading at 4 MB (with **Open Anyway** for 1–4 MB files, whole-file review for 4–8 MB drafts, and automatic refresh when files grow or shrink externally).
+- Git and LaTeX: Git status, gutter baselines, and conflict detection inspect large files without mutating `.git/index` or loading oversized blobs, large whole-file conflicts resolve via native streaming Git checkout, and LaTeX staging preserves valid in-project file symlinks and prebuilt `.bbl` bibliographies.
+
+**PDF, comments, and polish**
+
+- Split view reading position: Reopening Split view from PDF keeps both the PDF and editor in place across late line-wrap reflows instead of drifting to another page.
+- PDF locate and comment centering: Locating a passage while a PDF is still loading keeps its highlight, deferred scroll events no longer dismiss arrival highlights, and switching from Split during a build now centers the selected comment once the PDF returns.
+- Comment range handles: Handles stay in place across editor updates instead of briefly disappearing and turning drags into text selections.
+- Tooltips: Shared hover tooltips are now click-through so they never swallow clicks on nearby buttons or tabs.
+
 ## [0.5.1]
 
 ### TL;DR
