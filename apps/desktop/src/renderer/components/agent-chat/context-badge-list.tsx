@@ -13,7 +13,7 @@ import {
   isSelectionRangeContextLabel,
   type ChatContextBadge,
 } from "@/lib/chat-context";
-import { FileIcon, PinIcon, XIcon } from "lucide-react";
+import { BookOpenIcon, FileIcon, PinIcon, XIcon } from "lucide-react";
 import { Hint } from "@/components/ui/tooltip";
 import { ChatImagePreview } from "./chat-image-preview";
 import { cn } from "@/lib/utils";
@@ -301,6 +301,9 @@ export function ContextBadge({
   const showPin =
     (onPin || onRemove) &&
     (ctx.comment || isSelectionRangeContextLabel(ctx.label));
+  const zoteroTooltip = ctx.zotero
+    ? `${ctx.zotero.title || ctx.zotero.citekey}${ctx.zotero.year ? ` (${ctx.zotero.year})` : ""}`
+    : undefined;
   const badge = ctx.imageDataUrl ? (
     <span
       className="inline-flex max-w-full items-center gap-1 rounded-sm border border-border bg-transparent py-0.5 pr-0.5 pl-1 font-mono text-muted-foreground text-xs transition-colors hover:border-muted-foreground/50 hover:bg-muted/50 hover:text-foreground"
@@ -331,9 +334,12 @@ export function ContextBadge({
       {...(onActivate && {
         role: "button",
         tabIndex: 0,
-        "aria-label": `Show ${ctx.comment ? "comment @" : ctx.selectionKey?.startsWith("file:") ? "file " : "selection "}${ctx.label}`,
+        "aria-label": ctx.zotero
+          ? `Open Zotero reference ${ctx.zotero.title || ctx.zotero.citekey}`
+          : `Show ${ctx.comment ? "comment @" : ctx.selectionKey?.startsWith("file:") ? "file " : "selection "}${ctx.label}`,
       })}
       data-attachment-chip={ctx.attachment ? "true" : undefined}
+      data-zotero-chip={ctx.zotero ? "true" : undefined}
       data-selection-chip={ctx.comment || ctx.attachment ? undefined : "true"}
       data-comment-chip={ctx.comment ? "true" : undefined}
       data-selection-pinned={Boolean(pinned)}
@@ -386,9 +392,12 @@ export function ContextBadge({
             (ctx.proposedDraft ? ctx.selectedText : undefined))
       }
     >
-      {ctx.attachment && (
-        <FileIcon aria-hidden="true" className="size-3 shrink-0" />
-      )}
+      {ctx.attachment &&
+        (ctx.zotero ? (
+          <BookOpenIcon aria-hidden="true" className="size-3 shrink-0" />
+        ) : (
+          <FileIcon aria-hidden="true" className="size-3 shrink-0" />
+        ))}
       {draftLabel && (
         <span className="shrink-0 font-sans" data-proposed-draft-context="true">
           {draftLabel} ·
@@ -468,6 +477,8 @@ export function ContextBadge({
     </span>
   );
   const hint =
-    tooltip ?? (ctx.attachment && !ctx.imageDataUrl ? ctx.filePath : undefined);
+    tooltip ??
+    zoteroTooltip ??
+    (ctx.attachment && !ctx.imageDataUrl ? ctx.filePath : undefined);
   return hint !== undefined ? <Hint content={hint}>{badge}</Hint> : badge;
 }

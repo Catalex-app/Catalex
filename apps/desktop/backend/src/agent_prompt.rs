@@ -52,11 +52,31 @@ fn comment_rules() -> &'static str {
     "To leave a comment, use create_comment with a project-relative path and an exact passage; for a standalone PDF, call read_pdf first and pass its page and fingerprint. Comment changes apply directly in every approval mode. Use list_comments before editing, resolving, or deleting, and reread on a revision conflict. Before changing existing comments, briefly say what you intend; one notice can cover a related group and needs no reply. Prefer resolving to deleting; delete only when asked. When a comment should be resolved because of text you propose in this draft, call resolve_comment with when \"accepted\": the app resolves it once the user accepts every proposed edit in that file, and keeps it open otherwise. Do not wait for the text decision and do not resolve such a comment now. Never edit the comment storage files comments.json or comments-agents.json."
 }
 
+const AUTHOR_ZOTERO_RULE: &str = "Zotero: Zotero is enabled for this project. When finding or verifying references, search the project's Zotero scope first via zotero_search (use zotero_browse to inspect collections/tags and zotero_get_item for abstracts, notes, highlights, and verified BibTeX), and fall back to scope \"all\" only if needed. Never invent citations or BibTeX entries; edit .bib and \\cite{...} in the draft as usual.";
+
+const REVIEWER_ZOTERO_RULE: &str = "Zotero: local Zotero is enabled for this project (read-only, stays on this machine). You may search the reviewer's local Zotero library via zotero_search, zotero_browse, and zotero_get_item to check published related work, without sending paper text to any external service.";
+
 pub(crate) fn system_prompt(provider: Provider, role: ProjectRole) -> &'static str {
     match role {
         ProjectRole::Author => author_prompt(provider),
         ProjectRole::Reviewer => reviewer_prompt(provider),
     }
+}
+
+pub(crate) fn system_prompt_with_zotero(
+    provider: Provider,
+    role: ProjectRole,
+    zotero_enabled: bool,
+) -> String {
+    let base = system_prompt(provider, role);
+    if !zotero_enabled {
+        return base.to_string();
+    }
+    let rule = match role {
+        ProjectRole::Author => AUTHOR_ZOTERO_RULE,
+        ProjectRole::Reviewer => REVIEWER_ZOTERO_RULE,
+    };
+    format!("{base}\n{rule}")
 }
 
 pub(crate) fn author_prompt(provider: Provider) -> &'static str {
@@ -199,5 +219,38 @@ mod tests {
         assert_eq!(reviewer, super::system_prompt(Provider::Claude, ProjectRole::Reviewer));
         assert_eq!(reviewer.matches("<ref file=").count(), 1);
         assert!(app_instructions("claude", Some("editor")).is_err());
+    }
+
+    #[test]
+    fn zotero_prompt_guidance_is_conditional_and_preserves_baseline_when_disabled() {
+        for provider in [
+            Provider::Claude,
+            Provider::Codex,
+            Provider::Pi,
+            Provider::Antigravity,
+        ] {
+            for role in [ProjectRole::Author, ProjectRole::Reviewer] {
+                let baseline = super::system_prompt(provider, role);
+                let disabled = system_prompt_with_zotero(provider, role, false);
+                assert_eq!(disabled, baseline);
+                assert!(!disabled.contains("zotero_search"));
+
+                let enabled = system_prompt_with_zotero(provider, role, true);
+                assert!(enabled.starts_with(baseline));
+                assert!(enabled.contains("zotero_search"));
+                assert!(enabled.contains("zotero_browse"));
+                assert!(enabled.contains("zotero_get_item"));
+                match role {
+                    ProjectRole::Author => {
+                        assert!(enabled.contains("scope \"all\""));
+                        assert!(enabled.contains("BibTeX"));
+                    }
+                    ProjectRole::Reviewer => {
+                        assert!(enabled.contains("local Zotero"));
+                        assert!(enabled.contains("external service"));
+                    }
+                }
+            }
+        }
     }
 }

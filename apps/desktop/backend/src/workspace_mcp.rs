@@ -32,6 +32,8 @@ type Executor = Arc<
         + Sync,
 >;
 
+pub(crate) type ZoteroEnabledCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
 #[derive(Clone, serde::Serialize)]
 pub struct ConnectionSettings {
     pub url: String,
@@ -41,6 +43,7 @@ pub struct ConnectionSettings {
 pub struct WorkspaceMcp {
     pub settings: ConnectionSettings,
     pub(crate) role: ProjectRole,
+    zotero_enabled: ZoteroEnabledCheck,
     active: Arc<Mutex<Option<Arc<TurnScope>>>>,
     shutdown: CancellationToken,
 }
@@ -85,7 +88,7 @@ pub(crate) struct ToolDef {
     pub(crate) run: fn(ToolCall) -> ToolFuture,
 }
 
-fn tools() -> impl Iterator<Item = &'static ToolDef> {
+fn baseline_tools() -> impl Iterator<Item = &'static ToolDef> {
     [
         crate::verification::TOOLS,
         crate::comments::pdf::TOOLS,
@@ -96,21 +99,38 @@ fn tools() -> impl Iterator<Item = &'static ToolDef> {
     .flatten()
 }
 
-pub(crate) fn tools_for_role(role: ProjectRole) -> impl Iterator<Item = &'static ToolDef> {
-    tools().filter_map(move |tool| match (role, tool.name) {
-        (ProjectRole::Author, _) | (ProjectRole::Reviewer, "ask_user" | "view_pdf") => Some(tool),
+fn tools(zotero_enabled: bool) -> impl Iterator<Item = &'static ToolDef> {
+    baseline_tools().chain(if zotero_enabled {
+        crate::zotero::TOOLS.iter()
+    } else {
+        [].iter()
+    })
+}
+
+pub(crate) fn tools_for_role(
+    role: ProjectRole,
+    zotero_enabled: bool,
+) -> impl Iterator<Item = &'static ToolDef> {
+    tools(zotero_enabled).filter_map(move |tool| match (role, tool.name) {
+        (ProjectRole::Author, _)
+        | (
+            ProjectRole::Reviewer,
+            "ask_user" | "view_pdf" | "zotero_browse" | "zotero_search" | "zotero_get_item",
+        ) => Some(tool),
         (ProjectRole::Reviewer, "read_pdf") => Some(&crate::comments::pdf::REVIEWER_READ_PDF),
         _ => None,
     })
 }
 
-pub(crate) fn tool_names_for_role(role: ProjectRole) -> Vec<&'static str> {
-    tools_for_role(role).map(|tool| tool.name).collect()
+pub(crate) fn tool_names_for_role(role: ProjectRole, zotero_enabled: bool) -> Vec<&'static str> {
+    tools_for_role(role, zotero_enabled)
+        .map(|tool| tool.name)
+        .collect()
 }
 
 #[cfg(test)]
 pub(crate) fn tool_names() -> Vec<&'static str> {
-    tool_names_for_role(ProjectRole::Author)
+    tool_names_for_role(ProjectRole::Author, false)
 }
 
 pub(crate) fn no_input() -> Value {
@@ -159,8 +179,18 @@ impl WorkspaceMcp {
         origin: crate::comments::AgentOrigin,
     ) -> Result<Arc<Self>, String> {
         let role = window.service.agent_project_role();
+        let zotero_window = window.clone();
+        let zotero_root = source_root.clone();
+        let zotero_enabled: ZoteroEnabledCheck = Arc::new(move || {
+            zotero_window
+                .service
+                .zotero
+                .is_project_enabled(&zotero_window.service, &zotero_root)
+        });
+        let execute_zotero = zotero_enabled.clone();
         let execute: Executor = Arc::new(move |scope, tool, arguments| {
-            let Some(def) = tools_for_role(role).find(|def| def.name == tool) else {
+            let Some(def) = tools_for_role(role, (execute_zotero)()).find(|def| def.name == tool)
+            else {
                 return Box::pin(async move {
                     tool_result(Err(format!("unknown_tool: {PRODUCT_NAME} Workspace does not provide `{tool}`")))
                 });
@@ -178,7 +208,11 @@ impl WorkspaceMcp {
                 arguments,
             })
         });
-        Self::serve_for_role(execute, role).await
+        Self::serve_for_role_with_zotero(execute, role, zotero_enabled).await
+    }
+
+    pub(crate) fn zotero_enabled(&self) -> bool {
+        (self.zotero_enabled)()
     }
 
     #[cfg(test)]
@@ -186,7 +220,16 @@ impl WorkspaceMcp {
         Self::serve_for_role(execute, ProjectRole::Author).await
     }
 
+    #[cfg(test)]
     async fn serve_for_role(execute: Executor, role: ProjectRole) -> Result<Arc<Self>, String> {
+        Self::serve_for_role_with_zotero(execute, role, Arc::new(|| false)).await
+    }
+
+    async fn serve_for_role_with_zotero(
+        execute: Executor,
+        role: ProjectRole,
+        zotero_enabled: ZoteroEnabledCheck,
+    ) -> Result<Arc<Self>, String> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .map_err(|error| format!("Could not start {PRODUCT_NAME} MCP: {error}"))?;
@@ -197,6 +240,7 @@ impl WorkspaceMcp {
         let handler = WorkspaceHandler {
             execute,
             role,
+            zotero_enabled: zotero_enabled.clone(),
             pending: Arc::new(tokio::sync::Semaphore::new(8)),
         };
         let config = StreamableHttpServerConfig::default()
@@ -233,6 +277,7 @@ impl WorkspaceMcp {
                 headers: std::collections::HashMap::from([("Authorization".into(), bearer)]),
             },
             role,
+            zotero_enabled,
             active,
             shutdown,
         }))
@@ -308,18 +353,25 @@ async fn authenticate(
 struct WorkspaceHandler {
     execute: Executor,
     role: ProjectRole,
+    zotero_enabled: ZoteroEnabledCheck,
     pending: Arc<tokio::sync::Semaphore>,
 }
 
-fn tool_catalog_for_role(role: ProjectRole) -> Vec<Tool> {
-    tools_for_role(role)
-        .map(|tool| Tool::new(tool.name, tool.description, (tool.input)().as_object().unwrap().clone()))
+fn tool_catalog_for_role(role: ProjectRole, zotero_enabled: bool) -> Vec<Tool> {
+    tools_for_role(role, zotero_enabled)
+        .map(|tool| {
+            Tool::new(
+                tool.name,
+                tool.description,
+                (tool.input)().as_object().cloned().unwrap_or_default(),
+            )
+        })
         .collect()
 }
 
 #[cfg(test)]
 fn tool_catalog() -> Vec<Tool> {
-    tool_catalog_for_role(ProjectRole::Author)
+    tool_catalog_for_role(ProjectRole::Author, false)
 }
 
 fn mcp_result(result: VerificationToolResult) -> CallToolResult {
@@ -351,8 +403,10 @@ impl ServerHandler for WorkspaceHandler {
         _: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let mut result = ListToolsResult::default();
-        result.tools = tool_catalog_for_role(self.role);
+        let mut result = ListToolsResult {
+            tools: tool_catalog_for_role(self.role, (self.zotero_enabled)()),
+            ..Default::default()
+        };
         // New-protocol clients validate these required cache fields. Leave the
         // legacy response unchanged, including for Codex's 2025-06-18 client.
         if context
@@ -390,7 +444,9 @@ impl ServerHandler for WorkspaceHandler {
         let arguments = Value::Object(request.arguments.unwrap_or_default());
         let execute = self.execute.clone();
         let token = scope.cancelled.clone();
-        let Some(tool) = tools_for_role(self.role).find(|tool| tool.name == request.name) else {
+        let Some(tool) =
+            tools_for_role(self.role, (self.zotero_enabled)()).find(|tool| tool.name == request.name)
+        else {
             let error = format!("unknown_tool: {PRODUCT_NAME} Workspace does not provide `{}`", request.name);
             return Ok(mcp_result(tool_result(Err(error))).into());
         };
@@ -438,16 +494,45 @@ pub(crate) mod tests {
         // Sent with every turn. Rules for using a tool go in the session text
         // or a skill; a description says what the tool does.
         assert!(catalog.len() < 7_500, "{}", catalog.len());
-        for tool in tools() {
+        for tool in tools(true) {
             assert!(tool.description.len() < 600, "{}: {}", tool.name, tool.description.len());
         }
-        eprintln!("catalog bytes: {}; session text bytes: {:?}", catalog.len(), [crate::agent_prompt::Provider::Claude, crate::agent_prompt::Provider::Codex, crate::agent_prompt::Provider::Pi].map(|p| crate::agent_prompt::author_prompt(p).len()));
+        let catalog_with_zotero =
+            serde_json::to_string(&tool_catalog_for_role(ProjectRole::Author, true))
+                .unwrap_or_default();
+        eprintln!(
+            "catalog bytes: {} (with Zotero: {}); session text bytes: {:?}",
+            catalog.len(),
+            catalog_with_zotero.len(),
+            [
+                crate::agent_prompt::Provider::Claude,
+                crate::agent_prompt::Provider::Codex,
+                crate::agent_prompt::Provider::Pi,
+            ]
+            .map(|p| crate::agent_prompt::author_prompt(p).len())
+        );
+        assert!(
+            catalog_with_zotero.len() < 8_500,
+            "catalog with Zotero too large: {}",
+            catalog_with_zotero.len()
+        );
     }
 
     #[tokio::test]
     async fn reviewer_workspace_lists_and_dispatches_only_its_tools() {
         let names = ["read_pdf", "view_pdf", "ask_user"];
-        assert_eq!(tool_names_for_role(ProjectRole::Reviewer), names);
+        assert_eq!(tool_names_for_role(ProjectRole::Reviewer, false), names);
+        assert_eq!(
+            tool_names_for_role(ProjectRole::Reviewer, true),
+            [
+                "read_pdf",
+                "view_pdf",
+                "ask_user",
+                "zotero_browse",
+                "zotero_search",
+                "zotero_get_item",
+            ]
+        );
         let connection = WorkspaceMcp::serve_for_role(Arc::new(|_, tool, _| {
             Box::pin(async move { tool_result(Ok(json!(tool))) })
         }), ProjectRole::Reviewer).await.unwrap();
@@ -459,7 +544,7 @@ pub(crate) mod tests {
         let schema = &listed["result"]["tools"][0]["inputSchema"];
         assert_eq!(schema["properties"]["passage"]["type"], "string");
         assert_eq!(schema["required"], json!(["filePath", "pages"]));
-        let author_read = tools_for_role(ProjectRole::Author).find(|tool| tool.name == "read_pdf").unwrap();
+        let author_read = tools_for_role(ProjectRole::Author, false).find(|tool| tool.name == "read_pdf").unwrap();
         assert!((author_read.input)()["properties"].get("passage").is_none());
         for name in names {
             let reply = rpc(&connection, "tools/call", json!({"name":name})).await;
@@ -531,17 +616,25 @@ pub(crate) mod tests {
             .body(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string())
     }
 
-    async fn rpc(connection: &WorkspaceMcp, method: &str, params: Value) -> Value {
+    pub(crate) async fn rpc_json(
+        connection: &WorkspaceMcp,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
         let text = request(connection, method, params)
             .send()
             .await
-            .unwrap()
+            .map_err(|e| e.to_string())?
             .error_for_status()
-            .unwrap()
+            .map_err(|e| e.to_string())?
             .text()
             .await
-            .unwrap();
-        serde_json::from_str(&text).unwrap()
+            .map_err(|e| e.to_string())?;
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    }
+
+    async fn rpc(connection: &WorkspaceMcp, method: &str, params: Value) -> Value {
+        rpc_json(connection, method, params).await.unwrap()
     }
 
     #[tokio::test]
@@ -902,6 +995,55 @@ pub(crate) mod tests {
         let _next_turn = connection.begin_turn("/draft-next".into(), None).unwrap();
         let result = rpc(&connection, "tools/call", json!({"name":"workspace_state"})).await;
         assert_eq!(result["result"]["isError"], false);
+    }
+
+    #[tokio::test]
+    async fn zotero_toggle_dynamically_gates_list_and_call() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let enabled = Arc::new(AtomicBool::new(false));
+        let flag = enabled.clone();
+        let connection = WorkspaceMcp::serve_for_role_with_zotero(
+            Arc::new(|_, tool, _| Box::pin(async move { tool_result(Ok(json!({ "tool": tool }))) })),
+            ProjectRole::Author,
+            Arc::new(move || flag.load(Ordering::SeqCst)),
+        )
+        .await?;
+        let _turn = connection.begin_turn("/draft".into(), None)?;
+
+        let off_list = rpc_json(&connection, "tools/list", json!({})).await?;
+        let off_names: Vec<&str> = off_list["result"]["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(off_names.len(), 12);
+        assert!(!off_names.contains(&"zotero_search"));
+        let denied = rpc_json(&connection, "tools/call", json!({"name": "zotero_search"})).await?;
+        assert_eq!(denied["result"]["isError"], true);
+        assert!(denied["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("unknown_tool")));
+
+        enabled.store(true, Ordering::SeqCst);
+        let on_list = rpc_json(&connection, "tools/list", json!({})).await?;
+        let on_names: Vec<&str> = on_list["result"]["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(on_names.len(), 15);
+        for name in ["zotero_browse", "zotero_search", "zotero_get_item"] {
+            assert!(on_names.contains(&name), "missing {name}");
+            let reply = rpc_json(&connection, "tools/call", json!({"name": name})).await?;
+            assert_eq!(reply["result"]["isError"], false, "{name}: {reply}");
+        }
+
+        enabled.store(false, Ordering::SeqCst);
+        let off_again = rpc_json(&connection, "tools/call", json!({"name": "zotero_browse"})).await?;
+        assert_eq!(off_again["result"]["isError"], true);
+        Ok(())
     }
 
     #[tokio::test]

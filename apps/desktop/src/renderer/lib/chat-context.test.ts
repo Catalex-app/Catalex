@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   captureProposedDraft,
+  createZoteroContextBadge,
   isEarlierDraftContext,
   isSameSelectionContext,
+  mergePendingAttachments,
   pdfSelectionKey,
   isSelectionRangeContextLabel,
+  zoteroItemSelectUrl,
 } from "./chat-context";
 import { formatChatPrompt } from "./chat-prompt";
+import { isPromptSelection } from "./prompt-library";
 
 describe("proposed draft context", () => {
   const context = {
@@ -101,4 +105,74 @@ it("normalizes PDF coordinate noise across zoom levels without merging distinct 
       "Introduction",
     ),
   ).not.toBe(first);
+});
+
+describe("Zotero context attachment", () => {
+  const bibtex =
+    "@inproceedings{vaswani2017,\n  title = {Attention Is All You Need}\n}";
+  const badge = createZoteroContextBadge({
+    libraryId: "user",
+    itemKey: "ITEM123",
+    citekey: "vaswani2017",
+    title: "Attention Is All You Need",
+    authors: ["Ashish Vaswani", "Noam Shazeer"],
+    year: "2017",
+    venue: "NeurIPS",
+    abstractText: "The dominant sequence transduction models...",
+    bibtex,
+  });
+
+  it("builds a structured Zotero attachment badge and deep link", () => {
+    expect(badge.label).toBe("Zotero · vaswani2017");
+    expect(badge.filePath).toBe("zotero://user/ITEM123");
+    expect(badge.selectionKey).toBe("zotero:user:ITEM123");
+    expect(badge.attachment).toBe(true);
+    expect(badge.zotero?.citekey).toBe("vaswani2017");
+    expect(isSelectionRangeContextLabel(badge.label)).toBe(false);
+    expect(isPromptSelection(badge)).toBe(false);
+    expect(isPromptSelection({ ...badge, selectionPinned: true })).toBe(false);
+
+    expect(zoteroItemSelectUrl("user", "ITEM123")).toBe(
+      "zotero://select/library/items/ITEM123",
+    );
+    expect(zoteroItemSelectUrl("group:42", "GRP99")).toBe(
+      "zotero://select/groups/42/items/GRP99",
+    );
+    expect(zoteroItemSelectUrl("user", "bad key/path")).toBeNull();
+    expect(zoteroItemSelectUrl("group:abc", "ITEM123")).toBeNull();
+  });
+
+  it("deduplicates Zotero badges by libraryId and itemKey without colliding across libraries", () => {
+    const sameItemUpdatedLabel = createZoteroContextBadge({
+      libraryId: "user",
+      itemKey: "ITEM123",
+      citekey: "vaswani2017_renamed",
+      title: "Attention Is All You Need",
+      bibtex,
+    });
+    const otherLibrarySameCitekey = createZoteroContextBadge({
+      libraryId: "group:42",
+      itemKey: "ITEM123",
+      citekey: "vaswani2017",
+      title: "Attention Is All You Need",
+      bibtex,
+    });
+    const fileBadge = {
+      label: badge.label,
+      filePath: badge.filePath,
+      selectedText: badge.selectedText,
+    };
+
+    expect(isSameSelectionContext(badge, sameItemUpdatedLabel)).toBe(true);
+    expect(isSameSelectionContext(badge, otherLibrarySameCitekey)).toBe(false);
+    expect(isSameSelectionContext(badge, fileBadge)).toBe(false);
+
+    const merged = mergePendingAttachments(
+      [badge],
+      [sameItemUpdatedLabel, otherLibrarySameCitekey, otherLibrarySameCitekey],
+    );
+    expect(merged).toHaveLength(2);
+    expect(merged[0].zotero?.libraryId).toBe("user");
+    expect(merged[1].zotero?.libraryId).toBe("group:42");
+  });
 });

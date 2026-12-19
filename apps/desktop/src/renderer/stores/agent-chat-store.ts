@@ -33,6 +33,7 @@ import {
 import {
   chatContextItems,
   isSelectionRangeContextLabel,
+  mergePendingAttachments,
   type ChatContextBadge,
   type ChatPromptContext,
 } from "@/lib/chat-context";
@@ -3150,10 +3151,10 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     ) {
       state.saveDraft(active.id, {
         ...active.draft,
-        pinnedContexts: [
-          ...active.draft.pinnedContexts,
-          ...state.pendingAttachments,
-        ],
+        pinnedContexts: mergePendingAttachments(
+          active.draft.pinnedContexts,
+          state.pendingAttachments,
+        ),
       });
       set({ pendingAttachments: [] });
     }
@@ -3704,10 +3705,10 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       if (source)
         state.saveDraft(source.id, {
           ...source.draft,
-          pinnedContexts: [
-            ...source.draft.pinnedContexts,
-            ...state.pendingAttachments,
-          ],
+          pinnedContexts: mergePendingAttachments(
+            source.draft.pinnedContexts,
+            state.pendingAttachments,
+          ),
         });
       set({ pendingAttachments: [] });
       state = get();

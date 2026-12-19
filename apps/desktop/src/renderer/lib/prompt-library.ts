@@ -52,6 +52,7 @@ export function isPromptSelection(context: ChatContextBadge) {
   return (
     !context.comment &&
     !context.imageDataUrl &&
+    !context.zotero &&
     Boolean(context.selectedText.trim()) &&
     (context.selectionPinned || isSelectionRangeContextLabel(context.label)) &&
     !context.selectionKey?.startsWith("file:")

@@ -835,7 +835,7 @@ struct ClaudeAgentTurnRequest {
     effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     permission_mode: Option<&'static str>,
-    system_prompt: &'static str,
+    system_prompt: String,
     /// The app's MCP tools, which the bridge allows without a permission prompt.
     tools: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1047,6 +1047,7 @@ async fn send_claude_agent_turn(
         ).await?,
     };
     let mcp_turn = mcp.begin_turn_with_model(project_path.clone(), verification_context, model.clone(), effort.clone())?;
+    let zotero_enabled = mcp.zotero_enabled();
     let request = ClaudeAgentTurnRequest {
         message_type: "start_turn",
         request_id: uuid::Uuid::new_v4().to_string(),
@@ -1061,8 +1062,12 @@ async fn send_claude_agent_turn(
         model,
         effort,
         permission_mode: permission.unwrap_or_default().sdk_mode(),
-        system_prompt: crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Claude, mcp.role),
-        tools: crate::workspace_mcp::tool_names_for_role(mcp.role),
+        system_prompt: crate::agent_prompt::system_prompt_with_zotero(
+            crate::agent_prompt::Provider::Claude,
+            mcp.role,
+            zotero_enabled,
+        ),
+        tools: crate::workspace_mcp::tool_names_for_role(mcp.role, zotero_enabled),
         resume_session_id,
         continue_session,
     };
@@ -2340,7 +2345,7 @@ mod tests {
             model: Some("opus".to_string()),
             effort: Some("medium".to_string()),
             permission_mode: ClaudePermission::Cli.sdk_mode(),
-            system_prompt: claude_system_prompt(),
+            system_prompt: claude_system_prompt().to_string(),
             tools: crate::workspace_mcp::tool_names(),
             resume_session_id: Some("session-1".to_string()),
             continue_session: false,
@@ -2371,6 +2376,34 @@ mod tests {
         let prompt = claude_system_prompt();
         assert!(prompt.contains("Catalex"));
         assert!(prompt.contains("LaTeX"));
+    }
+
+    #[test]
+    fn claude_turn_tools_and_prompt_include_zotero_only_when_enabled() {
+        use crate::project_storage::ProjectRole;
+
+        let off_tools = crate::workspace_mcp::tool_names_for_role(ProjectRole::Author, false);
+        assert_eq!(off_tools.len(), 12);
+        assert!(!off_tools.contains(&"zotero_search"));
+        let off_prompt = crate::agent_prompt::system_prompt_with_zotero(
+            crate::agent_prompt::Provider::Claude,
+            ProjectRole::Author,
+            false,
+        );
+        assert_eq!(off_prompt, claude_system_prompt());
+
+        let on_tools = crate::workspace_mcp::tool_names_for_role(ProjectRole::Author, true);
+        assert_eq!(on_tools.len(), 15);
+        for name in ["zotero_browse", "zotero_search", "zotero_get_item"] {
+            assert!(on_tools.contains(&name));
+        }
+        let on_prompt = crate::agent_prompt::system_prompt_with_zotero(
+            crate::agent_prompt::Provider::Claude,
+            ProjectRole::Author,
+            true,
+        );
+        assert!(on_prompt.starts_with(claude_system_prompt()));
+        assert!(on_prompt.contains("zotero_search"));
     }
 
     // --- clean_user_message_title edge cases ---

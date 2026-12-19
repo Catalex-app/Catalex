@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { chatContextItems, type ChatContextBadge } from "./chat-context";
+import {
+  chatContextItems,
+  createZoteroContextBadge,
+  type ChatContextBadge,
+} from "./chat-context";
 import { formatChatPrompt } from "./chat-prompt";
 
 const text: ChatContextBadge = {
@@ -152,4 +156,71 @@ it("sends PDF document identity and page even when source mapping is unavailable
   expect(prompt).toContain("PDF document: references/main.pdf\nPDF page: 3");
   expect(prompt).not.toContain("document.pdf");
   expect(prompt.match(/\[Selected text\]/g)).toHaveLength(3);
+});
+
+describe("Zotero reference formatting in chat prompts", () => {
+  it("formats full Zotero metadata and verified BibTeX cleanly", () => {
+    const zotero = createZoteroContextBadge({
+      libraryId: "user",
+      itemKey: "ABC123",
+      citekey: "vaswani2017",
+      title: "Attention Is All You Need",
+      authors: ["Ashish Vaswani", "Noam Shazeer"],
+      year: "2017",
+      venue: "NeurIPS",
+      abstractText: "We propose a new simple network architecture.",
+      bibtex:
+        "@inproceedings{vaswani2017,\n  title = {Attention Is All You Need},\n  year = {2017}\n}",
+    });
+
+    const prompt = formatChatPrompt("Cite this in related work.", "main.tex", [
+      zotero,
+    ]);
+    expect(prompt).toBe(
+      [
+        "[Currently open file: main.tex]",
+        [
+          "[Attached Zotero reference]",
+          "Citekey: vaswani2017",
+          "Title: Attention Is All You Need",
+          "Authors: Ashish Vaswani, Noam Shazeer",
+          "Year: 2017",
+          "Venue: NeurIPS",
+          "Abstract:\nWe propose a new simple network architecture.",
+          "BibTeX:\n@inproceedings{vaswani2017,\n  title = {Attention Is All You Need},\n  year = {2017}\n}",
+        ].join("\n"),
+        "[User request]\nCite this in related work.",
+      ].join("\n\n"),
+    );
+  });
+
+  it("omits absent optional fields and truncates very long abstracts safely", () => {
+    const longAbstract = "x".repeat(2_200);
+    const minimal = createZoteroContextBadge({
+      libraryId: "group:9",
+      itemKey: "MIN1",
+      citekey: "minimal2024",
+      title: "Minimal Entry",
+      abstractText: longAbstract,
+      bibtex: "@misc{minimal2024, title={Minimal Entry}}",
+    });
+
+    const prompt = formatChatPrompt(
+      "Check this reference.",
+      undefined,
+      JSON.parse(JSON.stringify([minimal])),
+    );
+    expect(prompt).toContain("[Attached Zotero reference]");
+    expect(prompt).toContain("Citekey: minimal2024");
+    expect(prompt).toContain("Title: Minimal Entry");
+    expect(prompt).not.toContain("Authors:");
+    expect(prompt).not.toContain("Year:");
+    expect(prompt).not.toContain("Venue:");
+    expect(prompt).not.toContain("undefined");
+    expect(prompt).toContain(`Abstract:\n${"x".repeat(2_000)}…`);
+    expect(prompt).not.toContain("x".repeat(2_001));
+    expect(prompt).toContain(
+      "BibTeX:\n@misc{minimal2024, title={Minimal Entry}}",
+    );
+  });
 });

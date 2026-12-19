@@ -178,7 +178,7 @@ Tectonic still compiles in a separate subprocess to isolate its global C state.
 | `agent_prompt` | The session text every provider starts with |
 | `history`, `git_conflicts` | Automatic snapshots and user Git workflows |
 | `builtin_skills`, `skills`, `slash_commands` | Agent skill resources and command discovery |
-| `zotero` | Zotero authorization and integration |
+| `zotero` | Read-only Zotero Local/Web API engine, BibTeX merger, and agent MCP tools |
 
 What an agent is told has three layers, each with one home:
 
@@ -189,11 +189,13 @@ What an agent is told has three layers, each with one home:
   which skill to read for what. Nothing is prepended to each user message.
 - **Tools** (`workspace_mcp::ToolDef`): each tool is one `ToolDef` (name,
   description, input schema, handler) in the `TOOLS` list of its area:
-  `verification` (build), `comments::pdf`, `agent_questions`, and `comments`.
-  The MCP catalog and dispatch, Codex's approval list, and the tool names the
-  Claude bridge allows are all derived from these lists. A description says what
-  the tool does and returns; rules for using it belong in the session text or a
-  skill, because the catalog is sent with every turn. A test caps its size.
+  `verification` (build), `comments::pdf`, `agent_questions`, `comments`, and
+  conditional `zotero` tools (exposed only when Zotero is enabled for the
+  project). The MCP catalog and dispatch, Codex's approval list, Antigravity's
+  auto-approval check, and the tool names the Claude bridge allows are all
+  derived from these lists. A description says what the tool does and returns;
+  rules for using it belong in the session text or a skill, because the catalog
+  is sent with every turn. A test caps its size.
 - **Skills** (`backend/resources/catalex/skills/`, listed in
   `builtin_skills::NAMES`): workflows (`catalex-verify-latex`,
   `review-document`) and one reference skill, `catalex-guide`. The guide holds

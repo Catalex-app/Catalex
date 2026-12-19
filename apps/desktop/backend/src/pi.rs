@@ -666,8 +666,13 @@ fn pi_session_prompt(
     working_directory: &Path,
     source_project_path: &str,
     role: crate::project_storage::ProjectRole,
+    zotero_enabled: bool,
 ) -> String {
-    let session = crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Pi, role);
+    let session = crate::agent_prompt::system_prompt_with_zotero(
+        crate::agent_prompt::Provider::Pi,
+        role,
+        zotero_enabled,
+    );
     format!(
         "{session}\n\nYour current working directory is {}. It is the draft: make every edit there. Do not modify the original project at {} directly.",
         working_directory.display(),
@@ -772,6 +777,7 @@ pub async fn start_pi_turn(
         &working_directory,
         &source_project_path,
         mcp.role,
+        mcp.zotero_enabled(),
     ));
     let mut rpc = Rpc::spawn(cmd)?;
     rpc.events = Some((window.clone(), tab_id.clone()));
@@ -1399,5 +1405,19 @@ cat >/dev/null
             "bad model"
         );
         rpc.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn pi_session_prompt_appends_zotero_rule_only_when_enabled() {
+        use crate::project_storage::ProjectRole;
+
+        for role in [ProjectRole::Author, ProjectRole::Reviewer] {
+            let off = pi_session_prompt(Path::new("/draft"), "/source", role, false);
+            assert!(!off.contains("zotero_search"));
+            let on = pi_session_prompt(Path::new("/draft"), "/source", role, true);
+            assert!(on.contains("zotero_search"));
+            assert!(on.contains("zotero_browse"));
+            assert!(on.contains("zotero_get_item"));
+        }
     }
 }

@@ -74,6 +74,7 @@ struct CodexAppServerHandle {
     mcp: Mutex<Option<Arc<crate::workspace_mcp::WorkspaceMcp>>>,
     runtime_scope: Mutex<Option<(String, String)>>,
     permission: Mutex<CodexPermission>,
+    zotero_enabled: Mutex<Option<bool>>,
     catalex_skills_root: PathBuf,
 }
 
@@ -92,6 +93,7 @@ impl CodexAppServerHandle {
             mcp: Mutex::new(None),
             runtime_scope: Mutex::new(None),
             permission: Mutex::new(CodexPermission::default()),
+            zotero_enabled: Mutex::new(None),
             catalex_skills_root,
         }
     }
@@ -1063,7 +1065,11 @@ fn retired_dynamic_tool_response() -> Value {
     })
 }
 
-fn codex_mcp_config_for_role(settings: &crate::workspace_mcp::ConnectionSettings, role: ProjectRole) -> Value {
+fn codex_mcp_config_for_role(
+    settings: &crate::workspace_mcp::ConnectionSettings,
+    role: ProjectRole,
+    zotero_enabled: bool,
+) -> Value {
     json!({
         "catalex": {
             "url": settings.url,
@@ -1072,7 +1078,7 @@ fn codex_mcp_config_for_role(settings: &crate::workspace_mcp::ConnectionSettings
             "required": true,
             // Only the app's existing draft-scoped operations are pre-authorized.
             // Do not change the global approval policy or trust future tools implicitly.
-            "tools": crate::workspace_mcp::tool_names_for_role(role)
+            "tools": crate::workspace_mcp::tool_names_for_role(role, zotero_enabled)
                 .into_iter()
                 .map(|name| (name.to_string(), json!({ "approval_mode": "approve" })))
                 .collect::<serde_json::Map<_, _>>()
@@ -1082,7 +1088,7 @@ fn codex_mcp_config_for_role(settings: &crate::workspace_mcp::ConnectionSettings
 
 #[cfg(test)]
 pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettings) -> Value {
-    codex_mcp_config_for_role(settings, ProjectRole::Author)
+    codex_mcp_config_for_role(settings, ProjectRole::Author, false)
 }
 
 fn codex_thread_start_params(
@@ -1247,8 +1253,13 @@ async fn ensure_codex_thread(
 
     let mcp = handle.mcp.lock().await.clone()
         .ok_or(concat!(env!("APP_BRAND_NAME"), " MCP connection is unavailable"))?;
-    let instructions = crate::agent_prompt::system_prompt(crate::agent_prompt::Provider::Codex, mcp.role);
-    let config = json!({ "mcp_servers": codex_mcp_config_for_role(&mcp.settings, mcp.role) });
+    let zotero_enabled = mcp.zotero_enabled();
+    let instructions = crate::agent_prompt::system_prompt_with_zotero(
+        crate::agent_prompt::Provider::Codex,
+        mcp.role,
+        zotero_enabled,
+    );
+    let config = json!({ "mcp_servers": codex_mcp_config_for_role(&mcp.settings, mcp.role, zotero_enabled) });
     let configure = |mut params: Value| {
         if let (Some(existing), Some(overrides)) = (params["config"].as_object_mut(), config.as_object()) {
             existing.extend(overrides.clone());
@@ -1264,7 +1275,7 @@ async fn ensure_codex_thread(
                 project_path,
                 model,
                 reasoning_effort,
-                instructions,
+                &instructions,
                 permission,
             )),
             Duration::from_secs(30),
@@ -1275,7 +1286,7 @@ async fn ensure_codex_thread(
             handle,
             "thread/start",
             configure(codex_thread_start_params(
-                project_path, model, reasoning_effort, instructions, permission,
+                project_path, model, reasoning_effort, &instructions, permission,
             )),
             Duration::from_secs(30),
         )
@@ -1383,9 +1394,22 @@ async fn start_codex_app_server_turn(
     let new_runtime = handle.runtime_scope.lock().await.as_ref()
         .is_some_and(|current| current != &runtime_scope);
     let current_permission = *handle.permission.lock().await;
-    if new_runtime || (current_permission == CodexPermission::Cli) != (permission == CodexPermission::Cli) {
-        // An omitted CLI policy should not inherit the old in-memory override.
-        // Resume using the same runtime replacement path as a chat switch.
+    let zotero_enabled = window
+        .service
+        .zotero
+        .is_project_enabled(&window.service, &source_project_path);
+    let zotero_changed = handle
+        .zotero_enabled
+        .lock()
+        .await
+        .is_some_and(|current| current != zotero_enabled);
+    if new_runtime
+        || zotero_changed
+        || (current_permission == CodexPermission::Cli) != (permission == CodexPermission::Cli)
+    {
+        // An omitted CLI policy or Zotero toggle change should not inherit the
+        // old in-memory override or cached tool catalog. Resume using the same
+        // runtime replacement path as a chat switch.
         let key = format!("{}:{}", window.label(), tab_id);
         remove_app_server_handle_if_current(
             &mut *window.service.codex.app_servers.lock().await,
@@ -1397,6 +1421,7 @@ async fn start_codex_app_server_turn(
     }
     *handle.runtime_scope.lock().await = Some(runtime_scope);
     *handle.permission.lock().await = permission;
+    *handle.zotero_enabled.lock().await = Some(zotero_enabled);
     {
         let mut slot = handle.mcp.lock().await;
         if slot.is_none() {
@@ -3127,6 +3152,34 @@ mod tests {
             assert!(skill.contains(required), "missing skill rule: {required}");
         }
         assert!(codex_system_prompt().contains(CATALEX_VERIFY_SKILL_MARKER));
+    }
+
+    #[test]
+    fn codex_mcp_config_approves_zotero_tools_only_when_enabled() {
+        let settings = crate::workspace_mcp::ConnectionSettings {
+            url: "http://127.0.0.1:1234/mcp".into(),
+            headers: std::collections::HashMap::from([("Authorization".into(), "Bearer scope".into())]),
+        };
+
+        let author_off = codex_mcp_config_for_role(&settings, ProjectRole::Author, false);
+        assert_eq!(author_off["catalex"]["tools"].as_object().map(|m| m.len()), Some(12));
+        assert!(author_off["catalex"]["tools"].get("zotero_search").is_none());
+
+        let author_on = codex_mcp_config_for_role(&settings, ProjectRole::Author, true);
+        assert_eq!(author_on["catalex"]["tools"].as_object().map(|m| m.len()), Some(15));
+        for tool in ["zotero_browse", "zotero_search", "zotero_get_item"] {
+            assert_eq!(author_on["catalex"]["tools"][tool]["approval_mode"], "approve");
+        }
+
+        let reviewer_off = codex_mcp_config_for_role(&settings, ProjectRole::Reviewer, false);
+        assert_eq!(reviewer_off["catalex"]["tools"].as_object().map(|m| m.len()), Some(3));
+        assert!(reviewer_off["catalex"]["tools"].get("zotero_search").is_none());
+
+        let reviewer_on = codex_mcp_config_for_role(&settings, ProjectRole::Reviewer, true);
+        assert_eq!(reviewer_on["catalex"]["tools"].as_object().map(|m| m.len()), Some(6));
+        for tool in ["zotero_browse", "zotero_search", "zotero_get_item"] {
+            assert_eq!(reviewer_on["catalex"]["tools"][tool]["approval_mode"], "approve");
+        }
     }
 
     #[test]

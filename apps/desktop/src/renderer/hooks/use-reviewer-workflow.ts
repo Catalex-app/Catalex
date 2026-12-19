@@ -17,8 +17,10 @@ import type { PdfTextSelection } from "@/components/workspace/preview/pdf-viewer
 import {
   pdfSelectionKey,
   pdfSelectionLabel,
+  zoteroItemSelectUrl,
   type ChatContextBadge,
 } from "@/lib/chat-context";
+import { open as openExternal } from "@/lib/desktop/shell";
 import {
   reconcileFile,
   type ExternalFileBuffer,
@@ -598,6 +600,14 @@ export function useReviewerWorkflow(
         setPreviewKey(undefined);
       },
       onActivateContext: (badge: ChatContextBadge) => {
+        if (badge.zotero) {
+          const url = zoteroItemSelectUrl(
+            badge.zotero.libraryId,
+            badge.zotero.itemKey,
+          );
+          if (url) void openExternal(url);
+          return;
+        }
         if (badge.pdf)
           onRevealPaper?.(
             badge.filePath,

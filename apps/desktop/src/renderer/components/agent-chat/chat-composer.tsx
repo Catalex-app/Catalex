@@ -71,9 +71,12 @@ import {
   isEarlierDraftContext,
   isSelectionRangeContextLabel,
   isSameSelectionContext,
+  mergePendingAttachments,
+  zoteroItemSelectUrl,
   type PdfSelectionAnchor,
 } from "@/lib/chat-context";
 export { isSelectionRangeContextLabel } from "@/lib/chat-context";
+import { open as openExternal } from "@/lib/desktop/shell";
 import { useProjectComments } from "@/components/workspace/editor/use-project-comments";
 import { commentColors } from "@/lib/comment-colors";
 import {
@@ -222,7 +225,8 @@ function pinnedContextsEqual(a: PinnedContext[], b: PinnedContext[]): boolean {
         JSON.stringify(other.proposedDraft) &&
       context.comment?.id === other.comment?.id &&
       context.comment?.agent === other.comment?.agent &&
-      JSON.stringify(context.comment) === JSON.stringify(other.comment)
+      JSON.stringify(context.comment) === JSON.stringify(other.comment) &&
+      JSON.stringify(context.zotero) === JSON.stringify(other.zotero)
     );
   });
 }
@@ -1647,13 +1651,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     if (pendingAttachments.length === 0) return;
     const attachments = consumePendingAttachments();
     if (attachments.length === 0) return;
-    setPinnedContexts((prev) => {
-      const labels = new Set(prev.map((context) => context.label));
-      return [
-        ...prev,
-        ...attachments.filter((context) => !labels.has(context.label)),
-      ];
-    });
+    setPinnedContexts((prev) => mergePendingAttachments(prev, attachments));
     // Focus textarea so user can type immediately
     setTimeout(() => textareaRef.current?.focus(), 0);
   }, [acceptPendingAttachments, pendingAttachments, consumePendingAttachments]);
@@ -1761,6 +1759,14 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
 
   const handlePinnedContextActivate = useCallback(
     (context: PinnedContext) => {
+      if (context.zotero) {
+        const url = zoteroItemSelectUrl(
+          context.zotero.libraryId,
+          context.zotero.itemKey,
+        );
+        if (url) void openExternal(url);
+        return;
+      }
       if (context.comment) {
         window.dispatchEvent(
           new CustomEvent(PDF_COMMENT_NAVIGATE_EVENT, {

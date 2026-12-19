@@ -1,5 +1,5 @@
 use crate::{
-    agent_prompt::{system_prompt, Provider},
+    agent_prompt::{system_prompt_with_zotero, Provider},
     agent_questions,
     host::WindowContext,
     project_storage::ProjectRole,
@@ -78,7 +78,10 @@ fn binary(custom_path: &str) -> Result<PathBuf, String> {
 
 // Give agy a workspace root for Catalex's instructions and packaged skills.
 // The generated resources stay outside the draft and live for this turn.
-fn stage_customizations(window: &WindowContext) -> Result<tempfile::TempDir, String> {
+fn stage_customizations(
+    window: &WindowContext,
+    zotero_enabled: bool,
+) -> Result<tempfile::TempDir, String> {
     fn copy_directory(source: &Path, target: &Path) -> io::Result<()> {
         fs::create_dir_all(target)?;
         for entry in fs::read_dir(source)? {
@@ -104,7 +107,11 @@ fn stage_customizations(window: &WindowContext) -> Result<tempfile::TempDir, Str
                 rules.join("catalex.md"),
                 format!(
                     "---\ntrigger: always_on\n---\n{}\n",
-                    system_prompt(Provider::Antigravity, window.service.agent_project_role())
+                    system_prompt_with_zotero(
+                        Provider::Antigravity,
+                        window.service.agent_project_role(),
+                        zotero_enabled,
+                    )
                 ),
             )
         })
@@ -475,7 +482,12 @@ fn reply(row: &Value, selection: Option<&Value>) -> Value {
     json!({"jsonrpc":"2.0","id":row["id"],"result":{"outcome":outcome}})
 }
 
-fn workspace_mcp_allow_once<'a>(params: &'a Value, server: Option<&str>, role: ProjectRole) -> Option<&'a Value> {
+fn workspace_mcp_allow_once<'a>(
+    params: &'a Value,
+    server: Option<&str>,
+    role: ProjectRole,
+    zotero_enabled: bool,
+) -> Option<&'a Value> {
     let tool = &params["toolCall"];
     let server = server?;
     if tool["toolCallId"].as_str()?.is_empty() {
@@ -489,7 +501,7 @@ fn workspace_mcp_allow_once<'a>(params: &'a Value, server: Option<&str>, role: P
         ("other", name) => name.strip_prefix(&format!("mcp_{server}_"))?,
         _ => return None,
     };
-    if !workspace_mcp::tools_for_role(role).any(|tool| tool.name == name) {
+    if !workspace_mcp::tools_for_role(role, zotero_enabled).any(|tool| tool.name == name) {
         return None;
     }
     let options = params["options"].as_array()?;
@@ -516,7 +528,16 @@ async fn permission(
 ) -> Value {
     let params = &row["params"];
     let eligible_server = auto_approval_server.filter(|_| !turn.cancel.is_cancelled());
-    if let Some(id) = workspace_mcp_allow_once(params, eligible_server, window.service.agent_project_role()) {
+    let zotero_enabled = window
+        .service
+        .zotero
+        .is_project_enabled(&window.service, &args.source_project_path);
+    if let Some(id) = workspace_mcp_allow_once(
+        params,
+        eligible_server,
+        window.service.agent_project_role(),
+        zotero_enabled,
+    ) {
         return reply(row, Some(id));
     }
     let tool = &params["toolCall"];
@@ -756,7 +777,11 @@ pub async fn start_turn(
     {
         return Err("This Antigravity conversation already has an active turn.".into());
     }
-    let customizations = stage_customizations(&window)?;
+    let zotero_enabled = window
+        .service
+        .zotero
+        .is_project_enabled(&window.service, &args.source_project_path);
+    let customizations = stage_customizations(&window, zotero_enabled)?;
     let mut acp = Acp::spawn(
         &executable,
         Path::new(&args.project_path),
@@ -1046,7 +1071,7 @@ done
         assert_eq!(binary(root.join("missing-agy").to_str().unwrap()), binary(""));
         assert_eq!(status["models"], json!([{"value":"fixture-medium","label":"Fixture Model"}]));
 
-        let customizations = stage_customizations(&window).unwrap();
+        let customizations = stage_customizations(&window, false).unwrap();
         let staged = customizations.path().to_path_buf();
         assert_eq!(
             fs::read_to_string(staged.join(".agents/rules/catalex.md")).unwrap(),
@@ -1183,5 +1208,68 @@ done
             reply(&json!({"id":7}), None)["result"]["outcome"]["outcome"],
             "cancelled"
         );
+    }
+
+    #[test]
+    fn zotero_tools_and_rules_follow_project_toggle_in_antigravity() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let service = crate::host::ServiceState::with_storage(
+            root.path().join("data"),
+            root.path().join("cache"),
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"),
+        );
+        let window = WindowContext {
+            service,
+            id: "test".into(),
+        };
+
+        let off_rules = stage_customizations(&window, false)?;
+        let off_text = fs::read_to_string(off_rules.path().join(".agents/rules/catalex.md"))?;
+        assert!(!off_text.contains("zotero_search"));
+
+        let on_rules = stage_customizations(&window, true)?;
+        let on_text = fs::read_to_string(on_rules.path().join(".agents/rules/catalex.md"))?;
+        assert!(on_text.contains("zotero_search"));
+        assert!(on_text.contains("zotero_get_item"));
+
+        let server = crate::branding::NAMESPACE;
+        for tool_name in ["zotero_browse", "zotero_search", "zotero_get_item"] {
+            let legacy = json!({
+                "toolCall": {
+                    "toolCallId": "call-1",
+                    "kind": "other",
+                    "name": format!("mcp_{server}_{tool_name}"),
+                },
+                "options": [
+                    { "optionId": "allow-1", "kind": "allow_once", "name": "Allow" },
+                    { "optionId": "deny-1", "kind": "reject_once", "name": "Deny" }
+                ]
+            });
+            let lazy = json!({
+                "toolCall": {
+                    "toolCallId": "call-2",
+                    "kind": "execute",
+                    "name": "call_mcp_tool",
+                    "rawInput": { "ServerName": server, "ToolName": tool_name },
+                },
+                "options": [
+                    { "optionId": "allow-1", "kind": "allow_once", "name": "Allow" },
+                    { "optionId": "deny-1", "kind": "reject_once", "name": "Deny" }
+                ]
+            });
+            for role in [ProjectRole::Author, ProjectRole::Reviewer] {
+                assert_eq!(workspace_mcp_allow_once(&legacy, Some(server), role, false), None);
+                assert_eq!(workspace_mcp_allow_once(&lazy, Some(server), role, false), None);
+                assert_eq!(
+                    workspace_mcp_allow_once(&legacy, Some(server), role, true),
+                    Some(&json!("allow-1"))
+                );
+                assert_eq!(
+                    workspace_mcp_allow_once(&lazy, Some(server), role, true),
+                    Some(&json!("allow-1"))
+                );
+            }
+        }
+        Ok(())
     }
 }

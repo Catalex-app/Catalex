@@ -4,7 +4,8 @@
 pub mod bibtex;
 
 use crate::host::ServiceContext;
-use crate::project_storage::resolve_project_storage;
+use crate::project_storage::{resolve_project_storage, reviewer_agent_project_root, ProjectRole};
+use crate::workspace_mcp::{tool_result, ToolCall, ToolDef, ToolFuture};
 use bibtex::{
     extract_first_citekey, merge_bibtex, parse_entries_by_lower_key, rewrite_entry_citekey,
     safe_bib_filename, IncomingBibEntry,
@@ -696,8 +697,32 @@ impl ZoteroService {
         service: &ServiceContext,
         project_root: &str,
     ) -> Result<PathBuf, String> {
+        if let Some((_, paths, _)) = &service.bound_project_storage {
+            if resolve_project_storage(service, project_root).is_ok() {
+                return Ok(paths.data_dir.join(PROJECT_CONFIG_FILE));
+            }
+            // Reviewer agent turns run with source_root set to the round's project dir.
+            if let Ok(agent_root) = reviewer_agent_project_root(service) {
+                let candidate = Path::new(project_root);
+                let matches_agent_root = candidate == agent_root
+                    || matches!(
+                        (fs::canonicalize(candidate), fs::canonicalize(&agent_root)),
+                        (Ok(left), Ok(right)) if left == right
+                    );
+                if matches_agent_root {
+                    return Ok(paths.data_dir.join(PROJECT_CONFIG_FILE));
+                }
+            }
+            return Err("Project storage requires the registered reviewer project".into());
+        }
         let paths = resolve_project_storage(service, project_root)?;
         Ok(paths.data_dir.join(PROJECT_CONFIG_FILE))
+    }
+
+    pub fn is_project_enabled(&self, service: &ServiceContext, project_root: &str) -> bool {
+        self.get_project_config(service, project_root)
+            .map(|config| config.enabled)
+            .unwrap_or(false)
     }
 
     pub fn get_project_config(
@@ -2743,6 +2768,223 @@ fn decode_html_entity(entity: &str) -> Option<char> {
 pub fn default_bib_filename(name: &str) -> String {
     safe_bib_filename(name)
 }
+
+// ─── WorkspaceMcp Read-Only Zotero Tools ───
+
+const MCP_DEFAULT_SEARCH_LIMIT: usize = 20;
+const MCP_MAX_SEARCH_LIMIT: usize = 50;
+const MCP_MAX_GET_ITEMS: usize = 10;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BrowseToolInput {
+    library_id: Option<String>,
+    collection_key: Option<String>,
+    tag_prefix: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchToolInput {
+    query: Option<String>,
+    scope: Option<ZoteroSearchScopeMode>,
+    library_id: Option<String>,
+    collection_key: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetItemRefInput {
+    library_id: Option<String>,
+    key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetItemToolInput {
+    items: Vec<GetItemRefInput>,
+    #[serde(default)]
+    include_fulltext: bool,
+}
+
+fn zotero_browse_input() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "libraryId": { "type": "string" },
+            "collectionKey": { "type": "string" },
+            "tagPrefix": { "type": "string" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn zotero_search_input() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "query": { "type": "string" },
+            "scope": { "type": "string", "enum": ["project", "all"] },
+            "libraryId": { "type": "string" },
+            "collectionKey": { "type": "string" },
+            "tags": { "type": "array", "items": { "type": "string" } },
+            "limit": { "type": "integer" }
+        },
+        "additionalProperties": false
+    })
+}
+
+fn zotero_get_item_input() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "libraryId": { "type": "string" },
+                        "key": { "type": "string" }
+                    },
+                    "required": ["key"]
+                }
+            },
+            "includeFulltext": { "type": "boolean" }
+        },
+        "required": ["items"],
+        "additionalProperties": false
+    })
+}
+
+fn run_zotero_browse(call: ToolCall) -> ToolFuture {
+    Box::pin(async move {
+        let input: BrowseToolInput = match serde_json::from_value(call.arguments) {
+            Ok(input) => input,
+            Err(error) => return tool_result(Err(format!("invalid_input: {error}"))),
+        };
+        let local_only = call.window.service.agent_project_role() == ProjectRole::Reviewer;
+        let result = call
+            .window
+            .service
+            .zotero
+            .browse(
+                &call.window.service,
+                ZoteroBrowseRequest {
+                    project_root: Some(call.source_root),
+                    library_id: input.library_id,
+                    collection_key: input.collection_key,
+                    tag_prefix: input.tag_prefix,
+                    local_only,
+                },
+            )
+            .await
+            .and_then(|res| serde_json::to_value(res).map_err(|e| e.to_string()));
+        tool_result(result)
+    })
+}
+
+fn run_zotero_search(call: ToolCall) -> ToolFuture {
+    Box::pin(async move {
+        let input: SearchToolInput = match serde_json::from_value(call.arguments) {
+            Ok(input) => input,
+            Err(error) => return tool_result(Err(format!("invalid_input: {error}"))),
+        };
+        let local_only = call.window.service.agent_project_role() == ProjectRole::Reviewer;
+        let limit = input
+            .limit
+            .unwrap_or(MCP_DEFAULT_SEARCH_LIMIT)
+            .clamp(1, MCP_MAX_SEARCH_LIMIT);
+        let result = call
+            .window
+            .service
+            .zotero
+            .search(
+                &call.window.service,
+                ZoteroSearchRequest {
+                    project_root: Some(call.source_root),
+                    scope_mode: input.scope,
+                    query: input.query,
+                    library_id: input.library_id,
+                    collection_key: input.collection_key,
+                    tags: input.tags,
+                    limit: Some(limit),
+                    local_only,
+                },
+            )
+            .await
+            .and_then(|res| serde_json::to_value(res).map_err(|e| e.to_string()));
+        tool_result(result)
+    })
+}
+
+fn run_zotero_get_item(call: ToolCall) -> ToolFuture {
+    Box::pin(async move {
+        let input: GetItemToolInput = match serde_json::from_value(call.arguments) {
+            Ok(input) => input,
+            Err(error) => return tool_result(Err(format!("invalid_input: {error}"))),
+        };
+        if input.items.is_empty() || input.items.len() > MCP_MAX_GET_ITEMS {
+            return tool_result(Err(format!(
+                "invalid_input: items must contain between 1 and {MCP_MAX_GET_ITEMS} entries"
+            )));
+        }
+        let mut refs = Vec::with_capacity(input.items.len());
+        for item in input.items {
+            let key = item.key.trim().to_string();
+            if key.is_empty() {
+                return tool_result(Err("invalid_input: item key must not be empty".into()));
+            }
+            let library_id = item
+                .library_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("user")
+                .to_string();
+            refs.push(ZoteroItemRef { library_id, key });
+        }
+        let local_only = call.window.service.agent_project_role() == ProjectRole::Reviewer;
+        let result = call
+            .window
+            .service
+            .zotero
+            .get_items(&refs, input.include_fulltext, local_only)
+            .await
+            .and_then(|details| {
+                serde_json::to_value(details)
+                    .map(|items| json!({ "items": items }))
+                    .map_err(|e| e.to_string())
+            });
+        tool_result(result)
+    })
+}
+
+pub(crate) const TOOLS: &[ToolDef] = &[
+    ToolDef {
+        name: "zotero_browse",
+        description: "Zotero status, scope, libraries, collections, tags.",
+        input: zotero_browse_input,
+        waits_on_app: true,
+        run: run_zotero_browse,
+    },
+    ToolDef {
+        name: "zotero_search",
+        description: "Search Zotero (project scope, or \"all\").",
+        input: zotero_search_input,
+        waits_on_app: true,
+        run: run_zotero_search,
+    },
+    ToolDef {
+        name: "zotero_get_item",
+        description: "Get 1-10 items: abstract, notes, highlights, BibTeX.",
+        input: zotero_get_item_input,
+        waits_on_app: true,
+        run: run_zotero_get_item,
+    },
+];
 
 #[cfg(test)]
 mod tests;
