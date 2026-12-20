@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tempfile::NamedTempFile;
 
+const DEFAULT_LOCAL_PORT: u16 = 23119;
 const DEFAULT_LOCAL_API_BASE: &str = "http://127.0.0.1:23119/api";
 const DEFAULT_BBT_RPC_URL: &str = "http://127.0.0.1:23119/better-bibtex/json-rpc";
 const DEFAULT_WEB_API_BASE: &str = "https://api.zotero.org";
@@ -63,6 +64,7 @@ pub enum ZoteroTransport {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ZoteroStatus {
+    pub extension_enabled: bool,
     pub connected: bool,
     pub active_transport: ZoteroTransport,
     pub local_available: bool,
@@ -71,6 +73,24 @@ pub struct ZoteroStatus {
     pub web_configured: bool,
     pub web_username: Option<String>,
     pub web_user_id: Option<String>,
+    pub local_enabled: bool,
+    pub bbt_enabled: bool,
+    pub web_enabled: bool,
+    pub local_port: u16,
+    pub local_endpoint: String,
+    pub bbt_endpoint: String,
+    pub web_endpoint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoteroConnectorSettingsPatch {
+    pub extension_enabled: Option<bool>,
+    pub local_enabled: Option<bool>,
+    pub bbt_enabled: Option<bool>,
+    pub web_enabled: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub local_port: Option<Option<u16>>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,13 +170,14 @@ pub struct ZoteroProjectConfig {
     pub item_key_map: HashMap<String, String>,
 }
 
-fn deserialize_optional_nullable<'de, D>(
+fn deserialize_optional_nullable<'de, T, D>(
     deserializer: D,
-) -> Result<Option<Option<String>>, D::Error>
+) -> Result<Option<Option<T>>, D::Error>
 where
+    T: Deserialize<'de>,
     D: Deserializer<'de>,
 {
-    Ok(Some(Option::<String>::deserialize(deserializer)?))
+    Ok(Some(Option::<T>::deserialize(deserializer)?))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -191,6 +212,8 @@ pub struct ZoteroBrowseResult {
     pub tags: Vec<ZoteroTag>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_scope: Option<ZoteroProjectScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_bib_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -277,6 +300,8 @@ pub struct ZoteroSearchRequest {
     pub tags: Vec<String>,
     pub limit: Option<usize>,
     #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
     pub local_only: bool,
 }
 
@@ -285,6 +310,8 @@ pub struct ZoteroSearchRequest {
 pub struct ZoteroSearchResult {
     pub items: Vec<ZoteroItemSummary>,
     pub total_results: usize,
+    #[serde(default)]
+    pub has_more: bool,
     pub effective_scope: ZoteroSearchScopeMode,
 }
 
@@ -338,9 +365,23 @@ pub struct ZoteroMigrateLegacyResult {
 
 // ─── Internal Persisted Global Config & Transport ───
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ZoteroGlobalConfig {
+    #[serde(default = "default_true")]
+    extension_enabled: bool,
+    #[serde(default = "default_true")]
+    local_enabled: bool,
+    #[serde(default = "default_true")]
+    bbt_enabled: bool,
+    #[serde(default = "default_true")]
+    web_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     web_api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -349,9 +390,26 @@ struct ZoteroGlobalConfig {
     web_username: Option<String>,
 }
 
+impl Default for ZoteroGlobalConfig {
+    fn default() -> Self {
+        Self {
+            extension_enabled: true,
+            local_enabled: true,
+            bbt_enabled: true,
+            web_enabled: true,
+            local_port: None,
+            web_api_key: None,
+            web_user_id: None,
+            web_username: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum ResolvedTransport {
     Local {
+        api_base: String,
+        bbt_rpc_url: String,
         bbt_available: bool,
     },
     Web {
@@ -362,6 +420,7 @@ enum ResolvedTransport {
 
 #[derive(Debug, Clone)]
 struct BbtProbeCache {
+    rpc_url: String,
     available: bool,
     checked_at: Instant,
 }
@@ -391,7 +450,7 @@ struct ScopedFetchParams<'a> {
     library_id: Option<&'a str>,
     collection_key: Option<&'a str>,
     req_tags: &'a [String],
-    include_bibtex: bool,
+    offset: usize,
     limit: Option<usize>,
 }
 
@@ -408,6 +467,36 @@ pub(crate) struct ScopePlan {
     pub targets: Vec<ScopeTarget>,
     pub scope_tags: Vec<String>,
     pub effective_scope: ZoteroSearchScopeMode,
+}
+
+struct ScopedPage {
+    start_offset: usize,
+    per_target_limit: Option<usize>,
+    reference_goal: Option<usize>,
+    skip: usize,
+}
+
+impl ScopePlan {
+    fn page(&self, offset: usize, limit: Option<usize>) -> ScopedPage {
+        // Only one unfiltered target can use a server offset. Otherwise we need
+        // the prefix to apply scope tags and deduplicate overlapping collections.
+        let direct = self.targets.len() == 1 && self.scope_tags.is_empty();
+        let skip = if direct { 0 } else { offset };
+        ScopedPage {
+            start_offset: if direct { offset } else { 0 },
+            per_target_limit: if self.scope_tags.is_empty() {
+                limit.map(|n| skip.saturating_add(n).saturating_add(10))
+            } else {
+                None
+            },
+            reference_goal: if direct { limit } else { None },
+            skip,
+        }
+    }
+}
+
+fn has_more_results(offset: usize, count: usize, total: usize) -> bool {
+    count != 0 && offset.saturating_add(count) < total
 }
 
 /// Expand `(library_id, collection_key)` to include the collection itself and all
@@ -720,6 +809,9 @@ impl ZoteroService {
     }
 
     pub fn is_project_enabled(&self, service: &ServiceContext, project_root: &str) -> bool {
+        if !self.read_global_config().extension_enabled {
+            return false;
+        }
         self.get_project_config(service, project_root)
             .map(|config| config.enabled)
             .unwrap_or(false)
@@ -924,8 +1016,34 @@ impl ZoteroService {
 
     // ─── Probing & Status ───
 
-    async fn probe_local_api(&self) -> ZoteroLocalStatus {
-        let url = format!("{}/users/0/collections?limit=1", self.local_api_base);
+    fn effective_local_port(&self, global: &ZoteroGlobalConfig) -> u16 {
+        if let Some(port) = global.local_port.filter(|&p| p > 0) {
+            return port;
+        }
+        reqwest::Url::parse(&self.local_api_base)
+            .ok()
+            .and_then(|url| url.port())
+            .unwrap_or(DEFAULT_LOCAL_PORT)
+    }
+
+    fn effective_local_api_base(&self, global: &ZoteroGlobalConfig) -> String {
+        if let Some(port) = global.local_port.filter(|&p| p > 0) {
+            format!("http://127.0.0.1:{port}/api")
+        } else {
+            self.local_api_base.clone()
+        }
+    }
+
+    fn effective_bbt_rpc_url(&self, global: &ZoteroGlobalConfig) -> String {
+        if let Some(port) = global.local_port.filter(|&p| p > 0) {
+            format!("http://127.0.0.1:{port}/better-bibtex/json-rpc")
+        } else {
+            self.bbt_rpc_url.clone()
+        }
+    }
+
+    async fn probe_local_api(&self, local_api_base: &str) -> ZoteroLocalStatus {
+        let url = format!("{local_api_base}/users/0/collections?limit=1");
         let response = self
             .probe_client
             .get(&url)
@@ -946,11 +1064,11 @@ impl ZoteroService {
         }
     }
 
-    async fn probe_bbt(&self, force_refresh: bool) -> bool {
+    async fn probe_bbt(&self, bbt_rpc_url: &str, force_refresh: bool) -> bool {
         if !force_refresh {
             let cache = self.bbt_cache.lock().await;
             if let Some(entry) = cache.as_ref() {
-                if entry.checked_at.elapsed() < BBT_CACHE_TTL {
+                if entry.rpc_url == bbt_rpc_url && entry.checked_at.elapsed() < BBT_CACHE_TTL {
                     return entry.available;
                 }
             }
@@ -959,7 +1077,7 @@ impl ZoteroService {
         let payload = br#"{"jsonrpc":"2.0","method":"api.ready","params":[]}"#.to_vec();
         let available = match self
             .probe_client
-            .post(&self.bbt_rpc_url)
+            .post(bbt_rpc_url)
             .timeout(BBT_PROBE_TIMEOUT)
             .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
             .body(payload)
@@ -977,6 +1095,7 @@ impl ZoteroService {
 
         let mut cache = self.bbt_cache.lock().await;
         *cache = Some(BbtProbeCache {
+            rpc_url: bbt_rpc_url.to_string(),
             available,
             checked_at: Instant::now(),
         });
@@ -984,15 +1103,12 @@ impl ZoteroService {
     }
 
     async fn status_inner(&self, local_only: bool, force_bbt_refresh: bool) -> (ZoteroStatus, Option<ResolvedTransport>) {
-        let local_status = self.probe_local_api().await;
-        let local_available = local_status == ZoteroLocalStatus::Available;
-        let bbt_available = if local_available {
-            self.probe_bbt(force_bbt_refresh).await
-        } else {
-            false
-        };
-
         let global = self.read_global_config();
+        let local_port = self.effective_local_port(&global);
+        let local_endpoint = self.effective_local_api_base(&global);
+        let bbt_endpoint = self.effective_bbt_rpc_url(&global);
+        let web_endpoint = self.web_api_base.clone();
+
         let web_creds = match (&global.web_api_key, &global.web_user_id) {
             (Some(key), Some(uid)) if !key.trim().is_empty() && !uid.trim().is_empty() => {
                 Some((key.clone(), uid.clone()))
@@ -1001,39 +1117,99 @@ impl ZoteroService {
         };
         let web_configured = web_creds.is_some();
 
-        let (active_transport, resolved) = if local_available {
-            (
-                ZoteroTransport::Local,
-                Some(ResolvedTransport::Local { bbt_available }),
-            )
-        } else if !local_only {
-            if let Some((api_key, user_id)) = web_creds {
-                (
-                    ZoteroTransport::Web,
-                    Some(ResolvedTransport::Web { api_key, user_id }),
-                )
-            } else {
-                (ZoteroTransport::None, None)
-            }
-        } else {
-            (ZoteroTransport::None, None)
-        };
-
-        let status = ZoteroStatus {
-            connected: active_transport != ZoteroTransport::None,
-            active_transport,
-            local_available,
-            local_status,
-            bbt_available,
+        let mut status = ZoteroStatus {
+            extension_enabled: global.extension_enabled,
+            connected: false,
+            active_transport: ZoteroTransport::None,
+            local_available: false,
+            local_status: ZoteroLocalStatus::NotRunning,
+            bbt_available: false,
             web_configured,
             web_username: global.web_username,
             web_user_id: global.web_user_id,
+            local_enabled: global.local_enabled,
+            bbt_enabled: global.bbt_enabled,
+            web_enabled: global.web_enabled,
+            local_port,
+            local_endpoint,
+            bbt_endpoint,
+            web_endpoint,
         };
+        if !status.extension_enabled {
+            return (status, None);
+        }
+
+        if status.local_enabled {
+            status.local_status = self.probe_local_api(&status.local_endpoint).await;
+            status.local_available = status.local_status == ZoteroLocalStatus::Available;
+        }
+        if status.local_available && status.bbt_enabled {
+            status.bbt_available = self.probe_bbt(&status.bbt_endpoint, force_bbt_refresh).await;
+        }
+
+        let resolved = if status.local_available {
+            status.active_transport = ZoteroTransport::Local;
+            Some(ResolvedTransport::Local {
+                api_base: status.local_endpoint.clone(),
+                bbt_rpc_url: status.bbt_endpoint.clone(),
+                bbt_available: status.bbt_available,
+            })
+        } else if !local_only && status.web_enabled {
+            web_creds.map(|(api_key, user_id)| {
+                status.active_transport = ZoteroTransport::Web;
+                ResolvedTransport::Web { api_key, user_id }
+            })
+        } else {
+            None
+        };
+        status.connected = resolved.is_some();
         (status, resolved)
     }
 
     pub async fn status(&self, local_only: bool) -> ZoteroStatus {
         self.status_inner(local_only, true).await.0
+    }
+
+    pub async fn set_connector_settings(
+        &self,
+        service: &ServiceContext,
+        patch: ZoteroConnectorSettingsPatch,
+    ) -> Result<ZoteroStatus, String> {
+        if let Some(Some(0)) = patch.local_port {
+            return Err("Local port must be between 1 and 65535.".into());
+        }
+
+        {
+            let _guard = self.config_lock.lock().await;
+            let mut global = self.read_global_config();
+            if let Some(extension_enabled) = patch.extension_enabled {
+                global.extension_enabled = extension_enabled;
+            }
+            if let Some(local_enabled) = patch.local_enabled {
+                global.local_enabled = local_enabled;
+            }
+            if let Some(bbt_enabled) = patch.bbt_enabled {
+                global.bbt_enabled = bbt_enabled;
+            }
+            if let Some(web_enabled) = patch.web_enabled {
+                global.web_enabled = web_enabled;
+            }
+            if let Some(local_port) = patch.local_port {
+                global.local_port = match local_port {
+                    Some(port) if port != DEFAULT_LOCAL_PORT => Some(port),
+                    _ => None,
+                };
+            }
+            self.write_global_config(&global)?;
+        }
+
+        {
+            let mut cache = self.bbt_cache.lock().await;
+            *cache = None;
+        }
+
+        let _ = service.emit("zotero:config-changed", json!({ "projectRoot": Value::Null }));
+        Ok(self.status(false).await)
     }
 
     pub async fn save_web_api_key(
@@ -1088,11 +1264,11 @@ impl ZoteroService {
 
         {
             let _guard = self.config_lock.lock().await;
-            self.write_global_config(&ZoteroGlobalConfig {
-                web_api_key: Some(key.to_string()),
-                web_user_id: Some(user_id),
-                web_username: username,
-            })?;
+            let mut global = self.read_global_config();
+            global.web_api_key = Some(key.to_string());
+            global.web_user_id = Some(user_id);
+            global.web_username = username;
+            self.write_global_config(&global)?;
         }
 
         let _ = service.emit("zotero:config-changed", json!({ "projectRoot": Value::Null }));
@@ -1102,7 +1278,11 @@ impl ZoteroService {
     pub async fn clear_web_api_key(&self, service: &ServiceContext) -> Result<ZoteroStatus, String> {
         {
             let _guard = self.config_lock.lock().await;
-            self.write_global_config(&ZoteroGlobalConfig::default())?;
+            let mut global = self.read_global_config();
+            global.web_api_key = None;
+            global.web_user_id = None;
+            global.web_username = None;
+            self.write_global_config(&global)?;
         }
         let _ = service.emit("zotero:config-changed", json!({ "projectRoot": Value::Null }));
         Ok(self.status(false).await)
@@ -1112,16 +1292,27 @@ impl ZoteroService {
 
     async fn resolve_transport(&self, local_only: bool) -> Result<(ZoteroStatus, ResolvedTransport), String> {
         let (status, transport) = self.status_inner(local_only, false).await;
+        if !status.extension_enabled {
+            return Err("Zotero extension is disabled in Settings.".into());
+        }
         match transport {
             Some(t) => Ok((status, t)),
             None => {
                 if local_only {
-                    match status.local_status {
-                        ZoteroLocalStatus::LocalApiDisabled => Err(
-                            "Zotero Local API is disabled. Enable it in Zotero Settings -> Advanced.".into(),
-                        ),
-                        _ => Err("Zotero Desktop is not running locally.".into()),
+                    if !status.local_enabled {
+                        Err("Zotero Local API is disabled in Catalex settings.".into())
+                    } else {
+                        match status.local_status {
+                            ZoteroLocalStatus::LocalApiDisabled => Err(
+                                "Zotero Local API is disabled. Enable it in Zotero Settings -> Advanced.".into(),
+                            ),
+                            _ => Err("Zotero Desktop is not running locally.".into()),
+                        }
                     }
+                } else if !status.local_enabled && !status.web_enabled {
+                    Err("All Zotero connectors are disabled in Catalex settings.".into())
+                } else if !status.local_enabled {
+                    Err("Zotero Local API is disabled in Catalex settings and Web API is unavailable.".into())
                 } else {
                     match status.local_status {
                         ZoteroLocalStatus::LocalApiDisabled => Err(
@@ -1136,9 +1327,9 @@ impl ZoteroService {
         }
     }
 
-    fn base_url(&self, transport: &ResolvedTransport) -> &str {
+    fn base_url<'a>(&'a self, transport: &'a ResolvedTransport) -> &'a str {
         match transport {
-            ResolvedTransport::Local { .. } => &self.local_api_base,
+            ResolvedTransport::Local { api_base, .. } => api_base.as_str(),
             ResolvedTransport::Web { .. } => &self.web_api_base,
         }
     }
@@ -1267,8 +1458,21 @@ impl ZoteroService {
         extra_query: &[(String, String)],
         max_items: Option<usize>,
     ) -> Result<(Vec<Value>, usize), String> {
+        self.fetch_paginated_array_from(transport, path, extra_query, 0, max_items, None)
+            .await
+    }
+
+    async fn fetch_paginated_array_from(
+        &self,
+        transport: &ResolvedTransport,
+        path: &str,
+        extra_query: &[(String, String)],
+        start_offset: usize,
+        max_items: Option<usize>,
+        reference_goal: Option<usize>,
+    ) -> Result<(Vec<Value>, usize), String> {
         let mut results = Vec::new();
-        let mut start = 0usize;
+        let mut start = start_offset;
         let mut total_results: Option<usize> = None;
 
         for _ in 0..MAX_PAGES {
@@ -1308,7 +1512,7 @@ impl ZoteroService {
             }
 
             results.extend(page);
-            start += page_len;
+            start = start.saturating_add(page_len);
 
             if let Some(cap) = max_items {
                 if results.len() >= cap {
@@ -1320,19 +1524,28 @@ impl ZoteroService {
                 if start >= total {
                     break;
                 }
+                // A full reference page needs no extra HTTP request for the lookahead.
+                if reference_goal.is_some_and(|goal| {
+                    results
+                        .iter()
+                        .filter(|v| !is_non_reference_item_type(&v["data"]))
+                        .count() >= goal
+                }) {
+                    break;
+                }
             }
             if page_len < page_limit {
                 break;
             }
         }
 
-        let total = total_results.unwrap_or(results.len());
+        let total = total_results.unwrap_or(start);
         Ok((results, total))
     }
 
     // ─── Better BibTeX JSON-RPC Helpers ───
 
-    async fn bbt_rpc(&self, method: &str, params: Value) -> Option<Value> {
+    async fn bbt_rpc(&self, bbt_rpc_url: &str, method: &str, params: Value) -> Option<Value> {
         let payload = serde_json::to_vec(&json!({
             "jsonrpc": "2.0",
             "method": method,
@@ -1342,7 +1555,7 @@ impl ZoteroService {
 
         let resp = self
             .client
-            .post(&self.bbt_rpc_url)
+            .post(bbt_rpc_url)
             .timeout(Duration::from_secs(5))
             .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
             .body(payload)
@@ -1363,6 +1576,7 @@ impl ZoteroService {
 
     async fn bbt_fetch_citekeys(
         &self,
+        bbt_rpc_url: &str,
         items: &[RawZoteroItem],
         library_names: &HashMap<String, String>,
     ) -> HashMap<(String, String), String> {
@@ -1397,7 +1611,7 @@ impl ZoteroService {
                     .collect();
 
                 let Some(Value::Object(obj)) = self
-                    .bbt_rpc("item.citationkey", json!([query_keys]))
+                    .bbt_rpc(bbt_rpc_url, "item.citationkey", json!([query_keys]))
                     .await
                 else {
                     continue;
@@ -1422,6 +1636,7 @@ impl ZoteroService {
 
     async fn bbt_export_bibtex(
         &self,
+        bbt_rpc_url: &str,
         citekeys: &[String],
         library_name: Option<&str>,
     ) -> HashMap<String, String> {
@@ -1435,7 +1650,7 @@ impl ZoteroService {
                 Some(name) => json!([chunk, "Better BibTeX", name]),
                 None => json!([chunk, "Better BibTeX"]),
             };
-            let Some(result) = self.bbt_rpc("item.export", params).await else {
+            let Some(result) = self.bbt_rpc(bbt_rpc_url, "item.export", params).await else {
                 continue;
             };
             let bib_str = match result {
@@ -1617,11 +1832,12 @@ impl ZoteroService {
             tags.retain(|t| t.tag.to_lowercase().starts_with(&lower_prefix));
         }
 
-        let project_scope = req
+        let project_cfg = req
             .project_root
             .as_deref()
-            .and_then(|root| self.get_project_config(service, root).ok())
-            .map(|cfg| cfg.scope);
+            .and_then(|root| self.get_project_config(service, root).ok());
+        let project_scope = project_cfg.as_ref().map(|cfg| cfg.scope.clone());
+        let target_bib_path = project_cfg.and_then(|cfg| cfg.target_bib_path);
 
         Ok(ZoteroBrowseResult {
             status,
@@ -1629,6 +1845,7 @@ impl ZoteroService {
             collections,
             tags,
             project_scope,
+            target_bib_path,
         })
     }
 
@@ -1638,10 +1855,8 @@ impl ZoteroService {
         &self,
         transport: &ResolvedTransport,
         target: &ScopeTarget,
-        query: Option<&str>,
-        req_tags: &[String],
-        include_bibtex: bool,
-        max_items: Option<usize>,
+        params: &ScopedFetchParams<'_>,
+        page: &ScopedPage,
     ) -> Result<(Vec<RawZoteroItem>, usize), String> {
         let (library_id, path) = match target {
             ScopeTarget::WholeLibrary(lib_id) => {
@@ -1655,15 +1870,12 @@ impl ZoteroService {
             }
         };
 
-        let mut extra_query = Vec::new();
-        if include_bibtex {
-            extra_query.push(("include".to_string(), "data,bibtex".to_string()));
-        }
-        if let Some(q) = query.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut extra_query = vec![("include".to_string(), "data,bibtex".to_string())];
+        if let Some(q) = params.query.map(str::trim).filter(|s| !s.is_empty()) {
             extra_query.push(("q".to_string(), q.to_string()));
             extra_query.push(("qmode".to_string(), "everything".to_string()));
         }
-        for tag in req_tags {
+        for tag in params.req_tags {
             let t = tag.trim();
             if !t.is_empty() {
                 extra_query.push(("tag".to_string(), t.to_string()));
@@ -1671,7 +1883,14 @@ impl ZoteroService {
         }
 
         let (values, total) = self
-            .fetch_paginated_array(transport, &path, &extra_query, max_items)
+            .fetch_paginated_array_from(
+                transport,
+                &path,
+                &extra_query,
+                page.start_offset,
+                page.per_target_limit,
+                page.reference_goal,
+            )
             .await?;
 
         let parsed = values
@@ -1733,14 +1952,7 @@ impl ZoteroService {
             .filter(|t| !t.is_empty())
             .collect();
 
-        // When no client-side scope tag filtering is needed, cap per-target fetches
-        // during interactive search so Zotero does not export excess BibTeX rows.
-        let per_target_limit = if scope_tag_set.is_empty() {
-            params.limit.map(|l| l.saturating_add(10).min(PAGE_LIMIT))
-        } else {
-            None
-        };
-
+        let page = plan.page(params.offset, params.limit);
         let mut seen: HashSet<(String, String)> = HashSet::new();
         let mut items = Vec::new();
         let mut capped_server_total = 0usize;
@@ -1748,19 +1960,12 @@ impl ZoteroService {
 
         for target in &plan.targets {
             let (fetched, server_total) = self
-                .fetch_items_for_target(
-                    transport,
-                    target,
-                    params.query,
-                    params.req_tags,
-                    params.include_bibtex,
-                    per_target_limit,
-                )
+                .fetch_items_for_target(transport, target, &params, &page)
                 .await?;
             if server_total > fetched.len() {
                 any_capped = true;
             }
-            capped_server_total += server_total;
+            capped_server_total = capped_server_total.saturating_add(server_total);
 
             for raw in fetched {
                 if is_non_reference_item_type(&raw.data) {
@@ -1782,6 +1987,9 @@ impl ZoteroService {
             items.len()
         };
 
+        if let Some(limit) = params.limit {
+            items = items.into_iter().skip(page.skip).take(limit).collect();
+        }
         Ok((items, total_results, library_names, plan.effective_scope))
     }
 
@@ -1796,7 +2004,7 @@ impl ZoteroService {
             .unwrap_or(DEFAULT_SEARCH_LIMIT)
             .clamp(1, MAX_SEARCH_LIMIT);
 
-        let (raw_items, total_results, library_names, effective_scope) = self
+        let (page_items, total_results, library_names, effective_scope) = self
             .fetch_scoped_raw_items(
                 service,
                 &transport,
@@ -1807,16 +2015,21 @@ impl ZoteroService {
                     library_id: req.library_id.as_deref(),
                     collection_key: req.collection_key.as_deref(),
                     req_tags: &req.tags,
-                    include_bibtex: true,
+                    offset: req.offset,
                     limit: Some(limit),
                 },
             )
             .await?;
-        let page_items: Vec<RawZoteroItem> = raw_items.into_iter().take(limit).collect();
+        let has_more = has_more_results(req.offset, page_items.len(), total_results);
 
-        let bbt_keys = match transport {
-            ResolvedTransport::Local { bbt_available: true } => {
-                self.bbt_fetch_citekeys(&page_items, &library_names).await
+        let bbt_keys = match &transport {
+            ResolvedTransport::Local {
+                bbt_rpc_url,
+                bbt_available: true,
+                ..
+            } => {
+                self.bbt_fetch_citekeys(bbt_rpc_url, &page_items, &library_names)
+                    .await
             }
             _ => HashMap::new(),
         };
@@ -1832,6 +2045,7 @@ impl ZoteroService {
         Ok(ZoteroSearchResult {
             items,
             total_results,
+            has_more,
             effective_scope,
         })
     }
@@ -1910,9 +2124,17 @@ impl ZoteroService {
         raw_items: &[RawZoteroItem],
         library_names: &HashMap<String, String>,
     ) -> Vec<(String, String)> {
-        let bbt_available = matches!(transport, ResolvedTransport::Local { bbt_available: true });
-        let bbt_keys = if bbt_available {
-            self.bbt_fetch_citekeys(raw_items, library_names).await
+        let bbt_rpc_url = match transport {
+            ResolvedTransport::Local {
+                bbt_rpc_url,
+                bbt_available: true,
+                ..
+            } => Some(bbt_rpc_url.as_str()),
+            _ => None,
+        };
+        let bbt_keys = if let Some(rpc_url) = bbt_rpc_url {
+            self.bbt_fetch_citekeys(rpc_url, raw_items, library_names)
+                .await
         } else {
             HashMap::new()
         };
@@ -1929,7 +2151,7 @@ impl ZoteroService {
 
         // When BBT is available, attempt batch BBT BibTeX export per library.
         let mut bbt_bibtex_by_lib: HashMap<String, HashMap<String, String>> = HashMap::new();
-        if bbt_available {
+        if let Some(rpc_url) = bbt_rpc_url {
             let mut keys_by_lib: HashMap<&str, Vec<String>> = HashMap::new();
             for (raw, ck) in raw_items.iter().zip(resolved_citekeys.iter()) {
                 if bbt_keys.contains_key(&(raw.library_id.clone(), raw.key.clone())) {
@@ -1945,7 +2167,7 @@ impl ZoteroService {
                 } else {
                     library_names.get(lib_id).map(String::as_str)
                 };
-                let exported = self.bbt_export_bibtex(&cks, lib_name).await;
+                let exported = self.bbt_export_bibtex(rpc_url, &cks, lib_name).await;
                 if !exported.is_empty() {
                     bbt_bibtex_by_lib.insert(lib_id.to_string(), exported);
                 }
@@ -2161,7 +2383,7 @@ impl ZoteroService {
                             library_id: None,
                             collection_key: None,
                             req_tags: &[],
-                            include_bibtex: true,
+                            offset: 0,
                             limit: None,
                         },
                     )
@@ -2910,6 +3132,7 @@ fn run_zotero_search(call: ToolCall) -> ToolFuture {
                     library_id: input.library_id,
                     collection_key: input.collection_key,
                     tags: input.tags,
+                    offset: 0,
                     limit: Some(limit),
                     local_only,
                 },

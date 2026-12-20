@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorFontSizeDropdown, SettingsWindow } from "./settings-window";
 import { DEFAULT_MODE_THEMES } from "@/lib/ui-theme";
 import { useSettingsStore } from "@/stores/settings-store";
+import { useZoteroStore } from "@/stores/zotero-store";
+import { open as openExternal } from "@/lib/desktop/shell";
+import type { ZoteroStatus } from "@/lib/zotero-api";
 
 vi.mock("@/lib/app-version", () => ({
   resolveAppVersion: vi.fn(async () => "0.0.0-test"),
@@ -92,11 +95,14 @@ describe("EditorFontSizeDropdown", () => {
   });
 });
 
-describe("workspace theme settings", () => {
+describe("SettingsWindow", () => {
   let container: HTMLDivElement;
   let root: Root;
 
+  let originalZotero: ReturnType<typeof useZoteroStore.getState>;
+
   beforeEach(async () => {
+    originalZotero = useZoteroStore.getState();
     useSettingsStore.setState({ modeThemes: { ...DEFAULT_MODE_THEMES } });
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -109,6 +115,7 @@ describe("workspace theme settings", () => {
 
   afterEach(() => {
     act(() => root.unmount());
+    useZoteroStore.setState(originalZotero);
     document.body.replaceChildren();
   });
 
@@ -143,5 +150,471 @@ describe("workspace theme settings", () => {
     expect(navigation?.textContent).toContain("Duet Theme");
     expect(navigation?.textContent).not.toContain("Vibe Theme");
     expect(navigation?.textContent).toContain("Classic");
+  });
+
+  const connectedStatus: ZoteroStatus = {
+    extensionEnabled: true,
+    connected: true,
+    activeTransport: "local",
+    localAvailable: true,
+    localStatus: "available",
+    bbtAvailable: true,
+    webConfigured: true,
+    webUsername: "alice",
+    webUserId: "42",
+    localEnabled: true,
+    bbtEnabled: true,
+    webEnabled: true,
+    localPort: 23119,
+    localEndpoint: "http://127.0.0.1:23119/api",
+    bbtEndpoint: "http://127.0.0.1:23119/better-bibtex/json-rpc",
+    webEndpoint: "https://api.zotero.org",
+  };
+
+  async function openZoteroSettings() {
+    const button = Array.from(
+      container.querySelectorAll<HTMLButtonElement>("nav button"),
+    ).find((button) => button.textContent?.trim() === "Zotero");
+    expect(button).toBeDefined();
+    await act(async () => {
+      button?.click();
+    });
+    const section = container.querySelector<HTMLElement>(
+      'section[aria-label="Zotero settings"]',
+    );
+    if (!section) throw new Error("Missing Zotero settings");
+    return section;
+  }
+
+  it("groups the navigation and hides empty groups during search", () => {
+    const headings = () =>
+      Array.from(
+        container.querySelectorAll("nav h2"),
+        (heading) => heading.textContent,
+      );
+    expect(headings()).toEqual(["General", "Extensions", "System"]);
+    const extensions = container.querySelectorAll("nav h2")[1]?.parentElement;
+    expect(extensions?.querySelector("button")?.textContent).toBe("Zotero");
+
+    const input = container.querySelector(
+      'input[type="search"]',
+    ) as HTMLInputElement;
+    for (const query of ["extension", "zotero extension", "enable zotero"]) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )?.set?.call(input, query);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(headings()).toEqual(["Extensions"]);
+      expect(container.querySelector("nav")?.textContent).toContain(
+        "Zotero extension",
+      );
+    }
+  });
+
+  it("shows only the extension switch and preservation note when Zotero is off", async () => {
+    const updateConnectorSettings = vi.fn(async ({ extensionEnabled }) => {
+      const status = {
+        ...connectedStatus,
+        extensionEnabled,
+        connected: extensionEnabled,
+      };
+      useZoteroStore.setState({ status });
+      return status;
+    });
+    useZoteroStore.setState({
+      status: connectedStatus,
+      refreshStatus: async () => connectedStatus,
+      updateConnectorSettings,
+    });
+    const section = await openZoteroSettings();
+    const row = section.querySelector(
+      '[data-settings-row-id="zotero-extension-enabled"]',
+    );
+    expect(row?.firstElementChild?.textContent).toBe("Zotero extension");
+    const toggle = section.querySelector<HTMLButtonElement>(
+      'button[aria-label="Enable Zotero extension"]',
+    );
+    const rowIds = () =>
+      Array.from(section.querySelectorAll("[data-settings-row-id]"), (row) =>
+        row.getAttribute("data-settings-row-id"),
+      );
+    const enabledRows = rowIds();
+    const note =
+      "Turn on to show Zotero in the workspace sidebar and connect your reference library. Saved settings and project scopes are preserved.";
+    await act(async () => toggle?.click());
+    expect(updateConnectorSettings).toHaveBeenLastCalledWith({
+      extensionEnabled: false,
+    });
+    expect(rowIds()).toEqual(["zotero-extension-enabled"]);
+    expect(section.textContent).not.toContain("Local (Zotero Desktop)");
+    expect(section.textContent).not.toContain("Web API");
+    expect(section.querySelector("p.text-muted-foreground")?.textContent).toBe(
+      note,
+    );
+    await act(async () => toggle?.click());
+    expect(updateConnectorSettings).toHaveBeenLastCalledWith({
+      extensionEnabled: true,
+    });
+    expect(rowIds()).toEqual(enabledRows);
+    expect(section.textContent).toContain("Local · Better BibTeX");
+    expect(section.textContent).not.toContain(note);
+  });
+
+  it.each([
+    "available",
+    "local_api_disabled",
+    "not_running",
+  ] as const)("offers inline Better BibTeX installation only with a reachable Local API (%s)", async (localStatus) => {
+    const localAvailable = localStatus === "available";
+    const next: ZoteroStatus = {
+      ...connectedStatus,
+      activeTransport: localAvailable ? "local" : "web",
+      localStatus,
+      localAvailable,
+      bbtAvailable: false,
+    };
+    useZoteroStore.setState({ status: next, refreshStatus: async () => next });
+    const section = await openZoteroSettings();
+    const row = section.querySelector('[data-settings-row-id="zotero-bbt"]')!;
+    const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(
+      section.querySelector('[data-settings-row-id="zotero-bbt-status"]'),
+    ).toBeNull();
+    expect(section.textContent).not.toContain("Plugin");
+    expect(toggle.disabled).toBe(false);
+    if (localAvailable) {
+      const install = toggle.previousElementSibling;
+      expect(install).toBeInstanceOf(HTMLButtonElement);
+      expect(install?.textContent).toBe("Install");
+      expect(install?.previousElementSibling?.textContent).toBe("Not detected");
+      (install as HTMLButtonElement).click();
+      expect(openExternal).toHaveBeenCalledWith(
+        "https://retorque.re/zotero-better-bibtex/",
+      );
+    } else {
+      expect(toggle.parentElement?.children).toHaveLength(1);
+      expect(toggle.parentElement?.textContent).toBe(toggle.textContent);
+    }
+  });
+
+  it("aligns Zotero search, help, and plugin detection with connector settings", async () => {
+    const refreshStatus = vi.fn(async () => {
+      const current = useZoteroStore.getState().status ?? connectedStatus;
+      useZoteroStore.setState({ status: current });
+      return current;
+    });
+    const clearWebApiKey = vi.fn(async () => {
+      const current = useZoteroStore.getState().status ?? connectedStatus;
+      useZoteroStore.setState({
+        status: {
+          ...current,
+          webConfigured: false,
+          webUsername: null,
+          webUserId: null,
+        },
+      });
+    });
+    const updateConnectorSettings = vi.fn(async (patch) => {
+      const current = useZoteroStore.getState().status ?? connectedStatus;
+      const nextPort =
+        patch.localPort === null
+          ? 23119
+          : (patch.localPort ?? current.localPort);
+      const nextLocalEnabled = patch.localEnabled ?? current.localEnabled;
+      const nextBbtEnabled = patch.bbtEnabled ?? current.bbtEnabled;
+      const nextWebEnabled = patch.webEnabled ?? current.webEnabled;
+      const nextStatus: ZoteroStatus = {
+        ...current,
+        localEnabled: nextLocalEnabled,
+        bbtEnabled: nextBbtEnabled,
+        webEnabled: nextWebEnabled,
+        localPort: nextPort,
+        localEndpoint: `http://127.0.0.1:${nextPort}/api`,
+        bbtEndpoint: `http://127.0.0.1:${nextPort}/better-bibtex/json-rpc`,
+        localAvailable: nextLocalEnabled,
+        bbtAvailable: nextLocalEnabled && nextBbtEnabled,
+        activeTransport: nextLocalEnabled
+          ? "local"
+          : nextWebEnabled && current.webConfigured
+            ? "web"
+            : "none",
+        connected:
+          nextLocalEnabled || (nextWebEnabled && current.webConfigured),
+      };
+      useZoteroStore.setState({ status: nextStatus });
+      return nextStatus;
+    });
+    useZoteroStore.setState({
+      status: connectedStatus,
+      refreshStatus,
+      clearWebApiKey,
+      updateConnectorSettings,
+      error: null,
+    });
+
+    // Search index includes Zotero row titles aligned with SettingsRow labels
+    const searchInput = container.querySelector(
+      'input[placeholder="Search settings"]',
+    ) as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(searchInput, "zotero");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const navSearchText = container.querySelector("nav")?.textContent ?? "";
+    expect(navSearchText).toContain("Status");
+    expect(navSearchText).toContain("Local API");
+    expect(navSearchText).toContain("Local port");
+    expect(navSearchText).toContain("Better BibTeX");
+    expect(navSearchText).toContain("Web API");
+    expect(navSearchText).toContain("API key");
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(searchInput, "");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    const zoteroSection = await openZoteroSettings();
+    const bbtRow = zoteroSection.querySelector(
+      '[data-settings-row-id="zotero-bbt"]',
+    )!;
+    const bbtSwitch = bbtRow.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Use Better BibTeX"]',
+    )!;
+
+    // Group headers & single-line SettingsRows
+    const rows = Array.from(
+      zoteroSection.querySelectorAll("[data-settings-row-id]") ?? [],
+    );
+    expect(rows.map((row) => row.getAttribute("data-settings-row-id"))).toEqual(
+      [
+        "zotero-extension-enabled",
+        "zotero-status",
+        "zotero-local-api",
+        "zotero-local-port",
+        "zotero-bbt",
+        "zotero-web-api",
+        "zotero-web-api-key",
+      ],
+    );
+    for (const row of rows) {
+      expect(row.className).toContain("min-h-10");
+    }
+
+    const sectionText = zoteroSection.textContent ?? "";
+    expect(sectionText).toContain("Overview");
+    expect(sectionText).toContain("Status");
+    expect(sectionText).toContain("Local · Better BibTeX");
+    expect(sectionText).toContain("Local (Zotero Desktop)");
+    expect(sectionText).toContain("Local API");
+    expect(sectionText).toContain("Local port");
+    expect(sectionText).toContain("Better BibTeX");
+    expect(sectionText).toContain("Web API");
+    expect(sectionText).toContain("API key");
+    expect(sectionText).toContain("Connected as alice");
+    expect(refreshStatus).toHaveBeenCalledTimes(1);
+
+    // Zero redundant per-connector status badges or inline multi-line endpoint text
+    expect(sectionText).not.toContain("Zotero Local API");
+    expect(sectionText).not.toContain("Zotero Web API");
+    expect(sectionText).not.toContain("Cloud fallback");
+    expect(sectionText).not.toContain("http://127.0.0.1:23119");
+    expect(sectionText).not.toContain("https://api.zotero.org");
+    expect(sectionText).not.toContain("Plugin");
+    const detector = bbtSwitch.previousElementSibling;
+    expect(detector?.textContent).toBe("Detected");
+    expect(
+      detector?.querySelector('[aria-hidden="true"]')?.classList,
+    ).toContain("bg-emerald-600");
+    expect(bbtSwitch.parentElement?.children).toHaveLength(2);
+    expect(sectionText).not.toContain("Not detected");
+    expect(sectionText).not.toContain("Not running");
+    expect(sectionText).not.toContain("Ready");
+    expect(sectionText).not.toContain("No key");
+
+    for (const id of [
+      "zotero-local-port",
+      "zotero-web-api",
+      "zotero-web-api-key",
+    ]) {
+      const row = zoteroSection.querySelector(`[data-settings-row-id="${id}"]`);
+      expect(row?.querySelector('[data-slot="tooltip-trigger"]')).toBeNull();
+    }
+    for (const [rowId, ariaLabel, tooltip] of [
+      [
+        "zotero-local-api",
+        "About Local API",
+        "Enable in Zotero → Settings → Advanced.",
+      ],
+      [
+        "zotero-bbt",
+        "About Better BibTeX",
+        "Optional Zotero plugin for pinned citekeys.",
+      ],
+    ] as const) {
+      const row = zoteroSection.querySelector(
+        `[data-settings-row-id="${rowId}"]`,
+      );
+      const helpBtn = row?.querySelector(
+        `button[aria-label="${ariaLabel}"]`,
+      ) as HTMLButtonElement | null;
+      expect(helpBtn).not.toBeNull();
+      expect(helpBtn?.getAttribute("data-slot")).toBe("tooltip-trigger");
+      expect(
+        helpBtn?.querySelector("svg.lucide-circle-question-mark"),
+      ).not.toBeNull();
+      await act(async () => {
+        helpBtn?.focus();
+      });
+      expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe(
+        tooltip,
+      );
+      await act(async () => {
+        helpBtn?.blur();
+      });
+    }
+
+    const refreshBtn = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Refresh",
+    );
+    expect(refreshBtn).toBeDefined();
+    await act(async () => {
+      refreshBtn?.click();
+    });
+    expect(refreshStatus).toHaveBeenCalledTimes(2);
+
+    // Toggle Better BibTeX OFF -> calls updateConnectorSettings({ bbtEnabled: false })
+    // and updates Overview status cleanly without any per-row "Disabled" badge
+    expect(bbtSwitch.getAttribute("aria-checked")).toBe("true");
+    await act(async () => {
+      bbtSwitch.click();
+    });
+    expect(updateConnectorSettings).toHaveBeenCalledWith({
+      bbtEnabled: false,
+    });
+    expect(
+      zoteroSection.querySelector('[data-settings-row-id="zotero-status"]')
+        ?.textContent,
+    ).toContain("Local");
+    expect(bbtRow.textContent).not.toContain("Disabled");
+    expect(bbtSwitch.parentElement?.children).toHaveLength(1);
+
+    // Edit Local port with invalid value -> inline error, no update call
+    const portInput = container.querySelector(
+      'input[aria-label="Zotero local port"]',
+    ) as HTMLInputElement | null;
+    expect(portInput?.previousElementSibling?.textContent).toBe(
+      "http://127.0.0.1:",
+    );
+    expect(portInput?.value).toBe("23119");
+    expect(portInput?.parentElement?.querySelector("button")).toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(portInput, "70000");
+      portInput?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      portInput?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    });
+    expect(container.textContent).toContain("1 and 65535");
+    expect(updateConnectorSettings).toHaveBeenCalledTimes(1);
+
+    // Edit Local port with valid custom port -> commits and reveals Reset button
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(portInput, "23120");
+      portInput?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      portInput?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    });
+    expect(updateConnectorSettings).toHaveBeenLastCalledWith({
+      localPort: 23120,
+    });
+    expect(portInput?.value).toBe("23120");
+    const resetPortBtn = portInput?.parentElement?.querySelector("button");
+    expect(resetPortBtn?.textContent).toBe("Reset");
+    expect(resetPortBtn?.nextElementSibling).toBe(
+      portInput?.previousElementSibling,
+    );
+    await act(async () => {
+      resetPortBtn?.click();
+    });
+    expect(updateConnectorSettings).toHaveBeenLastCalledWith({
+      localPort: null,
+    });
+    expect(portInput?.value).toBe("23119");
+
+    await act(async () => {
+      bbtSwitch.click();
+    });
+    expect(bbtSwitch.previousElementSibling?.textContent).toBe("Detected");
+
+    // Disable Local API -> disables Better BibTeX switch and falls back to Web API
+    const localSwitch = container.querySelector(
+      'button[role="switch"][aria-label="Enable Zotero Local API"]',
+    ) as HTMLButtonElement | null;
+    await act(async () => {
+      localSwitch?.click();
+    });
+    expect(updateConnectorSettings).toHaveBeenLastCalledWith({
+      localEnabled: false,
+    });
+    expect(bbtSwitch.disabled).toBe(true);
+    expect(bbtSwitch.parentElement?.children).toHaveLength(1);
+    expect(bbtRow.textContent).not.toContain("Requires Local API");
+    expect(
+      zoteroSection.querySelector('[data-settings-row-id="zotero-status"]')
+        ?.textContent,
+    ).toContain("Web · alice");
+
+    // Disable Web API toggle -> Overview shows Not connected + single-line hint
+    const webSwitch = container.querySelector(
+      'button[role="switch"][aria-label="Enable Zotero Web API"]',
+    ) as HTMLButtonElement | null;
+    await act(async () => {
+      webSwitch?.click();
+    });
+    expect(updateConnectorSettings).toHaveBeenLastCalledWith({
+      webEnabled: false,
+    });
+    const disconnectedStatusText =
+      zoteroSection.querySelector('[data-settings-row-id="zotero-status"]')
+        ?.textContent ?? "";
+    expect(disconnectedStatusText).toContain("Not connected");
+    expect(disconnectedStatusText).toContain(
+      "Enable Local API or Web API below",
+    );
+
+    const updateBtn = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Update…",
+    );
+    expect(updateBtn).toBeDefined();
+
+    const clearBtn = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Clear",
+    );
+    expect(clearBtn).toBeDefined();
+    await act(async () => {
+      clearBtn?.click();
+    });
+    expect(clearWebApiKey).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Not configured");
+    expect(container.textContent).toContain("Configure…");
   });
 });

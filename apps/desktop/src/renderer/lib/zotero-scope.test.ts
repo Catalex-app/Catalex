@@ -1,17 +1,32 @@
 import { describe, expect, it } from "vitest";
 import {
   buildZoteroCollectionTree,
+  clearTagScope,
   filterZoteroCollectionTree,
   flattenZoteroCollectionTree,
   formatAuthorsShort,
+  formatZoteroConnectorsCompact,
   formatZoteroScopeSummary,
   formatZoteroSourceLabel,
   formatZoteroSyncToast,
+  getCollectionCheckState,
+  getLibraryCheckState,
+  getSelectAllCheckState,
   parseZoteroCollectionSelectionKey,
+  resolveZoteroItemOpenTarget,
+  toggleCollectionScope,
+  toggleLibraryScope,
+  toggleSelectAllScope,
+  toggleTagScope,
   zoteroCollectionSelectionKey,
+  zoteroItemWebUrl,
   zoteroPdfAnnotationUrl,
 } from "@/lib/zotero-scope";
-import type { ZoteroCollection, ZoteroLibrary } from "@/lib/zotero-api";
+import type {
+  ZoteroCollection,
+  ZoteroLibrary,
+  ZoteroProjectScope,
+} from "@/lib/zotero-api";
 
 const LIBRARIES: ZoteroLibrary[] = [
   { id: "user", kind: "user", name: "My Library", groupId: null },
@@ -64,6 +79,18 @@ const COLLECTIONS: ZoteroCollection[] = [
 ];
 
 describe("zotero-scope helpers", () => {
+  it("builds validated personal and group web links", () => {
+    expect(zoteroItemWebUrl("user", " A1 ", " a/b c ")).toBe(
+      "https://www.zotero.org/a%2Fb%20c/items/A1",
+    );
+    expect(zoteroItemWebUrl("group:42", "B2")).toBe(
+      "https://www.zotero.org/groups/42/items/B2",
+    );
+    expect(zoteroItemWebUrl("user", "A1", " ")).toBeNull();
+    expect(zoteroItemWebUrl("group:no", "A1")).toBeNull();
+    expect(zoteroItemWebUrl("group:42", "A1/")).toBeNull();
+  });
+
   it("builds alphabetically sorted multi-library nested trees and retains orphans", () => {
     const trees = buildZoteroCollectionTree(COLLECTIONS);
 
@@ -216,33 +243,116 @@ describe("zotero-scope helpers", () => {
     ).toBe("1 library · 2 collections · 1 tag");
   });
 
-  it("formats source labels, sync toasts, short authors, and safe PDF annotation deep links", () => {
-    expect(formatZoteroSourceLabel(null)).toBe("Not connected");
-    expect(
-      formatZoteroSourceLabel({
-        connected: true,
-        activeTransport: "local",
-        localAvailable: true,
-        localStatus: "available",
-        bbtAvailable: true,
-        webConfigured: false,
-        webUsername: null,
-        webUserId: null,
-      }),
-    ).toBe("Local · Zotero + BBT");
-    expect(
-      formatZoteroSourceLabel({
-        connected: true,
-        activeTransport: "web",
-        localAvailable: false,
-        localStatus: "not_running",
-        bbtAvailable: false,
-        webConfigured: true,
-        webUsername: "alice",
-        webUserId: "42",
-      }),
-    ).toBe("Web · alice");
+  it("formats source labels, compact connector labels, sync toasts, short authors, and safe PDF annotation deep links", () => {
+    const baseStatus = {
+      extensionEnabled: true,
+      localEnabled: true,
+      bbtEnabled: true,
+      webEnabled: true,
+      localPort: 23119,
+      localEndpoint: "http://127.0.0.1:23119/api",
+      bbtEndpoint: "http://127.0.0.1:23119/better-bibtex/json-rpc",
+      webEndpoint: "https://api.zotero.org",
+    };
+    const localWithBbt = {
+      ...baseStatus,
+      connected: true,
+      activeTransport: "local" as const,
+      localAvailable: true,
+      localStatus: "available" as const,
+      bbtAvailable: true,
+      webConfigured: false,
+      webUsername: null,
+      webUserId: null,
+    };
+    const localOnly = {
+      ...localWithBbt,
+      bbtEnabled: false,
+      bbtAvailable: false,
+    };
+    const webActive = {
+      ...baseStatus,
+      connected: true,
+      activeTransport: "web" as const,
+      localAvailable: false,
+      localStatus: "not_running" as const,
+      bbtAvailable: false,
+      webConfigured: true,
+      webUsername: "alice",
+      webUserId: "42",
+    };
+    const disconnected = {
+      ...baseStatus,
+      connected: false,
+      activeTransport: "none" as const,
+      localAvailable: false,
+      localStatus: "not_running" as const,
+      bbtAvailable: false,
+      webConfigured: false,
+      webUsername: null,
+      webUserId: null,
+    };
+    const localApiDisabled = {
+      ...disconnected,
+      localStatus: "local_api_disabled" as const,
+    };
 
+    const desktop = {
+      target: "desktop",
+      url: "zotero://select/library/items/A1",
+    };
+    expect(resolveZoteroItemOpenTarget("user", "A1", localOnly)).toEqual(
+      desktop,
+    );
+    expect(resolveZoteroItemOpenTarget("user", "A1", null)).toEqual(desktop);
+    expect(resolveZoteroItemOpenTarget("user", "A1", webActive)).toEqual({
+      target: "web",
+      url: "https://www.zotero.org/alice/items/A1",
+    });
+    expect(
+      resolveZoteroItemOpenTarget("user", "A1", {
+        ...webActive,
+        localAvailable: true,
+      }),
+    ).toEqual(desktop);
+    expect(
+      resolveZoteroItemOpenTarget("user", "A1", {
+        ...webActive,
+        webUsername: null,
+      }),
+    ).toEqual(desktop);
+    expect(
+      resolveZoteroItemOpenTarget("group:42", "../", webActive),
+    ).toBeNull();
+
+    expect(formatZoteroSourceLabel(null)).toBe("Not connected");
+    expect(formatZoteroSourceLabel(localWithBbt)).toBe("Local · Zotero + BBT");
+    expect(formatZoteroSourceLabel(localOnly)).toBe("Local · Zotero");
+    expect(formatZoteroSourceLabel(webActive)).toBe("Web · alice");
+
+    expect(formatZoteroConnectorsCompact(null)).toBe("Offline");
+    expect(formatZoteroConnectorsCompact(disconnected)).toBe("Offline");
+    expect(formatZoteroConnectorsCompact(localApiDisabled)).toBe(
+      "API disabled",
+    );
+    expect(formatZoteroConnectorsCompact(localWithBbt)).toBe("Local, BBT");
+    expect(formatZoteroConnectorsCompact(localOnly)).toBe("Local");
+    expect(formatZoteroConnectorsCompact(webActive)).toBe("Web");
+
+    expect(
+      formatZoteroSyncToast("references.bib", {
+        created: true,
+        addedCount: 1,
+        updatedCount: 0,
+      }),
+    ).toBe("Created references.bib · 1 added");
+    expect(
+      formatZoteroSyncToast("references.bib", {
+        created: true,
+        addedCount: 0,
+        updatedCount: 0,
+      }),
+    ).toBe("Created references.bib");
     expect(
       formatZoteroSyncToast("references.bib", {
         addedCount: 0,
@@ -275,6 +385,419 @@ describe("zotero-scope helpers", () => {
     expect(parseZoteroCollectionSelectionKey(encoded)).toEqual({
       libraryId: "group:42",
       key: "GRP_ROOT",
+    });
+  });
+
+  describe("unified Library -> Collection checkbox tree logic", () => {
+    const TREE_COLLECTIONS: ZoteroCollection[] = [
+      {
+        key: "EVAL",
+        libraryId: "user",
+        name: "Evaluation Benchmarks",
+        parentKey: null,
+        itemCount: 2,
+      },
+      {
+        key: "READING",
+        libraryId: "user",
+        name: "Reading List",
+        parentKey: null,
+        itemCount: 5,
+      },
+      {
+        key: "TRANS",
+        libraryId: "user",
+        name: "Transformers",
+        parentKey: "READING",
+        itemCount: 4,
+      },
+      {
+        key: "DIFFUSION",
+        libraryId: "user",
+        name: "Diffusion",
+        parentKey: "READING",
+        itemCount: 1,
+      },
+      {
+        key: "LONG_CTX",
+        libraryId: "user",
+        name: "Long Context",
+        parentKey: "TRANS",
+        itemCount: 3,
+      },
+      {
+        key: "SPARSE",
+        libraryId: "user",
+        name: "Sparse Attention",
+        parentKey: "TRANS",
+        itemCount: 1,
+      },
+      {
+        key: "SHARED",
+        libraryId: "group:42",
+        name: "Shared Baselines",
+        parentKey: null,
+        itemCount: 1,
+      },
+    ];
+    const trees = buildZoteroCollectionTree(TREE_COLLECTIONS);
+    const ALL_SCOPE: ZoteroProjectScope = {
+      mode: "all",
+      libraries: [],
+      collections: [],
+      tags: [],
+    };
+    const EMPTY_SCOPE: ZoteroProjectScope = {
+      mode: "custom",
+      libraries: [],
+      collections: [],
+      tags: [],
+    };
+
+    it("computes checked / mixed / unchecked states across Select All, libraries, and nested collections", () => {
+      // All Zotero checks Select All, every library, and every collection
+      expect(getSelectAllCheckState(ALL_SCOPE)).toBe("checked");
+      expect(getLibraryCheckState(ALL_SCOPE, "user")).toBe("checked");
+      expect(getLibraryCheckState(ALL_SCOPE, "group:42")).toBe("checked");
+      expect(getCollectionCheckState(ALL_SCOPE, "user", "EVAL", trees)).toBe(
+        "checked",
+      );
+      expect(
+        getCollectionCheckState(ALL_SCOPE, "user", "LONG_CTX", trees),
+      ).toBe("checked");
+      expect(
+        getCollectionCheckState(ALL_SCOPE, "group:42", "SHARED", trees),
+      ).toBe("checked");
+
+      // Empty custom scope unchecks everything
+      expect(getSelectAllCheckState(EMPTY_SCOPE)).toBe("unchecked");
+      expect(getLibraryCheckState(EMPTY_SCOPE, "user")).toBe("unchecked");
+      expect(
+        getCollectionCheckState(EMPTY_SCOPE, "user", "READING", trees),
+      ).toBe("unchecked");
+
+      // Single leaf collection checked -> ancestors, parent library, and Select All become mixed
+      const leafScope: ZoteroProjectScope = {
+        mode: "custom",
+        libraries: [],
+        collections: [{ libraryId: "user", key: "LONG_CTX" }],
+        tags: [],
+      };
+      expect(getSelectAllCheckState(leafScope)).toBe("mixed");
+      expect(getLibraryCheckState(leafScope, "user")).toBe("mixed");
+      expect(getLibraryCheckState(leafScope, "group:42")).toBe("unchecked");
+      expect(getCollectionCheckState(leafScope, "user", "READING", trees)).toBe(
+        "mixed",
+      );
+      expect(getCollectionCheckState(leafScope, "user", "TRANS", trees)).toBe(
+        "mixed",
+      );
+      expect(
+        getCollectionCheckState(leafScope, "user", "LONG_CTX", trees),
+      ).toBe("checked");
+      expect(getCollectionCheckState(leafScope, "user", "SPARSE", trees)).toBe(
+        "unchecked",
+      );
+      expect(getCollectionCheckState(leafScope, "user", "EVAL", trees)).toBe(
+        "unchecked",
+      );
+
+      // Middle collection checked -> descendants checked, parent mixed
+      const midScope: ZoteroProjectScope = {
+        mode: "custom",
+        libraries: [],
+        collections: [{ libraryId: "user", key: "TRANS" }],
+        tags: [],
+      };
+      expect(getCollectionCheckState(midScope, "user", "READING", trees)).toBe(
+        "mixed",
+      );
+      expect(getCollectionCheckState(midScope, "user", "TRANS", trees)).toBe(
+        "checked",
+      );
+      expect(getCollectionCheckState(midScope, "user", "LONG_CTX", trees)).toBe(
+        "checked",
+      );
+      expect(getCollectionCheckState(midScope, "user", "SPARSE", trees)).toBe(
+        "checked",
+      );
+      expect(
+        getCollectionCheckState(midScope, "user", "DIFFUSION", trees),
+      ).toBe("unchecked");
+
+      // Whole library checked -> all collections in that library are checked
+      const userLibScope: ZoteroProjectScope = {
+        mode: "custom",
+        libraries: ["user"],
+        collections: [],
+        tags: [],
+      };
+      expect(getSelectAllCheckState(userLibScope)).toBe("mixed");
+      expect(getLibraryCheckState(userLibScope, "user")).toBe("checked");
+      expect(getLibraryCheckState(userLibScope, "group:42")).toBe("unchecked");
+      expect(
+        getCollectionCheckState(userLibScope, "user", "LONG_CTX", trees),
+      ).toBe("checked");
+      expect(
+        getCollectionCheckState(userLibScope, "group:42", "SHARED", trees),
+      ).toBe("unchecked");
+    });
+
+    it("toggles Select All cleanly between All Zotero and empty custom scope", () => {
+      expect(toggleSelectAllScope(ALL_SCOPE)).toEqual(EMPTY_SCOPE);
+      expect(toggleSelectAllScope(EMPTY_SCOPE)).toEqual(ALL_SCOPE);
+      expect(
+        toggleSelectAllScope({
+          mode: "custom",
+          libraries: ["user"],
+          collections: [],
+          tags: ["transformers"],
+        }),
+      ).toEqual(ALL_SCOPE);
+    });
+
+    it("toggles libraries with redundant collection pruning and auto-normalization to All Zotero", () => {
+      // Unchecking one library from All Zotero keeps the other library
+      const onlyGroup = toggleLibraryScope(ALL_SCOPE, "user", LIBRARIES);
+      expect(onlyGroup).toEqual({
+        mode: "custom",
+        libraries: ["group:42"],
+        collections: [],
+        tags: [],
+      });
+
+      // Re-checking that library auto-normalizes back to All Zotero
+      expect(toggleLibraryScope(onlyGroup, "user", LIBRARIES)).toEqual(
+        ALL_SCOPE,
+      );
+
+      // Checking a mixed library prunes redundant collections under that library
+      const mixedUser: ZoteroProjectScope = {
+        mode: "custom",
+        libraries: ["group:42"],
+        collections: [{ libraryId: "user", key: "LONG_CTX" }],
+        tags: [],
+      };
+      expect(toggleLibraryScope(mixedUser, "user", LIBRARIES)).toEqual(
+        ALL_SCOPE,
+      );
+
+      // When tags are present, checking all libraries preserves tags (does NOT reset to mode: "all")
+      const withTag: ZoteroProjectScope = {
+        mode: "custom",
+        libraries: ["group:42"],
+        collections: [{ libraryId: "user", key: "TRANS" }],
+        tags: ["long-context"],
+      };
+      const allLibsWithTag = toggleLibraryScope(withTag, "user", LIBRARIES);
+      expect(allLibsWithTag).toEqual({
+        mode: "custom",
+        libraries: ["group:42", "user"],
+        collections: [],
+        tags: ["long-context"],
+      });
+
+      // Unchecking a custom library removes it and any collections under it while preserving tags
+      expect(toggleLibraryScope(allLibsWithTag, "user", LIBRARIES)).toEqual({
+        mode: "custom",
+        libraries: ["group:42"],
+        collections: [],
+        tags: ["long-context"],
+      });
+    });
+
+    it("toggles collections cleanly across checking, direct uncheck, ancestor expansion, and whole-library expansion", () => {
+      // Checking an unchecked leaf
+      const step1 = toggleCollectionScope(
+        EMPTY_SCOPE,
+        "user",
+        "LONG_CTX",
+        LIBRARIES,
+        trees,
+      );
+      expect(step1).toEqual({
+        mode: "custom",
+        libraries: [],
+        collections: [{ libraryId: "user", key: "LONG_CTX" }],
+        tags: [],
+      });
+
+      // Checking a mixed parent prunes descendant selections cleanly
+      const step2 = toggleCollectionScope(
+        step1,
+        "user",
+        "TRANS",
+        LIBRARIES,
+        trees,
+      );
+      expect(step2).toEqual({
+        mode: "custom",
+        libraries: [],
+        collections: [{ libraryId: "user", key: "TRANS" }],
+        tags: [],
+      });
+
+      // Case A: directly unchecking TRANS removes it
+      expect(
+        toggleCollectionScope(step2, "user", "TRANS", LIBRARIES, trees),
+      ).toEqual(EMPTY_SCOPE);
+
+      // Case B: unchecking LONG_CTX while ancestor READING is selected replaces READING
+      // with sibling branches (DIFFUSION and SPARSE) while unchecking LONG_CTX
+      const readingScope: ZoteroProjectScope = {
+        mode: "custom",
+        libraries: [],
+        collections: [{ libraryId: "user", key: "READING" }],
+        tags: ["transformers"],
+      };
+      const afterUncheckLeaf = toggleCollectionScope(
+        readingScope,
+        "user",
+        "LONG_CTX",
+        LIBRARIES,
+        trees,
+      );
+      expect(afterUncheckLeaf).toEqual({
+        mode: "custom",
+        libraries: [],
+        collections: [
+          { libraryId: "user", key: "DIFFUSION" },
+          { libraryId: "user", key: "SPARSE" },
+        ],
+        tags: ["transformers"],
+      });
+      expect(
+        getCollectionCheckState(afterUncheckLeaf, "user", "READING", trees),
+      ).toBe("mixed");
+      expect(
+        getCollectionCheckState(afterUncheckLeaf, "user", "TRANS", trees),
+      ).toBe("mixed");
+      expect(
+        getCollectionCheckState(afterUncheckLeaf, "user", "DIFFUSION", trees),
+      ).toBe("checked");
+      expect(
+        getCollectionCheckState(afterUncheckLeaf, "user", "SPARSE", trees),
+      ).toBe("checked");
+      expect(
+        getCollectionCheckState(afterUncheckLeaf, "user", "LONG_CTX", trees),
+      ).toBe("unchecked");
+
+      // Case C from All Zotero: unchecking EVAL keeps group:42 + READING
+      const withoutEval = toggleCollectionScope(
+        ALL_SCOPE,
+        "user",
+        "EVAL",
+        LIBRARIES,
+        trees,
+      );
+      expect(withoutEval).toEqual({
+        mode: "custom",
+        libraries: ["group:42"],
+        collections: [{ libraryId: "user", key: "READING" }],
+        tags: [],
+      });
+      expect(getSelectAllCheckState(withoutEval)).toBe("mixed");
+      expect(getLibraryCheckState(withoutEval, "user")).toBe("mixed");
+      expect(getLibraryCheckState(withoutEval, "group:42")).toBe("checked");
+      expect(getCollectionCheckState(withoutEval, "user", "EVAL", trees)).toBe(
+        "unchecked",
+      );
+      expect(
+        getCollectionCheckState(withoutEval, "user", "READING", trees),
+      ).toBe("checked");
+      expect(
+        getCollectionCheckState(withoutEval, "user", "LONG_CTX", trees),
+      ).toBe("checked");
+
+      // Case C deep uncheck from custom library with tag: unchecking LONG_CTX expands all sibling branches
+      const userWithTag: ZoteroProjectScope = {
+        mode: "custom",
+        libraries: ["user"],
+        collections: [{ libraryId: "group:42", key: "SHARED" }],
+        tags: ["retrieval"],
+      };
+      const withoutLongCtx = toggleCollectionScope(
+        userWithTag,
+        "user",
+        "LONG_CTX",
+        LIBRARIES,
+        trees,
+      );
+      expect(withoutLongCtx).toEqual({
+        mode: "custom",
+        libraries: [],
+        collections: [
+          { libraryId: "group:42", key: "SHARED" },
+          { libraryId: "user", key: "EVAL" },
+          { libraryId: "user", key: "DIFFUSION" },
+          { libraryId: "user", key: "SPARSE" },
+        ],
+        tags: ["retrieval"],
+      });
+      expect(
+        getCollectionCheckState(withoutLongCtx, "user", "LONG_CTX", trees),
+      ).toBe("unchecked");
+      expect(
+        getCollectionCheckState(withoutLongCtx, "user", "EVAL", trees),
+      ).toBe("checked");
+      expect(
+        getCollectionCheckState(withoutLongCtx, "user", "SPARSE", trees),
+      ).toBe("checked");
+      expect(
+        getCollectionCheckState(withoutLongCtx, "user", "READING", trees),
+      ).toBe("mixed");
+    });
+
+    it("toggles and clears tags from All Zotero while preserving library checks and auto-normalizing back", () => {
+      // Tapping a tag from All Zotero preserves all libraries as checked
+      const tagged = toggleTagScope(ALL_SCOPE, "long-context", LIBRARIES);
+      expect(tagged).toEqual({
+        mode: "custom",
+        libraries: ["user", "group:42"],
+        collections: [],
+        tags: ["long-context"],
+      });
+      expect(getSelectAllCheckState(tagged)).toBe("mixed");
+      expect(getLibraryCheckState(tagged, "user")).toBe("checked");
+      expect(getLibraryCheckState(tagged, "group:42")).toBe("checked");
+      expect(getCollectionCheckState(tagged, "user", "LONG_CTX", trees)).toBe(
+        "checked",
+      );
+
+      // Adding a second tag appends cleanly
+      const twoTags = toggleTagScope(tagged, "transformers", LIBRARIES);
+      expect(twoTags.tags).toEqual(["long-context", "transformers"]);
+
+      // Untapping one leaves the other
+      const oneTag = toggleTagScope(twoTags, "long-context", LIBRARIES);
+      expect(oneTag).toEqual({
+        mode: "custom",
+        libraries: ["user", "group:42"],
+        collections: [],
+        tags: ["transformers"],
+      });
+
+      // Untapping the last tag auto-normalizes cleanly back to All Zotero
+      expect(toggleTagScope(oneTag, "transformers", LIBRARIES)).toEqual(
+        ALL_SCOPE,
+      );
+
+      // Clearing all tags from multi-tag full-library scope also normalizes to All Zotero
+      expect(clearTagScope(twoTags, LIBRARIES)).toEqual(ALL_SCOPE);
+
+      // Untapping the last tag when only one library is selected stays custom
+      const partialTagged: ZoteroProjectScope = {
+        mode: "custom",
+        libraries: ["user"],
+        collections: [],
+        tags: ["transformers"],
+      };
+      expect(toggleTagScope(partialTagged, "transformers", LIBRARIES)).toEqual({
+        mode: "custom",
+        libraries: ["user"],
+        collections: [],
+        tags: [],
+      });
     });
   });
 });

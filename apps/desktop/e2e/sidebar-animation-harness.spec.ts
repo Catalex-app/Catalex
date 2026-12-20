@@ -426,6 +426,13 @@ test("sidebar sections align their rows and keep header actions separate", async
         webConfigured: false,
         webUsername: null,
         webUserId: null,
+        localEnabled: true,
+        bbtEnabled: false,
+        webEnabled: true,
+        localPort: 23119,
+        localEndpoint: "http://127.0.0.1:23119/api",
+        bbtEndpoint: "http://127.0.0.1:23119/better-bibtex/json-rpc",
+        webEndpoint: "https://api.zotero.org",
       },
       projectConfig: {
         enabled: true,
@@ -553,6 +560,18 @@ test("sidebar sections align their rows and keep header actions separate", async
             iconLeft('[aria-label="Settings"]'),
             iconLeft('[data-sidebar-section="zotero"] [data-sidebar-row]'),
           ];
+          const indicatorCenters = [
+            root
+              .querySelector(
+                '[data-sidebar-section="zotero"] [data-sidebar-indicator]',
+              )
+              ?.getBoundingClientRect(),
+            root
+              .querySelector(
+                '[data-sidebar-section="comment-visibility"] [data-sidebar-indicator]',
+              )
+              ?.getBoundingClientRect(),
+          ].map((rect) => (rect ? rect.left + rect.width / 2 : undefined));
           const collisions = Array.from(
             root.querySelectorAll("[data-sidebar-header]"),
           ).some((header) => {
@@ -564,10 +583,23 @@ test("sidebar sections align their rows and keep header actions separate", async
               ?.getBoundingClientRect();
             return title && actions && title.right > actions.left;
           });
+          const zoteroRows = Array.from(
+            root.querySelectorAll(
+              '[data-sidebar-section="zotero"] [data-sidebar-row]',
+            ),
+          );
+          const zoteroScroller = root.querySelector<HTMLElement>(
+            '[data-sidebar-section="zotero"] .app-scrollbar',
+          );
           return {
             lefts,
+            indicatorCenters,
             collisions,
             overflow: root.scrollWidth > root.clientWidth,
+            zoteroRowCount: zoteroRows.length,
+            zoteroClipped: zoteroScroller
+              ? zoteroScroller.scrollHeight > zoteroScroller.clientHeight + 1
+              : true,
           };
         });
         expect(
@@ -578,8 +610,21 @@ test("sidebar sections align their rows and keep header actions separate", async
         expect(Math.max(...lefts) - Math.min(...lefts)).toBeLessThanOrEqual(
           0.5,
         );
+        expect(
+          geometry.indicatorCenters.every((x) => typeof x === "number"),
+          JSON.stringify({ width, theme, dark, geometry }),
+        ).toBe(true);
+        const indicatorCenters = geometry.indicatorCenters as number[];
+        expect(
+          Math.max(...indicatorCenters) - Math.min(...indicatorCenters),
+        ).toBeLessThanOrEqual(0.5);
         expect(geometry.collisions).toBe(false);
         expect(geometry.overflow).toBe(false);
+        expect(geometry.zoteroRowCount).toBe(4);
+        expect(
+          geometry.zoteroClipped,
+          JSON.stringify({ width, theme, dark, geometry }),
+        ).toBe(false);
         await saveEvidence(
           sidebar,
           `test-results/sidebar-layout-${width}-${theme}-${dark ? "dark" : "light"}.png`,

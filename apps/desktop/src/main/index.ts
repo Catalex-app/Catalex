@@ -967,7 +967,9 @@ async function hostCommand(
       )
         ? args.provider
         : "";
-      const section = ["agent", "storage", "about"].includes(args.section)
+      const section = ["agent", "zotero", "storage", "about"].includes(
+        args.section,
+      )
         ? args.section
         : null;
       const query = new URLSearchParams({ settings: "1" });

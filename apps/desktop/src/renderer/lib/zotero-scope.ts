@@ -1,3 +1,4 @@
+import { zoteroItemSelectUrl } from "@/lib/chat-context";
 import type {
   ZoteroBibMergeResponse,
   ZoteroCollection,
@@ -15,6 +16,10 @@ export interface FlattenedZoteroCollection {
   collection: ZoteroCollection;
   depth: number;
 }
+
+export type ZoteroCheckState = "checked" | "mixed" | "unchecked";
+
+export const ALL_ZOTERO_SCOPE_LABEL = "All Zotero";
 
 const VALID_KEY_PATTERN = /^[A-Za-z0-9_-]+$/;
 
@@ -150,7 +155,7 @@ export function formatZoteroScopeSummary(
   libraries: readonly ZoteroLibrary[],
   collections: readonly ZoteroCollection[],
 ): string {
-  if (!scope || scope.mode === "all") return "All Zotero";
+  if (!scope || scope.mode === "all") return ALL_ZOTERO_SCOPE_LABEL;
 
   const libCount = scope.libraries.length;
   const colCount = scope.collections.length;
@@ -200,13 +205,38 @@ export function formatZoteroSourceLabel(status: ZoteroStatus | null): string {
   return "Not connected";
 }
 
+export function formatZoteroConnectorsCompact(
+  status: ZoteroStatus | null,
+): string {
+  if (!status?.connected) {
+    if (status?.localEnabled && status.localStatus === "local_api_disabled") {
+      return "API disabled";
+    }
+    return "Offline";
+  }
+  if (status.activeTransport === "local") {
+    return status.bbtAvailable ? "Local, BBT" : "Local";
+  }
+  if (status.activeTransport === "web") {
+    return "Web";
+  }
+  return "Offline";
+}
+
 export function formatZoteroSyncToast(
   targetBibPath: string,
-  result: Pick<ZoteroBibMergeResponse, "addedCount" | "updatedCount">,
+  result: Pick<ZoteroBibMergeResponse, "addedCount" | "updatedCount"> & {
+    created?: boolean;
+  },
 ): string {
   const changes: string[] = [];
   if (result.addedCount > 0) changes.push(`${result.addedCount} added`);
   if (result.updatedCount > 0) changes.push(`${result.updatedCount} updated`);
+  if (result.created) {
+    return changes.length > 0
+      ? `Created ${targetBibPath} · ${changes.join(", ")}`
+      : `Created ${targetBibPath}`;
+  }
   if (changes.length === 0) return `${targetBibPath} is up to date`;
   return `Synced ${targetBibPath} · ${changes.join(", ")}`;
 }
@@ -216,6 +246,39 @@ export function formatAuthorsShort(authors: readonly string[]): string {
   if (authors.length === 1) return authors[0];
   if (authors.length === 2) return `${authors[0]} & ${authors[1]}`;
   return `${authors[0]} et al.`;
+}
+
+export function zoteroItemWebUrl(
+  libraryId: string,
+  itemKey: string,
+  webUsername?: string | null,
+): string | null {
+  const key = itemKey.trim();
+  if (!VALID_KEY_PATTERN.test(key)) return null;
+  const library = libraryId.trim();
+  if (library === "user") {
+    const username = webUsername?.trim();
+    return username
+      ? `https://www.zotero.org/${encodeURIComponent(username)}/items/${key}`
+      : null;
+  }
+  const group = library.match(/^group:(\d+)$/);
+  return group
+    ? `https://www.zotero.org/groups/${group[1]}/items/${key}`
+    : null;
+}
+
+export function resolveZoteroItemOpenTarget(
+  libraryId: string,
+  itemKey: string,
+  status: ZoteroStatus | null,
+): { url: string; target: "desktop" | "web" } | null {
+  if (!status?.localAvailable && status?.activeTransport === "web") {
+    const url = zoteroItemWebUrl(libraryId, itemKey, status.webUsername);
+    if (url) return { url, target: "web" };
+  }
+  const url = zoteroItemSelectUrl(libraryId, itemKey);
+  return url ? { url, target: "desktop" } : null;
 }
 
 /** Builds a safe `zotero://open-pdf/...` deep link for a PDF attachment or annotation. */
@@ -265,4 +328,363 @@ export function parseZoteroCollectionSelectionKey(
     libraryId: value.slice(0, sep),
     key: value.slice(sep + 2),
   };
+}
+
+function findCollectionPath(
+  roots: readonly ZoteroCollectionTreeNode[],
+  targetKey: string,
+): ZoteroCollectionTreeNode[] | null {
+  for (const node of roots) {
+    if (node.collection.key === targetKey) {
+      return [node];
+    }
+    if (node.children.length > 0) {
+      const subPath = findCollectionPath(node.children, targetKey);
+      if (subPath) {
+        return [node, ...subPath];
+      }
+    }
+  }
+  return null;
+}
+
+function collectDescendantKeys(node: ZoteroCollectionTreeNode): Set<string> {
+  const keys = new Set<string>();
+  const walk = (children: readonly ZoteroCollectionTreeNode[]) => {
+    for (const child of children) {
+      keys.add(child.collection.key);
+      if (child.children.length > 0) {
+        walk(child.children);
+      }
+    }
+  };
+  walk(node.children);
+  return keys;
+}
+
+function normalizeProjectScope(
+  scope: ZoteroProjectScope,
+  libraries: readonly ZoteroLibrary[],
+): ZoteroProjectScope {
+  if (scope.mode !== "custom") return scope;
+  if (scope.tags.length > 0 || libraries.length === 0) return scope;
+
+  const selectedLibs = new Set(scope.libraries);
+  const allLibsSelected = libraries.every((lib) => selectedLibs.has(lib.id));
+  if (!allLibsSelected) return scope;
+
+  const hasUncoveredCollection = scope.collections.some(
+    (col) => !selectedLibs.has(col.libraryId),
+  );
+  if (hasUncoveredCollection) return scope;
+
+  return { mode: "all", libraries: [], collections: [], tags: [] };
+}
+
+export function getSelectAllCheckState(
+  scope: ZoteroProjectScope,
+): ZoteroCheckState {
+  if (scope.mode === "all") return "checked";
+  if (
+    scope.libraries.length > 0 ||
+    scope.collections.length > 0 ||
+    scope.tags.length > 0
+  ) {
+    return "mixed";
+  }
+  return "unchecked";
+}
+
+export function getLibraryCheckState(
+  scope: ZoteroProjectScope,
+  libraryId: string,
+): ZoteroCheckState {
+  if (scope.mode === "all" || scope.libraries.includes(libraryId)) {
+    return "checked";
+  }
+  if (scope.collections.some((col) => col.libraryId === libraryId)) {
+    return "mixed";
+  }
+  return "unchecked";
+}
+
+export function getCollectionCheckState(
+  scope: ZoteroProjectScope,
+  libraryId: string,
+  collectionKey: string,
+  treesByLibrary: ReadonlyMap<string, ZoteroCollectionTreeNode[]>,
+): ZoteroCheckState {
+  if (getLibraryCheckState(scope, libraryId) === "checked") {
+    return "checked";
+  }
+
+  const selectedInLib = new Set(
+    scope.collections
+      .filter((col) => col.libraryId === libraryId)
+      .map((col) => col.key),
+  );
+  if (selectedInLib.size === 0) return "unchecked";
+  if (selectedInLib.has(collectionKey)) return "checked";
+
+  const roots = treesByLibrary.get(libraryId) ?? [];
+  const path = findCollectionPath(roots, collectionKey);
+  if (!path) return "unchecked";
+
+  for (let i = 0; i < path.length - 1; i++) {
+    if (selectedInLib.has(path[i].collection.key)) {
+      return "checked";
+    }
+  }
+
+  const descendants = collectDescendantKeys(path[path.length - 1]);
+  for (const descendantKey of descendants) {
+    if (selectedInLib.has(descendantKey)) {
+      return "mixed";
+    }
+  }
+
+  return "unchecked";
+}
+
+export function toggleSelectAllScope(
+  scope: ZoteroProjectScope,
+): ZoteroProjectScope {
+  if (scope.mode === "all") {
+    return { mode: "custom", libraries: [], collections: [], tags: [] };
+  }
+  return { mode: "all", libraries: [], collections: [], tags: [] };
+}
+
+export function toggleLibraryScope(
+  scope: ZoteroProjectScope,
+  libraryId: string,
+  libraries: readonly ZoteroLibrary[],
+): ZoteroProjectScope {
+  const isChecked = scope.mode === "all" || scope.libraries.includes(libraryId);
+
+  if (isChecked) {
+    if (scope.mode === "all") {
+      return {
+        mode: "custom",
+        libraries: libraries
+          .map((lib) => lib.id)
+          .filter((id) => id !== libraryId),
+        collections: [],
+        tags: [],
+      };
+    }
+    return {
+      mode: "custom",
+      libraries: scope.libraries.filter((id) => id !== libraryId),
+      collections: scope.collections.filter(
+        (col) => col.libraryId !== libraryId,
+      ),
+      tags: [...scope.tags],
+    };
+  }
+
+  const nextLibraries = scope.libraries.includes(libraryId)
+    ? [...scope.libraries]
+    : [...scope.libraries, libraryId];
+  const nextCollections = scope.collections.filter(
+    (col) => col.libraryId !== libraryId,
+  );
+
+  return normalizeProjectScope(
+    {
+      mode: "custom",
+      libraries: nextLibraries,
+      collections: nextCollections,
+      tags: [...scope.tags],
+    },
+    libraries,
+  );
+}
+
+export function toggleCollectionScope(
+  scope: ZoteroProjectScope,
+  libraryId: string,
+  collectionKey: string,
+  libraries: readonly ZoteroLibrary[],
+  treesByLibrary: ReadonlyMap<string, ZoteroCollectionTreeNode[]>,
+): ZoteroProjectScope {
+  const currentState = getCollectionCheckState(
+    scope,
+    libraryId,
+    collectionKey,
+    treesByLibrary,
+  );
+  const roots = treesByLibrary.get(libraryId) ?? [];
+  const path = findCollectionPath(roots, collectionKey);
+
+  if (currentState !== "checked") {
+    const targetNode = path ? path[path.length - 1] : null;
+    const descendants = targetNode
+      ? collectDescendantKeys(targetNode)
+      : new Set<string>();
+    const nextCollections = scope.collections.filter(
+      (col) =>
+        !(
+          col.libraryId === libraryId &&
+          (col.key === collectionKey || descendants.has(col.key))
+        ),
+    );
+    nextCollections.push({ libraryId, key: collectionKey });
+    return {
+      mode: "custom",
+      libraries: [...scope.libraries],
+      collections: nextCollections,
+      tags: [...scope.tags],
+    };
+  }
+
+  // Case C: Checked via whole library (`mode === "all"` or `libraryId` in `scope.libraries`).
+  if (scope.mode === "all" || scope.libraries.includes(libraryId)) {
+    const nextLibraries =
+      scope.mode === "all"
+        ? libraries.map((lib) => lib.id).filter((id) => id !== libraryId)
+        : scope.libraries.filter((id) => id !== libraryId);
+    const otherCollections =
+      scope.mode === "all"
+        ? []
+        : scope.collections.filter((col) => col.libraryId !== libraryId);
+
+    const siblingKeys: string[] = [];
+    if (path) {
+      for (const root of roots) {
+        if (root.collection.key !== path[0].collection.key) {
+          siblingKeys.push(root.collection.key);
+        }
+      }
+      for (let i = 0; i < path.length - 1; i++) {
+        const nextStepKey = path[i + 1].collection.key;
+        for (const child of path[i].children) {
+          if (child.collection.key !== nextStepKey) {
+            siblingKeys.push(child.collection.key);
+          }
+        }
+      }
+    } else {
+      for (const root of roots) {
+        if (root.collection.key !== collectionKey) {
+          siblingKeys.push(root.collection.key);
+        }
+      }
+    }
+
+    return {
+      mode: "custom",
+      libraries: nextLibraries,
+      collections: [
+        ...otherCollections,
+        ...siblingKeys.map((key) => ({ libraryId, key })),
+      ],
+      tags: scope.mode === "all" ? [] : [...scope.tags],
+    };
+  }
+
+  // Case B: Checked via an ancestor collection in `scope.collections`.
+  if (path && path.length > 1) {
+    const selectedInLib = new Set(
+      scope.collections
+        .filter((col) => col.libraryId === libraryId)
+        .map((col) => col.key),
+    );
+    const ancestorIdx = path
+      .slice(0, -1)
+      .findIndex((node) => selectedInLib.has(node.collection.key));
+
+    if (ancestorIdx >= 0) {
+      const ancestorNode = path[ancestorIdx];
+      const removedKeys = collectDescendantKeys(ancestorNode);
+      removedKeys.add(ancestorNode.collection.key);
+
+      const keptCollections = scope.collections.filter(
+        (col) => !(col.libraryId === libraryId && removedKeys.has(col.key)),
+      );
+
+      const siblingKeys: string[] = [];
+      for (let i = ancestorIdx; i < path.length - 1; i++) {
+        const nextStepKey = path[i + 1].collection.key;
+        for (const child of path[i].children) {
+          if (child.collection.key !== nextStepKey) {
+            siblingKeys.push(child.collection.key);
+          }
+        }
+      }
+
+      return {
+        mode: "custom",
+        libraries: [...scope.libraries],
+        collections: [
+          ...keptCollections,
+          ...siblingKeys.map((key) => ({ libraryId, key })),
+        ],
+        tags: [...scope.tags],
+      };
+    }
+  }
+
+  // Case A: Directly in `scope.collections`.
+  const targetNode = path ? path[path.length - 1] : null;
+  const removedKeys = targetNode
+    ? collectDescendantKeys(targetNode)
+    : new Set<string>();
+  removedKeys.add(collectionKey);
+
+  return {
+    mode: "custom",
+    libraries: [...scope.libraries],
+    collections: scope.collections.filter(
+      (col) => !(col.libraryId === libraryId && removedKeys.has(col.key)),
+    ),
+    tags: [...scope.tags],
+  };
+}
+
+export function toggleTagScope(
+  scope: ZoteroProjectScope,
+  tag: string,
+  libraries: readonly ZoteroLibrary[],
+): ZoteroProjectScope {
+  if (scope.mode === "all") {
+    return {
+      mode: "custom",
+      libraries: libraries.map((lib) => lib.id),
+      collections: [],
+      tags: [tag],
+    };
+  }
+
+  const exists = scope.tags.includes(tag);
+  const nextTags = exists
+    ? scope.tags.filter((entry) => entry !== tag)
+    : [...scope.tags, tag];
+
+  return normalizeProjectScope(
+    {
+      mode: "custom",
+      libraries: [...scope.libraries],
+      collections: [...scope.collections],
+      tags: nextTags,
+    },
+    libraries,
+  );
+}
+
+export function clearTagScope(
+  scope: ZoteroProjectScope,
+  libraries: readonly ZoteroLibrary[],
+): ZoteroProjectScope {
+  if (scope.mode === "all" || scope.tags.length === 0) return scope;
+
+  return normalizeProjectScope(
+    {
+      mode: "custom",
+      libraries: [...scope.libraries],
+      collections: [...scope.collections],
+      tags: [],
+    },
+    libraries,
+  );
 }

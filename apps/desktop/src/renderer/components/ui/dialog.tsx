@@ -105,29 +105,42 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
 
 function DialogIconHeader({
   children,
+  leading,
+  actions,
   closeDisabled = false,
   showCloseButton = true,
 }: {
-  children: React.ReactNode;
+  children?: React.ReactNode;
+  leading?: React.ReactNode;
+  actions?: React.ReactNode;
   closeDisabled?: boolean;
   showCloseButton?: boolean;
 }) {
   return (
     <div className="flex items-center justify-between gap-3">
-      <div className="inline-flex min-h-8 min-w-8 items-center justify-center gap-2 rounded-lg border border-border/70 bg-background px-1.5 py-1.5 text-muted-foreground dark:bg-muted [&_svg]:size-4 [&_svg]:shrink-0">
-        {children}
-      </div>
-      {showCloseButton && (
-        <DialogClose asChild>
-          <button
-            type="button"
-            aria-label="Close"
-            disabled={closeDisabled}
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 dark:bg-muted"
-          >
-            <XIcon className="size-4" />
-          </button>
-        </DialogClose>
+      {leading !== undefined ? (
+        leading
+      ) : (
+        <div className="inline-flex min-h-8 min-w-8 items-center justify-center gap-2 rounded-lg border border-border/70 bg-background px-1.5 py-1.5 text-muted-foreground dark:bg-muted [&_svg]:size-4 [&_svg]:shrink-0">
+          {children}
+        </div>
+      )}
+      {(actions || showCloseButton) && (
+        <div className="flex shrink-0 items-center gap-1.5">
+          {actions}
+          {showCloseButton && (
+            <DialogClose asChild>
+              <button
+                type="button"
+                aria-label="Close"
+                disabled={closeDisabled}
+                className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 dark:bg-muted"
+              >
+                <XIcon className="size-4" />
+              </button>
+            </DialogClose>
+          )}
+        </div>
       )}
     </div>
   );

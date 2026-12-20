@@ -18,6 +18,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 struct MockZoteroServerState {
     local_status_override: Arc<Mutex<Option<StatusCode>>>,
     collections_status_override: Arc<Mutex<HashMap<String, StatusCode>>>,
+    item_starts: Arc<Mutex<Vec<usize>>>,
     last_items_limit: Arc<Mutex<Option<usize>>>,
     web_request_count: Arc<AtomicUsize>,
     rate_limit_remaining: Arc<AtomicUsize>,
@@ -269,6 +270,11 @@ async fn spawn_mock_server(
                       Query(params): Query<HashMap<String, String>>| async move {
                     if let Some(resp) = maybe_status_gate(&st, is_web) {
                         return resp;
+                    }
+                    if let Some(start) = params.get("start").and_then(|s| s.parse::<usize>().ok()) {
+                        if let Ok(mut starts) = st.item_starts.lock() {
+                            starts.push(start);
+                        }
                     }
                     if let Some(lim) = params.get("limit").and_then(|s| s.parse::<usize>().ok()) {
                         if let Ok(mut guard) = st.last_items_limit.lock() {
@@ -719,6 +725,41 @@ async fn local_api_paginates_collections_groups_tags_and_items_beyond_100() -> T
     assert_eq!(browse.collections[0].parent_key, None);
     assert_eq!(browse.collections[1].parent_key.as_deref(), Some("COL_000"));
     assert_eq!(browse.tags.len(), 2);
+    assert_eq!(browse.target_bib_path, None);
+    let browse_json = serde_json::to_value(&browse)?;
+    assert!(browse_json.get("targetBibPath").is_none());
+
+    // When targetBibPath is configured on the project, browse exposes it for agent parity.
+    service.zotero.set_project_config(
+        &service,
+        &project_root,
+        ZoteroProjectConfigPatch {
+            target_bib_path: Some(Some("bib/custom.bib".to_string())),
+            ..Default::default()
+        },
+    ).await?;
+    let browse_with_target = service
+        .zotero
+        .browse(
+            &service,
+            ZoteroBrowseRequest {
+                project_root: Some(project_root.clone()),
+                library_id: None,
+                collection_key: None,
+                tag_prefix: None,
+                local_only: false,
+            },
+        )
+        .await?;
+    assert_eq!(
+        browse_with_target.target_bib_path.as_deref(),
+        Some("bib/custom.bib")
+    );
+    let browse_with_target_json = serde_json::to_value(&browse_with_target)?;
+    assert_eq!(
+        browse_with_target_json.get("targetBibPath"),
+        Some(&json!("bib/custom.bib"))
+    );
 
     // Full paginated BibTeX merge pulls all 125 items across both pages.
     let merge = service
@@ -1631,6 +1672,125 @@ async fn browse_propagates_primary_library_errors_and_degrades_secondary_groups(
     Ok(())
 }
 
+#[test]
+fn search_offsets_apply_once_and_only_after_client_filters() -> TestResult {
+    let request: ZoteroSearchRequest = serde_json::from_value(json!({ "limit": 100 }))?;
+    assert_eq!(request.offset, 0);
+    let mut plan = ScopePlan {
+        targets: vec![ScopeTarget::WholeLibrary("user".into())],
+        scope_tags: vec![],
+        effective_scope: ZoteroSearchScopeMode::Project,
+    };
+    let direct = plan.page(100, request.limit);
+    assert_eq!((direct.start_offset, direct.skip), (100, 0));
+    assert_eq!(direct.per_target_limit, Some(110));
+    assert_eq!(direct.reference_goal, Some(100));
+    assert!(has_more_results(100, 100, 225));
+    assert!(!has_more_results(200, 25, 225));
+    assert!(!has_more_results(100, 0, 225));
+
+    plan.scope_tags.push("tag".into());
+    let filtered = plan.page(100, request.limit);
+    assert_eq!((filtered.start_offset, filtered.skip), (0, 100));
+    assert_eq!(filtered.per_target_limit, None);
+
+    plan.scope_tags.clear();
+    plan.targets
+        .push(ScopeTarget::WholeLibrary("group:42".into()));
+    let combined = plan.page(100, request.limit);
+    assert_eq!((combined.start_offset, combined.skip), (0, 100));
+    assert_eq!(combined.per_target_limit, Some(210));
+    assert_eq!(combined.reference_goal, None);
+    assert_eq!(plan.page(0, None).per_target_limit, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn search_pages_single_library_and_combined_targets() -> TestResult {
+    let state = MockZoteroServerState::default();
+    state
+        .groups
+        .lock()
+        .map_err(|_| "groups lock")?
+        .push(json!({ "id": 42, "data": { "id": 42, "name": "Lab" } }));
+    let papers = (0..225)
+        .map(|i| {
+            sample_item(
+                &format!("K{i:03}"),
+                "Paper",
+                "Smith",
+                "2024",
+                &[],
+                &[],
+                None,
+            )
+        })
+        .collect();
+    state
+        .items
+        .lock()
+        .map_err(|_| "items lock")?
+        .insert("user".into(), papers);
+    state.items.lock().map_err(|_| "items lock")?.insert(
+        "group:42".into(),
+        vec![sample_item(
+            "GROUP",
+            "Group paper",
+            "Smith",
+            "2024",
+            &[],
+            &[],
+            None,
+        )],
+    );
+    let (base, handle) = spawn_mock_server(state.clone(), false).await?;
+    let temp = TempDir::new()?;
+    let service = make_test_service(
+        &temp,
+        base.clone(),
+        format!("{base}/better-bibtex/json-rpc"),
+        "http://127.0.0.1:9".to_string(),
+    );
+
+    for library_id in [Some("user".to_string()), None] {
+        let single = library_id.is_some();
+        let total = if single { 225 } else { 226 };
+        let mut keys = Vec::new();
+        for offset in [0, 100, 200, total] {
+            state.item_starts.lock().map_err(|_| "start lock")?.clear();
+            let result = service
+                .zotero
+                .search(
+                    &service,
+                    ZoteroSearchRequest {
+                        library_id: library_id.clone(),
+                        offset,
+                        limit: Some(100),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            assert_eq!(result.total_results, total);
+            assert_eq!(result.items.len(), (total - offset).min(100));
+            assert_eq!(result.has_more, offset < 200);
+            if single {
+                assert_eq!(
+                    *state.item_starts.lock().map_err(|_| "start lock")?,
+                    vec![offset]
+                );
+            }
+            keys.extend(result.items.into_iter().map(|item| item.key));
+        }
+        let mut expected: Vec<_> = (0..225).map(|i| format!("K{i:03}")).collect();
+        if !single {
+            expected.push("GROUP".into());
+        }
+        assert_eq!(keys, expected);
+    }
+    handle.abort();
+    Ok(())
+}
+
 #[tokio::test]
 async fn search_reports_num_children_omits_unknown_flags_and_tightens_fetch_limit() -> TestResult {
     let state = MockZoteroServerState::default();
@@ -1860,6 +2020,25 @@ async fn workspace_mcp_zotero_tools_execute_scope_details_and_dynamic_toggle() -
         )
         .await?;
     assert!(mcp.zotero_enabled());
+
+    // The global switch also gates a running MCP with an enabled project.
+    for enabled in [false, true] {
+        service
+            .zotero
+            .set_connector_settings(
+                &service,
+                ZoteroConnectorSettingsPatch {
+                    extension_enabled: Some(enabled),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(mcp.zotero_enabled(), enabled);
+        if !enabled {
+            let listed = crate::workspace_mcp::tests::rpc_json(&mcp, "tools/list", json!({})).await?;
+            assert_eq!(listed["result"]["tools"], listed_off["result"]["tools"]);
+        }
+    }
 
     let listed_on = crate::workspace_mcp::tests::rpc_json(&mcp, "tools/list", json!({})).await?;
     let on_names: Vec<&str> = listed_on["result"]["tools"]
@@ -2248,6 +2427,408 @@ async fn workspace_mcp_reviewer_mode_enforces_local_only_and_resolves_bound_stor
     assert_eq!(web_state.web_request_count.load(Ordering::SeqCst), 0);
 
     local_handle.abort();
+    web_handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn extension_defaults_on_and_preserves_legacy_connectors_across_toggles() -> TestResult {
+    let temp = TempDir::new()?;
+    let service = make_test_service(&temp, String::new(), String::new(), String::new());
+    let zotero = &service.zotero;
+    assert!(zotero.read_global_config().extension_enabled);
+    fs::create_dir_all(&service.data_dir)?;
+    let path = service.data_dir.join(GLOBAL_CONFIG_FILE);
+    fs::write(
+        &path,
+        r#"{"localEnabled":false,"localPort":23456,"bbtEnabled":false,"webApiKey":"saved","webUserId":"888","webUsername":"ada"}"#,
+    )?;
+    let project = temp.path().join("paper");
+    fs::create_dir_all(&project)?;
+    let root = project.to_string_lossy();
+    zotero
+        .set_project_config(
+            &service,
+            &root,
+            ZoteroProjectConfigPatch {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let project_path = ZoteroService::project_config_path(&service, &root)?;
+    let saved_project = fs::read(&project_path)?;
+    let initial = zotero.status(false).await;
+    assert!(initial.extension_enabled);
+    assert_eq!(initial.active_transport, ZoteroTransport::Web);
+
+    for enabled in [false, true] {
+        let patch = serde_json::from_value(json!({ "extensionEnabled": enabled }))?;
+        let status = zotero.set_connector_settings(&service, patch).await?;
+        assert_eq!(status, zotero.status(false).await);
+        assert_eq!(status.extension_enabled, enabled);
+        assert_eq!(zotero.is_project_enabled(&service, &root), enabled);
+        assert_eq!(fs::read(&project_path)?, saved_project);
+        assert_eq!(status.connected, enabled);
+        assert!(status.web_configured && status.web_enabled);
+        assert!(!status.local_enabled && !status.bbt_enabled);
+        assert_eq!(status.local_port, 23456);
+        assert_eq!(status.web_username.as_deref(), Some("ada"));
+        let saved: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+        assert_eq!(saved["extensionEnabled"], enabled);
+        assert_eq!(saved["webApiKey"], "saved");
+        if enabled {
+            assert_eq!(status, initial);
+        } else {
+            assert_eq!(status.active_transport, ZoteroTransport::None);
+            for local_only in [false, true] {
+                assert_eq!(
+                    zotero.resolve_transport(local_only).await.unwrap_err(),
+                    "Zotero extension is disabled in Settings."
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn connector_settings_persist_route_custom_port_and_honor_all_toggles() -> TestResult {
+    // 1. Spawn a local mock server mounted under /api (matching real Zotero Desktop port layout) + BBT RPC.
+    let local_state = MockZoteroServerState::default();
+    if let Ok(mut ready) = local_state.bbt_ready.lock() {
+        *ready = true;
+    }
+    if let Ok(mut keys) = local_state.bbt_citekeys.lock() {
+        keys.insert("ITEM1".to_string(), "bbtPinnedKey2025".to_string());
+    }
+    if let Ok(mut items) = local_state.items.lock() {
+        items.insert(
+            "user".to_string(),
+            vec![sample_item(
+                "ITEM1",
+                "Port Routed Paper",
+                "Lovelace",
+                "2025",
+                &[],
+                &[],
+                Some("@article{nativeKey2025, title={Port Routed Paper}}"),
+            )],
+        );
+    }
+
+    let local_calls = Arc::new(AtomicUsize::new(0));
+    let local_calls_handler = local_calls.clone();
+    let api_routes = Router::new()
+        .route(
+            "/users/{uid}/collections",
+            get(move |Query(params): Query<HashMap<String, String>>| {
+                local_calls_handler.fetch_add(1, Ordering::SeqCst);
+                async move { paginated_json(&[], &params) }
+            }),
+        )
+        .route(
+            "/users/{uid}/groups",
+            get(move |Query(params): Query<HashMap<String, String>>| async move {
+                paginated_json(&[], &params)
+            }),
+        )
+        .route(
+            "/users/{uid}/items/top",
+            get(
+                move |State(st): State<MockZoteroServerState>,
+                      Query(params): Query<HashMap<String, String>>| async move {
+                    let items = st
+                        .items
+                        .lock()
+                        .ok()
+                        .and_then(|m| m.get("user").cloned())
+                        .unwrap_or_default();
+                    paginated_json(&items, &params)
+                },
+            ),
+        );
+
+    let bbt_calls = Arc::new(AtomicUsize::new(0));
+    let bbt_calls_handler = bbt_calls.clone();
+    let custom_port_app = Router::new()
+        .nest("/api", api_routes)
+        .route(
+            "/better-bibtex/json-rpc",
+            post(
+                move |State(st): State<MockZoteroServerState>, body: String| {
+                    let counter = bbt_calls_handler.clone();
+                    async move {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        let req: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                        match req.get("method").and_then(Value::as_str).unwrap_or("") {
+                            "api.ready" => (
+                                StatusCode::OK,
+                                json!({ "jsonrpc": "2.0", "result": { "zotero": "7.0", "betterbibtex": "6.7" } }).to_string(),
+                            )
+                                .into_response(),
+                            "item.citationkey" => {
+                                let map = st.bbt_citekeys.lock().map(|m| m.clone()).unwrap_or_default();
+                                (
+                                    StatusCode::OK,
+                                    json!({ "jsonrpc": "2.0", "result": map }).to_string(),
+                                )
+                                    .into_response()
+                            }
+                            _ => (StatusCode::BAD_REQUEST, "unknown").into_response(),
+                        }
+                    }
+                },
+            ),
+        )
+        .with_state(local_state.clone());
+
+    let custom_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let custom_port = custom_listener.local_addr()?.port();
+    let custom_handle = tokio::spawn(async move {
+        let _ = axum::serve(custom_listener, custom_port_app).await;
+    });
+
+    // 2. Spawn a mock Web API server.
+    let web_state = MockZoteroServerState::default();
+    if let Ok(mut keys) = web_state.valid_api_keys.lock() {
+        keys.insert("valid_web_key".to_string(), (888, "ada".to_string()));
+    }
+    if let Ok(mut items) = web_state.items.lock() {
+        items.insert(
+            "user".to_string(),
+            vec![sample_item(
+                "WEBITEM1",
+                "Cloud Paper",
+                "Hopper",
+                "2024",
+                &[],
+                &[],
+                Some("@article{hopper2024, title={Cloud Paper}}"),
+            )],
+        );
+    }
+    let (web_base, web_handle) = spawn_mock_server(web_state.clone(), true).await?;
+
+    // Start with an unreachable default local base so only custom_port works when configured.
+    let closed_local = unused_local_base().await?;
+    let temp = TempDir::new()?;
+    let service = make_test_service(
+        &temp,
+        closed_local.clone(),
+        format!("{closed_local}/better-bibtex/json-rpc"),
+        web_base.clone(),
+    );
+
+    // Backward compatibility: legacy zotero.json containing only web credentials defaults all toggles to true.
+    let config_path = service.data_dir.join(GLOBAL_CONFIG_FILE);
+    fs::create_dir_all(&service.data_dir)?;
+    fs::write(
+        &config_path,
+        r#"{"webApiKey":"valid_web_key","webUserId":"888","webUsername":"ada"}"#,
+    )?;
+    let initial = service.zotero.status(false).await;
+    assert!(initial.local_enabled);
+    assert!(initial.bbt_enabled);
+    assert!(initial.web_enabled);
+    assert!(initial.connected);
+    assert_eq!(initial.active_transport, ZoteroTransport::Web);
+    assert_eq!(initial.web_endpoint, web_base);
+
+    // Reject invalid port 0.
+    let bad_port = service
+        .zotero
+        .set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                local_port: Some(Some(0)),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(bad_port.is_err());
+
+    // Configure custom local_port -> Local API + BBT both resolve and connect on that port.
+    let custom_status = service
+        .zotero
+        .set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                local_port: Some(Some(custom_port)),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert!(custom_status.connected);
+    assert_eq!(custom_status.active_transport, ZoteroTransport::Local);
+    assert!(custom_status.local_available);
+    assert!(custom_status.bbt_available);
+    assert_eq!(custom_status.local_port, custom_port);
+    assert_eq!(
+        custom_status.local_endpoint,
+        format!("http://127.0.0.1:{custom_port}/api")
+    );
+    assert_eq!(
+        custom_status.bbt_endpoint,
+        format!("http://127.0.0.1:{custom_port}/better-bibtex/json-rpc")
+    );
+
+    // Verify zotero.json persists custom localPort and preserves web credentials.
+    let persisted: Value = serde_json::from_str(&fs::read_to_string(&config_path)?)?;
+    assert_eq!(persisted["localPort"], json!(custom_port));
+    assert_eq!(persisted["webUsername"], json!("ada"));
+
+    // Neither status nor library requests may probe either endpoint while disabled.
+    let local_before = local_calls.load(Ordering::SeqCst);
+    let bbt_before = bbt_calls.load(Ordering::SeqCst);
+    assert!(local_before > 0 && bbt_before > 0);
+    let disabled = service
+        .zotero
+        .set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                extension_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(disabled, service.zotero.status(false).await);
+    assert!(!disabled.extension_enabled && !disabled.connected);
+    assert_eq!(disabled.active_transport, ZoteroTransport::None);
+    assert_eq!(disabled.local_status, ZoteroLocalStatus::NotRunning);
+    assert!(!disabled.local_available && !disabled.bbt_available);
+    assert!(disabled.local_enabled && disabled.bbt_enabled && disabled.web_enabled);
+    assert!(disabled.web_configured);
+    assert_eq!(
+        service.zotero.search(&service, ZoteroSearchRequest::default()).await.unwrap_err(),
+        "Zotero extension is disabled in Settings."
+    );
+    assert_eq!(local_calls.load(Ordering::SeqCst), local_before);
+    assert_eq!(bbt_calls.load(Ordering::SeqCst), bbt_before);
+    let restored = service
+        .zotero
+        .set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                extension_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(restored, custom_status);
+    assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(&config_path)?)?, persisted);
+
+    // Search with BBT enabled returns BBT pinned citekey.
+    let search_with_bbt = service
+        .zotero
+        .search(&service, ZoteroSearchRequest::default())
+        .await?;
+    assert_eq!(search_with_bbt.items[0].citekey, "bbtPinnedKey2025");
+
+    // Disable bbt_enabled -> BBT is neither probed nor called; native BibTeX citekey is used.
+    let calls_before_disable = bbt_calls.load(Ordering::SeqCst);
+    let no_bbt_status = service
+        .zotero
+        .set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                bbt_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert!(no_bbt_status.connected);
+    assert_eq!(no_bbt_status.active_transport, ZoteroTransport::Local);
+    assert!(!no_bbt_status.bbt_enabled);
+    assert!(!no_bbt_status.bbt_available);
+    let search_without_bbt = service
+        .zotero
+        .search(&service, ZoteroSearchRequest::default())
+        .await?;
+    assert_eq!(search_without_bbt.items[0].citekey, "nativeKey2025");
+    assert_eq!(
+        bbt_calls.load(Ordering::SeqCst),
+        calls_before_disable,
+        "Disabling bbt_enabled must suppress all BBT JSON-RPC calls"
+    );
+
+    // Disable local_enabled -> skips Local API and falls back to Web API.
+    let web_fallback_status = service
+        .zotero
+        .set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                local_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert!(web_fallback_status.connected);
+    assert!(!web_fallback_status.local_enabled);
+    assert!(!web_fallback_status.local_available);
+    assert_eq!(web_fallback_status.local_status, ZoteroLocalStatus::NotRunning);
+    assert!(!web_fallback_status.bbt_available);
+    assert_eq!(web_fallback_status.active_transport, ZoteroTransport::Web);
+    // Reviewer local_only still refuses Web fallback even when web_enabled is true.
+    let local_only_status = service.zotero.status(true).await;
+    assert!(!local_only_status.connected);
+    assert_eq!(local_only_status.active_transport, ZoteroTransport::None);
+
+    // Disable web_enabled -> disconnects cleanly while preserving saved Web API credentials.
+    let web_hits_before = web_state.web_request_count.load(Ordering::SeqCst);
+    let all_disabled_status = service
+        .zotero
+        .set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                web_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert!(!all_disabled_status.connected);
+    assert_eq!(all_disabled_status.active_transport, ZoteroTransport::None);
+    assert!(!all_disabled_status.web_enabled);
+    assert!(all_disabled_status.web_configured);
+    assert_eq!(all_disabled_status.web_username.as_deref(), Some("ada"));
+    assert_eq!(web_state.web_request_count.load(Ordering::SeqCst), web_hits_before);
+
+    // save_web_api_key and clear_web_api_key MUST preserve connector toggles and custom local_port.
+    let after_save = service
+        .zotero
+        .save_web_api_key(&service, "valid_web_key")
+        .await?;
+    assert!(!after_save.local_enabled);
+    assert!(!after_save.bbt_enabled);
+    assert!(!after_save.web_enabled);
+    assert_eq!(after_save.local_port, custom_port);
+    assert!(after_save.web_configured);
+
+    let after_clear = service.zotero.clear_web_api_key(&service).await?;
+    assert!(!after_clear.local_enabled);
+    assert!(!after_clear.bbt_enabled);
+    assert!(!after_clear.web_enabled);
+    assert_eq!(after_clear.local_port, custom_port);
+    assert!(!after_clear.web_configured);
+    assert_eq!(after_clear.web_username, None);
+
+    // Setting local_port to default 23119 resets persisted localPort to None cleanly.
+    let reset_port = service
+        .zotero
+        .set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                local_port: Some(Some(DEFAULT_LOCAL_PORT)),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let persisted_after_reset: Value = serde_json::from_str(&fs::read_to_string(&config_path)?)?;
+    assert!(persisted_after_reset.get("localPort").is_none());
+    // With localPort cleared, service falls back to self.local_api_base (closed_local).
+    assert_eq!(reset_port.local_endpoint, closed_local);
+
+    custom_handle.abort();
     web_handle.abort();
     Ok(())
 }

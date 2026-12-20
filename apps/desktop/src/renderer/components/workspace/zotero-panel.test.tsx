@@ -1,18 +1,29 @@
-import { act, type ReactNode } from "react";
+import {
+  act,
+  cloneElement,
+  isValidElement,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ZoteroPanel } from "./zotero-panel";
-import { ZoteroQuickCiteDialog } from "./zotero-quick-cite-dialog";
+import { LatexEditorHeader } from "./editor/latex-editor-header";
 import { Sidebar } from "./sidebar";
-import { useZoteroStore } from "@/stores/zotero-store";
+import { ZoteroDialog, type ZoteroDialogTab } from "./zotero-dialog";
+import { ZoteroPanel } from "./zotero-panel";
+import {
+  useZoteroStore,
+  type ZoteroBibMergeOutcome,
+} from "@/stores/zotero-store";
 import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useSettingsStore } from "@/stores/settings-store";
+import * as projectFiles from "@/lib/project-files";
 import { invoke } from "@/lib/desktop/core";
 import { open as openExternal } from "@/lib/desktop/shell";
 import { toast } from "sonner";
 import type {
-  ZoteroBibMergeResponse,
   ZoteroCollection,
   ZoteroItemDetail,
   ZoteroItemSummary,
@@ -26,17 +37,31 @@ import type {
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 vi.mock("@/components/ui/tooltip", () => ({
-  Hint: ({ children }: { children: ReactNode }) => children,
+  Hint: ({
+    children,
+    content,
+  }: {
+    children: ReactNode;
+    content?: ReactNode;
+  }) =>
+    isValidElement(children)
+      ? cloneElement(children as ReactElement<Record<string, unknown>>, {
+          "data-hint-content":
+            typeof content === "string" ? content : undefined,
+        })
+      : children,
 }));
 
 vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
+    info: vi.fn(),
     error: vi.fn(),
   },
 }));
 
 const CONNECTED_STATUS: ZoteroStatus = {
+  extensionEnabled: true,
   connected: true,
   activeTransport: "local",
   localAvailable: true,
@@ -45,6 +70,13 @@ const CONNECTED_STATUS: ZoteroStatus = {
   webConfigured: false,
   webUsername: null,
   webUserId: null,
+  localEnabled: true,
+  bbtEnabled: true,
+  webEnabled: true,
+  localPort: 23119,
+  localEndpoint: "http://127.0.0.1:23119/api",
+  bbtEndpoint: "http://127.0.0.1:23119/better-bibtex/json-rpc",
+  webEndpoint: "https://api.zotero.org",
 };
 
 const LIBRARIES: ZoteroLibrary[] = [
@@ -143,14 +175,14 @@ const DETAIL_B: ZoteroItemDetail = {
   fulltextTruncated: false,
 };
 
-function makeFile(relativePath: string): ProjectFile {
+function makeFile(relativePath: string, content = ""): ProjectFile {
   return {
     id: relativePath,
     name: relativePath.split("/").pop() ?? relativePath,
     relativePath,
     absolutePath: `/proj/${relativePath}`,
     type: relativePath.endsWith(".bib") ? "bib" : "tex",
-    content: "",
+    content,
     isDirty: false,
   };
 }
@@ -168,7 +200,35 @@ function makeConfig(
   };
 }
 
-describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
+function ControlledZoteroDialog({
+  initialTab = "cite",
+  onOpenChangeSpy,
+  onOpenApiKeyDialog = vi.fn(),
+}: {
+  initialTab?: ZoteroDialogTab;
+  onOpenChangeSpy?: (open: boolean) => void;
+  onOpenApiKeyDialog?: () => void;
+}) {
+  const [open, setOpen] = useState(true);
+  const [activeTab, setActiveTab] = useState<ZoteroDialogTab>(initialTab);
+  return (
+    <ZoteroDialog
+      open={open}
+      activeTab={activeTab}
+      onTabChange={(tab) => {
+        setActiveTab(tab);
+        setOpen(true);
+      }}
+      onOpenChange={(next) => {
+        setOpen(next);
+        onOpenChangeSpy?.(next);
+      }}
+      onOpenApiKeyDialog={onOpenApiKeyDialog}
+    />
+  );
+}
+
+describe("ZoteroPanel & ZoteroDialog", () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -176,7 +236,6 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
     setProjectEnabled: useZoteroStore.getState().setProjectEnabled,
     updateProjectScope: useZoteroStore.getState().updateProjectScope,
     setTargetBibPath: useZoteroStore.getState().setTargetBibPath,
-    syncScopeToBib: useZoteroStore.getState().syncScopeToBib,
     mergeItemsIntoBib: useZoteroStore.getState().mergeItemsIntoBib,
     searchItems: useZoteroStore.getState().searchItems,
     getItemDetails: useZoteroStore.getState().getItemDetails,
@@ -239,10 +298,36 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders OFF state with 1-click Enable action and Local API disabled hint when disconnected", async () => {
+  it("keeps LatexEditorHeader cleanly free of any Zotero Cite button", async () => {
+    useZoteroStore.setState({
+      projectConfig: makeConfig({ enabled: true }),
+      status: CONNECTED_STATUS,
+    });
+
+    await act(async () => {
+      root.render(
+        <LatexEditorHeader
+          wordCount={120}
+          characterCount={750}
+          selectedWords={0}
+          selectedCharacters={0}
+          onInlineFormat={vi.fn()}
+          onBlockFormat={vi.fn()}
+        />,
+      );
+    });
+
+    expect(
+      container.querySelector('button[aria-label="Cite from Zotero"]'),
+    ).toBeNull();
+    expect(container.textContent).not.toContain("Cite");
+  });
+
+  it("always renders all 4 sidebar rows across OFF, ON+connected, and ON+disconnected without hiding/folding", async () => {
     const setProjectEnabled = vi.fn(async () => {});
     const refreshStatus = vi.fn(async () => CONNECTED_STATUS);
-    const onOpenApiKeyDialog = vi.fn();
+    const onOpenDialog = vi.fn();
+    const onOpenSettings = vi.fn();
 
     useZoteroStore.setState({
       projectConfig: makeConfig({ enabled: false }),
@@ -253,52 +338,212 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
     await act(async () => {
       root.render(
         <ZoteroPanel
-          onOpenQuickCite={vi.fn()}
-          onOpenApiKeyDialog={onOpenApiKeyDialog}
+          onOpenDialog={onOpenDialog}
+          onOpenSettings={onOpenSettings}
         />,
       );
     });
 
-    expect(container.textContent).toContain("Zotero is off for this project.");
-    const enableBtn = Array.from(container.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.trim() === "Enable",
+    // OFF state keeps all 4 rows visible: Enable Zotero (enabled), Scope (disabled),
+    // Cite & browse (disabled), and Connection + Manage (enabled).
+    expect(container.querySelectorAll("[data-sidebar-row]")).toHaveLength(4);
+    const enableSwitch = container.querySelector(
+      'button[role="switch"]',
+    ) as HTMLButtonElement | null;
+    expect(enableSwitch?.textContent).toBe("Enable Zotero");
+    expect(enableSwitch?.getAttribute("aria-checked")).toBe("false");
+    expect(enableSwitch?.disabled).toBe(false);
+    const enableIcon = enableSwitch?.querySelector("svg");
+    expect(enableIcon?.getAttribute("class")).toContain("size-4");
+    expect(enableIcon?.classList.contains("lucide-eye")).toBe(true);
+
+    const scopeRowOff = container.querySelector(
+      'button[aria-label^="Zotero scope:"]',
+    ) as HTMLButtonElement | null;
+    const citeRowOff = container.querySelector(
+      'button[aria-label="Cite and browse Zotero"]',
+    ) as HTMLButtonElement | null;
+    expect(scopeRowOff?.disabled).toBe(true);
+    expect(citeRowOff?.disabled).toBe(true);
+
+    const manageRowOff = container.querySelector(
+      "[data-zotero-connection-row]",
     );
-    expect(enableBtn).toBeDefined();
+    expect(manageRowOff?.textContent).toContain("Source · Local, BBT");
+    const manageBtnOff = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Manage",
+    );
+    expect(manageBtnOff).toBeDefined();
+    expect(manageBtnOff?.disabled).toBe(false);
+    await act(async () => {
+      manageBtnOff?.click();
+    });
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      enableBtn?.click();
+      enableSwitch?.click();
     });
     expect(setProjectEnabled).toHaveBeenCalledWith(true);
 
-    // Switch to ON + disconnected (local_api_disabled)
+    // Switch to ON + connected: all 4 rows enabled; Cite & browse uses AtSignIcon,
+    // borderless font-sans shortcut, and right-aligned ChevronRightIcon.
     await act(async () => {
       useZoteroStore.setState({
         projectConfig: makeConfig({ enabled: true }),
+        status: CONNECTED_STATUS,
+      });
+    });
+
+    const connectedRows = container.querySelectorAll("[data-sidebar-row]");
+    expect(connectedRows).toHaveLength(4);
+    expect(container.textContent).toContain("Enable Zotero");
+    expect(container.textContent).toContain("Scope");
+    expect(container.textContent).toContain("Cite & browse");
+    expect(container.textContent).toContain("Source · Local, BBT");
+    expect(container.querySelector('[data-slot="kbd"]')).toBeNull();
+
+    // Every Zotero sidebar row icon uses text-foreground + size-4
+    const rowIcons = Array.from(
+      container.querySelectorAll("[data-sidebar-row-icon]"),
+    );
+    expect(rowIcons).toHaveLength(4);
+    for (const iconWrap of rowIcons) {
+      expect(iconWrap.className).toContain("text-foreground");
+      const svg = iconWrap.querySelector("svg");
+      expect(svg?.getAttribute("class")).toContain("size-4");
+    }
+
+    const scopeRow = container.querySelector(
+      'button[aria-label^="Zotero scope:"]',
+    ) as HTMLButtonElement | null;
+    expect(scopeRow).not.toBeNull();
+    expect(scopeRow?.disabled).toBe(false);
+    await act(async () => {
+      scopeRow?.click();
+    });
+    expect(onOpenDialog).toHaveBeenLastCalledWith("scope");
+
+    const citeRow = container.querySelector(
+      'button[aria-label="Cite and browse Zotero"]',
+    ) as HTMLButtonElement | null;
+    expect(citeRow).not.toBeNull();
+    expect(citeRow?.disabled).toBe(false);
+    const citeIconSvg = citeRow?.querySelector("[data-sidebar-row-icon] svg");
+    expect(citeIconSvg?.getAttribute("class")).toContain("lucide-at-sign");
+    const citeShortcutKbd = citeRow?.querySelector("kbd");
+    expect(citeShortcutKbd).not.toBeNull();
+    expect(citeShortcutKbd?.className).toContain("font-sans");
+    expect(citeShortcutKbd?.className).not.toContain("font-mono");
+    const citeChevron = citeRow?.querySelector("svg.lucide-chevron-right");
+    expect(citeChevron).not.toBeNull();
+
+    const sourceRow = container.querySelector("[data-zotero-connection-row]");
+    const linkIconSvg = sourceRow?.querySelector("[data-sidebar-row-icon] svg");
+    expect(linkIconSvg?.getAttribute("class")).toContain("lucide-link-2");
+    const sourceLabelEl = sourceRow?.querySelector("span[title]");
+    expect(sourceLabelEl?.getAttribute("title")).toBe("Local · Zotero + BBT");
+    expect(sourceLabelEl?.children[0]?.textContent).toBe("Source");
+    expect(sourceLabelEl?.children[0]?.className).toContain("text-foreground");
+    expect(sourceLabelEl?.children[1]?.textContent).toBe(" · Local, BBT");
+    expect(sourceLabelEl?.children[1]?.className).toContain(
+      "text-muted-foreground",
+    );
+
+    await act(async () => {
+      citeRow?.click();
+    });
+    expect(onOpenDialog).toHaveBeenLastCalledWith("cite");
+    expect(onOpenDialog).toHaveBeenCalledTimes(2);
+
+    // Switch to Local without BBT -> Row 4 updates cleanly to "Source · Local"
+    await act(async () => {
+      useZoteroStore.setState({
+        status: {
+          ...CONNECTED_STATUS,
+          bbtEnabled: false,
+          bbtAvailable: false,
+        },
+      });
+    });
+    expect(
+      container.querySelector("[data-zotero-connection-row]")?.textContent,
+    ).toContain("Source · Local");
+    expect(
+      container.querySelector("[data-zotero-connection-row]")?.textContent,
+    ).not.toContain("Local, BBT");
+
+    // Switch to Web API -> Row 4 updates cleanly to "Source · Web"
+    await act(async () => {
+      useZoteroStore.setState({
+        status: {
+          ...CONNECTED_STATUS,
+          activeTransport: "web",
+          localAvailable: false,
+          localStatus: "not_running",
+          bbtAvailable: false,
+          webConfigured: true,
+          webUsername: "alice",
+          webUserId: "42",
+        },
+      });
+    });
+    expect(
+      container.querySelector("[data-zotero-connection-row]")?.textContent,
+    ).toContain("Source · Web");
+
+    // Switch to ON + disconnected (local_api_disabled): keeps all 4 rows,
+    // grays out Scope & Cite & browse, shows inline Retry + Manage on Row 4.
+    await act(async () => {
+      useZoteroStore.setState({
         status: {
           ...CONNECTED_STATUS,
           connected: false,
           activeTransport: "none",
           localAvailable: false,
           localStatus: "local_api_disabled",
+          bbtAvailable: false,
         },
       });
     });
 
-    expect(container.textContent).toContain("Local API disabled");
-    expect(container.textContent).toContain(
-      "Enable in Zotero → Settings → Advanced",
-    );
+    expect(container.querySelectorAll("[data-sidebar-row]")).toHaveLength(4);
+    expect(enableSwitch?.getAttribute("aria-checked")).toBe("true");
+    expect(scopeRow?.disabled).toBe(true);
+    expect(citeRow?.disabled).toBe(true);
+    expect(
+      container.querySelector("[data-zotero-connection-row]")?.textContent,
+    ).toContain("Source · API disabled");
+    expect(
+      container.querySelector('button[aria-label="Retry Zotero connection"]'),
+    ).not.toBeNull();
 
-    const apiKeyBtn = Array.from(container.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.trim() === "Web API key",
-    );
+    // Switch to offline disconnected -> Row 4 updates cleanly to "Source · Offline"
     await act(async () => {
-      apiKeyBtn?.click();
+      useZoteroStore.setState({
+        status: {
+          ...CONNECTED_STATUS,
+          connected: false,
+          activeTransport: "none",
+          localAvailable: false,
+          localStatus: "not_running",
+          bbtAvailable: false,
+        },
+      });
     });
-    expect(onOpenApiKeyDialog).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector("[data-zotero-connection-row]")?.textContent,
+    ).toContain("Source · Offline");
+
+    const manageBtnDisconnected = Array.from(
+      container.querySelectorAll("button"),
+    ).find((btn) => btn.textContent?.trim() === "Manage");
+    await act(async () => {
+      manageBtnDisconnected?.click();
+    });
+    expect(onOpenSettings).toHaveBeenCalledTimes(2);
   });
 
-  it("updates custom Scope via nested collection tree & tags, picks target .bib, and syncs with toast", async () => {
+  it("renders 2-layer DialogIconHeader with ButtonGroup, footer Refresh, contextual DialogTitle, unified Library->Collection tree, sliding 3-card stage, and shared DialogFooter", async () => {
     const updateProjectScope = vi.fn(async (scope) => {
       useZoteroStore.setState((state) => ({
         projectConfig: state.projectConfig
@@ -306,56 +551,317 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
           : null,
       }));
     });
-    const setTargetBibPath = vi.fn(async (targetBibPath) => {
-      useZoteroStore.setState((state) => ({
-        projectConfig: state.projectConfig
-          ? { ...state.projectConfig, targetBibPath }
-          : null,
-      }));
+    const refreshStatus = vi.fn(async () => CONNECTED_STATUS);
+    const refreshBrowse = vi.fn(async () => {});
+    const searchItems = vi.fn(async () => {
+      const scope = useZoteroStore.getState().projectConfig?.scope;
+      const hasSub2 =
+        scope?.mode === "custom" &&
+        scope.collections.some((c) => c.key === "SUB2");
+      return {
+        items: hasSub2 ? [ITEM_B] : [ITEM_A, ITEM_B],
+        totalResults: hasSub2 ? 1 : 2,
+        effectiveScope: "project" as const,
+      };
     });
-    const syncScopeToBib = vi.fn(
-      async (): Promise<ZoteroBibMergeResponse> => ({
-        mergedBibtex: "@article{a}",
-        citekeys: ["a"],
-        addedCount: 2,
-        updatedCount: 1,
-        unchangedCount: 0,
-        totalItems: 3,
-        itemKeyMap: {},
-      }),
+    const getItemDetails = vi.fn(async (refs: { key: string }[]) =>
+      refs.map((ref) => (ref.key === "ITEM_A" ? DETAIL_A : DETAIL_B)),
     );
+    const onOpenChangeSpy = vi.fn();
 
     useZoteroStore.setState({
       updateProjectScope,
-      setTargetBibPath,
-      syncScopeToBib,
+      refreshStatus,
+      refreshBrowse,
+      searchItems,
+      getItemDetails,
     });
 
     await act(async () => {
       root.render(
-        <ZoteroPanel onOpenQuickCite={vi.fn()} onOpenApiKeyDialog={vi.fn()} />,
+        <ControlledZoteroDialog
+          initialTab="scope"
+          onOpenChangeSpy={onOpenChangeSpy}
+        />,
       );
     });
 
-    // Open Scope popover
-    const scopeTrigger = container.querySelector(
-      'button[aria-label^="Zotero scope:"]',
-    ) as HTMLButtonElement | null;
-    expect(scopeTrigger).not.toBeNull();
-    expect(scopeTrigger?.textContent).toContain("All Zotero");
+    // Only one unified dialog exists (no modal stacking) and auto-refreshes browse on open.
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(refreshBrowse).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
-      scopeTrigger?.click();
+    // Native 2-layer Catalex dialog header:
+    // Layer 1 (DialogIconHeader): ButtonGroup (Scope | Cite) top-left, Close alone top-right
+    // Layer 2: Contextual DialogTitle ("Project scope") + live status on the right
+    const headerEl = document.body.querySelector('[data-slot="dialog-header"]');
+    const titleEl = headerEl?.querySelector('[data-slot="dialog-title"]');
+    const viewGroupEl = headerEl?.querySelector(
+      '[data-slot="button-group"][aria-label="Zotero views"]',
+    );
+    const scopeFooter = document.body.querySelector(
+      '[data-slot="dialog-footer"]',
+    )!;
+    const refreshBtn = scopeFooter.querySelector(
+      'button[aria-label="Refresh from Zotero"]',
+    ) as HTMLButtonElement | null;
+    const closeBtn = headerEl?.querySelector(
+      'button[aria-label="Close"]',
+    ) as HTMLButtonElement | null;
+
+    expect(titleEl?.textContent?.trim()).toBe("Project scope");
+    expect(titleEl?.className).not.toContain("sr-only");
+    expect(viewGroupEl).not.toBeNull();
+    expect(refreshBtn).not.toBeNull();
+    expect(closeBtn).not.toBeNull();
+
+    // ButtonGroup sits in Layer 1 above Layer 2 DialogTitle
+    expect(
+      ((viewGroupEl?.compareDocumentPosition(titleEl!) ?? 0) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+        0,
+    ).toBe(true);
+    expect(
+      headerEl?.querySelector('[aria-label="Refresh from Zotero"]'),
+    ).toBeNull();
+    expect(closeBtn?.parentElement?.children).toHaveLength(1);
+    expect(viewGroupEl?.nextElementSibling).toBe(closeBtn?.parentElement);
+    expect(refreshBtn?.dataset.size).toBe("sm");
+    expect(refreshBtn?.dataset.variant).toBe("ghost");
+    // Connection source is tucked into Refresh tooltip, NOT rendered as a header pill
+    expect(refreshBtn?.getAttribute("data-hint-content")).toBe(
+      "Refresh from Zotero (Local · Zotero + BBT)",
+    );
+    expect(document.body.textContent).not.toContain("Local · Zotero + BBT");
+
+    const viewButtons = Array.from(
+      viewGroupEl?.querySelectorAll("button") ?? [],
+    ) as HTMLButtonElement[];
+    expect(viewButtons.map((btn) => btn.textContent?.trim())).toEqual([
+      "Scope",
+      "Cite",
+    ]);
+    expect(viewButtons[0]?.getAttribute("aria-label")).toBe("Scope");
+    expect(viewButtons[1]?.getAttribute("aria-label")).toBe("Cite");
+    expect(viewButtons[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(viewButtons[1]?.getAttribute("aria-pressed")).toBe("false");
+    for (const btn of viewButtons) {
+      const icon = btn.querySelector("svg");
+      expect(icon).not.toBeNull();
+      expect(icon?.getAttribute("aria-hidden")).toBe("true");
+    }
+
+    expect(
+      Array.from(scopeFooter.querySelectorAll("button"), (btn) =>
+        btn.textContent?.trim(),
+      ),
+    ).toEqual(["Refresh", "Done"]);
+    const initialDoneBtn = Array.from(
+      scopeFooter?.querySelectorAll('button[data-slot="button"]') ?? [],
+    ).find((btn) => btn.textContent?.trim() === "Done") as
+      | HTMLButtonElement
+      | undefined;
+    expect(initialDoneBtn).toBeDefined();
+    expect(initialDoneBtn?.getAttribute("data-size")).toBe("sm");
+    expect(initialDoneBtn?.className).not.toContain("h-7");
+    expect(initialDoneBtn?.className).not.toContain("text-xs");
+
+    // Zero duplicate tab-switching buttons anywhere inside the dialog (no "Cite papers", no FilterIcon scope chip)
+    expect(
+      Array.from(document.body.querySelectorAll("button")).find(
+        (btn) => btn.textContent?.trim() === "Cite papers",
+      ),
+    ).toBeUndefined();
+    expect(
+      document.body.querySelector('button[aria-label^="Edit Zotero scope:"]'),
+    ).toBeNull();
+
+    // No Save / Cancel buttons on Scope tab — instant apply + clean Done footer
+    expect(
+      Array.from(document.body.querySelectorAll("button")).find(
+        (btn) => btn.textContent?.trim() === "Save",
+      ),
+    ).toBeUndefined();
+    expect(
+      Array.from(document.body.querySelectorAll("button")).find(
+        (btn) => btn.textContent?.trim() === "Cancel",
+      ),
+    ).toBeUndefined();
+
+    // Single 3-card sliding stage track is mounted with Scope, Papers, and Details cards
+    const track = document.body.querySelector(
+      "[data-zotero-stage-track]",
+    ) as HTMLElement | null;
+    const scopeCard = document.body.querySelector(
+      '[data-zotero-card="scope"]',
+    ) as HTMLElement | null;
+    const papersCard = document.body.querySelector(
+      '[data-zotero-card="papers"]',
+    ) as HTMLElement | null;
+    const detailsCard = document.body.querySelector(
+      '[data-zotero-card="details"]',
+    ) as HTMLElement | null;
+    expect(track).not.toBeNull();
+    expect(scopeCard).not.toBeNull();
+    expect(papersCard).not.toBeNull();
+    expect(detailsCard).not.toBeNull();
+    const expectStageCards = () => {
+      for (const card of [scopeCard, papersCard, detailsCard]) {
+        expect(card?.classList).toContain("bg-background");
+        expect(card?.classList).toContain("dark:bg-muted/30");
+        expect(card?.classList).not.toContain("bg-background/55");
+        expect(card?.classList).not.toContain("dark:bg-muted/15");
+      }
+      expect(scopeCard?.classList).toContain("w-[calc((100%-12px)*0.58)]");
+      expect(papersCard?.classList).toContain("w-[calc((100%-12px)*0.42)]");
+      expect(detailsCard?.classList).toContain("w-[calc((100%-12px)*0.58)]");
+    };
+
+    expect(track?.dataset.activeTab).toBe("scope");
+    expect(track?.className).toContain("translate-x-0");
+    expectStageCards();
+    expect(scopeCard?.hasAttribute("inert")).toBe(false);
+    expect(papersCard?.hasAttribute("inert")).toBe(false);
+    expect(detailsCard?.hasAttribute("inert")).toBe(true);
+    expect(detailsCard?.getAttribute("aria-hidden")).toBe("true");
+
+    // Unified Library -> Collection tree: collections render nested inside their parent library node
+    const userLibNode = scopeCard?.querySelector(
+      '[data-zotero-library-id="user"]',
+    );
+    const groupLibNode = scopeCard?.querySelector(
+      '[data-zotero-library-id="group:9"]',
+    );
+    expect(userLibNode).not.toBeNull();
+    expect(groupLibNode).not.toBeNull();
+    expect(
+      userLibNode?.querySelector('[data-zotero-collection-key="user::ROOT1"]'),
+    ).not.toBeNull();
+    expect(
+      userLibNode?.querySelector('[data-zotero-collection-key="user::SUB1"]'),
+    ).not.toBeNull();
+    expect(
+      userLibNode?.querySelector('[data-zotero-collection-key="user::SUB2"]'),
+    ).not.toBeNull();
+
+    // Under All Zotero, Select All, every library, and every nested collection are visually checked
+    const selectAllBtn = Array.from(
+      scopeCard?.querySelectorAll('button[role="checkbox"]') ?? [],
+    ).find((btn) => btn.textContent?.includes("Select All")) as
+      | HTMLButtonElement
+      | undefined;
+    const myLibBtn = scopeCard?.querySelector(
+      'button[aria-label="Include library My Library"]',
+    ) as HTMLButtonElement | null;
+    const groupLibBtn = scopeCard?.querySelector(
+      'button[aria-label="Include library NLP Group"]',
+    ) as HTMLButtonElement | null;
+    const readingListBtn = scopeCard?.querySelector(
+      'button[aria-label="Include collection Reading List"]',
+    ) as HTMLButtonElement | null;
+    const transformersBtn = scopeCard?.querySelector(
+      'button[aria-label="Include collection Transformers"]',
+    ) as HTMLButtonElement | null;
+    const longContextBtn = scopeCard?.querySelector(
+      'button[aria-label="Include collection Long Context"]',
+    ) as HTMLButtonElement | null;
+
+    expect(selectAllBtn?.getAttribute("aria-checked")).toBe("true");
+    expect(myLibBtn?.getAttribute("aria-checked")).toBe("true");
+    expect(groupLibBtn?.getAttribute("aria-checked")).toBe("true");
+    expect(readingListBtn?.getAttribute("aria-checked")).toBe("true");
+    expect(transformersBtn?.getAttribute("aria-checked")).toBe("true");
+    expect(longContextBtn?.getAttribute("aria-checked")).toBe("true");
+
+    expect(selectAllBtn?.lastElementChild?.textContent).toBe("All Zotero");
+    const paperStatus = papersCard?.firstElementChild?.nextElementSibling;
+    expect(paperStatus?.firstElementChild?.textContent).toBe("Papers");
+    expect(paperStatus?.classList.contains("h-9")).toBe(true);
+
+    // Shared center Papers card renders live papers immediately on Scope tab
+    await vi.waitFor(() => {
+      expect(papersCard?.textContent).toContain("Attention Is All You Need");
+      expect(papersCard?.textContent).toContain(
+        "RoFormer: Enhanced Transformer with Rotary Position Embedding",
+      );
+      expect(paperStatus?.lastElementChild?.textContent).toBe("2 papers");
+      expect(papersCard?.firstElementChild?.textContent).toBe("");
+      expect(titleEl?.nextElementSibling?.textContent).toBe("All Zotero");
     });
 
-    // Switch to Custom mode
-    const customBtn = document.body.querySelector(
-      'button[aria-label="Custom"]',
-    ) as HTMLButtonElement | null;
-    expect(customBtn).not.toBeNull();
+    const highlightedRows = () =>
+      papersCard?.querySelectorAll("[data-scope-highlighted]");
+    expect(highlightedRows()).toHaveLength(0);
+
+    // Shared footer Refresh button works on Scope tab
     await act(async () => {
-      customBtn?.click();
+      refreshBtn?.click();
     });
+    expect(refreshStatus).toHaveBeenCalledTimes(1);
+    expect(refreshBrowse).toHaveBeenCalledTimes(2);
+
+    // Tapping a tag from All Zotero preserves all libraries as checked (Select All becomes mixed)
+    const surveyTagBtn = Array.from(
+      scopeCard?.querySelectorAll('button[role="checkbox"]') ?? [],
+    ).find((btn) => btn.textContent?.trim() === "survey") as
+      | HTMLButtonElement
+      | undefined;
+    const expectSurveyTag = (selected: boolean) => {
+      expect(surveyTagBtn?.getAttribute("aria-checked")).toBe(String(selected));
+      expect(surveyTagBtn?.classList.contains("bg-foreground")).toBe(selected);
+      expect(surveyTagBtn?.classList.contains("text-background")).toBe(
+        selected,
+      );
+      expect(surveyTagBtn?.querySelector("svg")).toBeNull();
+    };
+    const tagCount = scopeCard?.querySelector(
+      '[aria-label="Tags"] .tabular-nums',
+    );
+    expect(tagCount?.textContent).toBe("2 / 2");
+    expectSurveyTag(false);
+
+    await act(async () => {
+      surveyTagBtn?.click();
+    });
+    expect(useZoteroStore.getState().projectConfig?.scope).toEqual({
+      mode: "custom",
+      libraries: ["user", "group:9"],
+      collections: [],
+      tags: ["survey"],
+    });
+    expect(selectAllBtn?.getAttribute("aria-checked")).toBe("mixed");
+    expect(myLibBtn?.getAttribute("aria-checked")).toBe("true");
+    expect(groupLibBtn?.getAttribute("aria-checked")).toBe("true");
+    expect(longContextBtn?.getAttribute("aria-checked")).toBe("true");
+    expectSurveyTag(true);
+    expect(tagCount?.textContent).toBe("1 / 2");
+
+    // Untapping the last tag auto-normalizes cleanly back to All Zotero
+    await act(async () => {
+      surveyTagBtn?.click();
+    });
+    expect(useZoteroStore.getState().projectConfig?.scope).toEqual({
+      mode: "all",
+      libraries: [],
+      collections: [],
+      tags: [],
+    });
+    expect(selectAllBtn?.getAttribute("aria-checked")).toBe("true");
+    expectSurveyTag(false);
+    expect(tagCount?.textContent).toBe("2 / 2");
+
+    // Clicking Select All while all clears every library & collection and updates Papers card immediately
+    await act(async () => {
+      selectAllBtn?.click();
+    });
+    expect(selectAllBtn?.getAttribute("aria-checked")).toBe("false");
+    expect(tagCount?.textContent).toBe("0 / 2");
+    expect(myLibBtn?.getAttribute("aria-checked")).toBe("false");
+    expect(longContextBtn?.getAttribute("aria-checked")).toBe("false");
+    expect(titleEl?.nextElementSibling?.textContent).toBe("No items selected");
+    expect(paperStatus?.lastElementChild?.textContent).toBe("0 papers");
+    expect(scopeFooter.textContent).toBe("RefreshDone");
+    expect(titleEl?.nextElementSibling?.className).toContain("text-amber");
+    expect(papersCard?.textContent).toContain("No scope selected");
     expect(updateProjectScope).toHaveBeenLastCalledWith({
       mode: "custom",
       libraries: [],
@@ -363,106 +869,778 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
       tags: [],
     });
 
-    // Nested 3rd-level collection ("Long Context") should be rendered & selectable
-    const nestedCheckbox = document.body.querySelector(
-      'input[aria-label="Include collection Long Context"]',
-    ) as HTMLInputElement | null;
-    expect(nestedCheckbox).not.toBeNull();
+    // Checking a nested collection + tag marks ancestor collections, parent library, and Select All as mixed
     await act(async () => {
-      nestedCheckbox?.click();
+      longContextBtn?.click();
+      surveyTagBtn?.click();
     });
-    expect(updateProjectScope).toHaveBeenLastCalledWith({
-      mode: "custom",
-      libraries: [],
-      collections: [{ libraryId: "user", key: "SUB2" }],
-      tags: [],
-    });
-
-    // Select a tag
-    const tagBtn = Array.from(
-      document.body.querySelectorAll('button[role="checkbox"]'),
-    ).find((btn) => btn.textContent?.trim() === "survey") as
-      | HTMLButtonElement
-      | undefined;
-    expect(tagBtn).toBeDefined();
-    await act(async () => {
-      tagBtn?.click();
-    });
-    expect(updateProjectScope).toHaveBeenLastCalledWith({
+    expect(useZoteroStore.getState().projectConfig?.scope).toEqual({
       mode: "custom",
       libraries: [],
       collections: [{ libraryId: "user", key: "SUB2" }],
       tags: ["survey"],
     });
+    expect(selectAllBtn?.getAttribute("aria-checked")).toBe("mixed");
+    expect(myLibBtn?.getAttribute("aria-checked")).toBe("mixed");
+    expect(groupLibBtn?.getAttribute("aria-checked")).toBe("false");
+    expect(readingListBtn?.getAttribute("aria-checked")).toBe("mixed");
+    expect(transformersBtn?.getAttribute("aria-checked")).toBe("mixed");
+    expect(longContextBtn?.getAttribute("aria-checked")).toBe("true");
+    await vi.waitFor(() => {
+      expect(titleEl?.nextElementSibling?.textContent).toBe(
+        "1 collection · 1 tag",
+      );
+      expect(paperStatus?.lastElementChild?.textContent).toBe("1 paper");
+      expect(papersCard?.textContent).toContain(
+        "RoFormer: Enhanced Transformer with Rotary Position Embedding",
+      );
+      expect(papersCard?.textContent).not.toContain(
+        "Attention Is All You Need",
+      );
+    });
 
-    // Close Scope popover via Done button
-    const doneBtn = Array.from(document.body.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.trim() === "Done",
+    const scopePaper = (paper: ZoteroItemSummary) =>
+      papersCard?.querySelector<HTMLButtonElement>(
+        `button[data-zotero-item-id="${paper.libraryId}:${paper.key}"]`,
+      );
+    await act(async () => {
+      scopePaper(ITEM_B)?.click();
+    });
+    expect(highlightedRows()).toHaveLength(1);
+
+    // The same paper stays visible after a scope change, but loses its highlight.
+    await act(async () => {
+      selectAllBtn?.click();
+    });
+    await vi.waitFor(() => {
+      expect(papersCard?.textContent).toContain("Attention Is All You Need");
+      expect(papersCard?.textContent).toContain(
+        "RoFormer: Enhanced Transformer with Rotary Position Embedding",
+      );
+    });
+
+    const searchCountBeforeSlide = searchItems.mock.calls.length;
+    expect(highlightedRows()).toHaveLength(0);
+    const roformerPreviewBtn = scopePaper(ITEM_B);
+    await act(async () => {
+      roformerPreviewBtn?.click();
+    });
+
+    expect(track?.dataset.activeTab).toBe("scope");
+    expect(highlightedRows()).toHaveLength(1);
+    expect(roformerPreviewBtn?.dataset.scopeHighlighted).toBe("true");
+    expect(getItemDetails).not.toHaveBeenCalled();
+
+    await act(async () => {
+      roformerPreviewBtn?.focus();
+      roformerPreviewBtn?.dispatchEvent(
+        new MouseEvent("dblclick", { bubbles: true }),
+      );
+    });
+
+    // Sliding to Cite uses the shared live list (zero extra search call), updates DialogTitle, translates track, and flips inert cards
+    expect(searchItems.mock.calls.length).toBe(searchCountBeforeSlide);
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(
+      headerEl
+        ?.querySelector('[data-slot="dialog-title"]')
+        ?.textContent?.trim(),
+    ).toBe("Cite references");
+    const updatedViewButtons = Array.from(
+      headerEl?.querySelectorAll(
+        '[data-slot="button-group"][aria-label="Zotero views"] button',
+      ) ?? [],
+    ) as HTMLButtonElement[];
+    expect(updatedViewButtons[0]?.getAttribute("aria-pressed")).toBe("false");
+    expect(updatedViewButtons[1]?.getAttribute("aria-pressed")).toBe("true");
+    expect(track?.dataset.activeTab).toBe("cite");
+    expect(track?.classList).toContain(
+      "-translate-x-[calc((100%-12px)*0.58+12px)]",
     );
+    expectStageCards();
+    expect(scopeCard?.hasAttribute("inert")).toBe(true);
+    expect(scopeCard?.getAttribute("aria-hidden")).toBe("true");
+    expect(papersCard?.hasAttribute("inert")).toBe(false);
+    expect(detailsCard?.hasAttribute("inert")).toBe(false);
+
+    const citeFooter = document.querySelector('[data-slot="dialog-footer"]')!;
+    const buttons = Array.from(citeFooter.querySelectorAll("button"));
+    expect(buttons[0]).toBe(refreshBtn);
+    expect(buttons.map((btn) => btn.textContent?.trim())).toEqual([
+      "Refresh",
+      "Attach to chat",
+      "Add to references.bib",
+      "",
+    ]);
+    expect(buttons.map((btn) => btn.dataset.variant)).toEqual([
+      "ghost",
+      "outline",
+      "default",
+      "default",
+    ]);
+    for (const btn of buttons) expect(btn.dataset.size).toBe("sm");
+    const group = citeFooter.querySelector(
+      '[data-slot="button-group"][aria-label="Add to bibliography"]',
+    )!;
+    expect(group.querySelector(".button-group-separator")).not.toBeNull();
+    expect(group.querySelectorAll("button")).toHaveLength(2);
+    expect(buttons[3].getAttribute("aria-label")).toBe(
+      "Choose target .bib file (references.bib)",
+    );
+
+    const expectPreview = async (paper: ZoteroItemDetail) => {
+      expect(track?.dataset.activeTab).toBe("cite");
+      await new Promise(requestAnimationFrame);
+      const search = papersCard?.querySelector(
+        '[aria-label="Search Zotero references"]',
+      );
+      expect(search).toBeTruthy();
+      expect(document.activeElement).not.toBe(search);
+      const row = papersCard?.querySelector(
+        `[data-zotero-item-id="${paper.libraryId}:${paper.key}"]`,
+      );
+      expect(row?.getAttribute("aria-selected")).toBe("true");
+      expect(row?.querySelector("input")?.checked).toBe(false);
+      expect(
+        papersCard?.querySelector('[role="checkbox"]')?.textContent,
+      ).toContain("0 / 2 selected");
+      await vi.waitFor(() => {
+        expect(detailsCard?.querySelector("h3")?.textContent).toBe(paper.title);
+        expect(detailsCard?.textContent).toContain(paper.abstractText);
+      });
+    };
+    await expectPreview(DETAIL_B);
+
+    const returnToScope = async () => {
+      await act(async () => {
+        updatedViewButtons[0]?.click();
+      });
+      expect(track?.dataset.activeTab).toBe("scope");
+      expect(highlightedRows()).toHaveLength(0);
+    };
+    await returnToScope();
+
+    // Switching tabs manually previews the last single-clicked paper.
+    await act(async () => {
+      scopePaper(ITEM_A)?.click();
+    });
+    expect(track?.dataset.activeTab).toBe("scope");
+    await act(async () => {
+      updatedViewButtons[1]?.focus();
+      updatedViewButtons[1]?.click();
+    });
+    await expectPreview(DETAIL_A);
+    await returnToScope();
+
+    // Enter opens the focused row, even when another paper was active.
+    const focusedPaper = scopePaper(ITEM_B);
+    const pressEnter = async (isComposing: boolean) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        isComposing,
+      });
+      await act(async () => {
+        focusedPaper?.dispatchEvent(event);
+      });
+      return event.defaultPrevented;
+    };
+    focusedPaper?.focus();
+    expect(document.activeElement).toBe(focusedPaper);
+    expect(await pressEnter(true)).toBe(false);
+    expect(track?.dataset.activeTab).toBe("scope");
+    expect(await pressEnter(false)).toBe(true);
+    await expectPreview(DETAIL_B);
+    await returnToScope();
+    expect(
+      headerEl
+        ?.querySelector('[data-slot="dialog-title"]')
+        ?.textContent?.trim(),
+    ).toBe("Project scope");
+    expect(track?.dataset.activeTab).toBe("scope");
+    expect(track?.className).toContain("translate-x-0");
+    expectStageCards();
+    expect(scopeCard?.hasAttribute("inert")).toBe(false);
+    expect(detailsCard?.hasAttribute("inert")).toBe(true);
+
+    const doneBtn = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>(
+        '[data-slot="dialog-footer"] button',
+      ),
+    ).find((btn) => btn.textContent?.trim() === "Done");
     expect(doneBtn).toBeDefined();
     await act(async () => {
       doneBtn?.click();
     });
-    await vi.waitFor(() => {
-      expect(document.activeElement).toBe(scopeTrigger);
-    });
-    expect(scopeTrigger?.getAttribute("data-state")).toBe("closed");
-    expect(scopeTrigger?.textContent).toContain("1 collection · 1 tag");
-
-    // Pick custom target .bib
-    const bibTrigger = container.querySelector(
-      'button[aria-label="Target bibliography: references.bib"]',
-    ) as HTMLButtonElement | null;
-    expect(bibTrigger).not.toBeNull();
-    await act(async () => {
-      bibTrigger?.click();
-    });
-    expect(bibTrigger?.getAttribute("data-state")).toBe("open");
-    const customInput = document.body.querySelector(
-      'input[aria-label="Custom .bib path"]',
-    ) as HTMLInputElement | null;
-    expect(customInput).not.toBeNull();
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )?.set;
-      setter?.call(customInput, "bib/custom");
-      customInput?.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    const setBtn = Array.from(document.body.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.trim() === "Set",
-    );
-    await act(async () => {
-      setBtn?.click();
-    });
-    expect(setTargetBibPath).toHaveBeenCalledWith("bib/custom.bib");
-
-    // Trigger Sync
-    const syncBtn = container.querySelector(
-      'button[aria-label="Sync Zotero scope to bibliography"]',
-    ) as HTMLButtonElement | null;
-    expect(syncBtn).not.toBeNull();
-    await act(async () => {
-      syncBtn?.click();
-    });
-    expect(syncScopeToBib).toHaveBeenCalledTimes(1);
-    expect(toast.success).toHaveBeenCalledWith(
-      "Synced bib/custom.bib · 2 added, 1 updated",
-    );
+    expect(onOpenChangeSpy).toHaveBeenCalledWith(false);
   });
 
-  it("supports multi-select Insert \\cite{...}, PDF highlight deep links, and Attach to chat in Quick Cite", async () => {
+  it("keeps paper titles and metadata consistent across tabs and citekeys in the preview", async () => {
+    const sparse = {
+      ...ITEM_B,
+      authors: [],
+      year: null,
+      venue: null,
+      hasPdf: false,
+      pdfAttachmentKey: null,
+    };
+    const items = [
+      ITEM_A,
+      sparse,
+      { ...sparse, key: "title-only", numChildren: 0 },
+      { ...sparse, key: "metadata-only", year: "2024", numChildren: 0 },
+    ];
+    useZoteroStore.setState({
+      refreshBrowse: async () => {},
+      searchItems: async () => ({
+        items,
+        totalResults: items.length,
+        effectiveScope: "project",
+      }),
+      getItemDetails: async () => [DETAIL_A],
+    });
+    await act(async () =>
+      root.render(<ControlledZoteroDialog initialTab="scope" />),
+    );
+    const papers = document.querySelector('[data-zotero-card="papers"]')!;
+    await vi.waitFor(() =>
+      expect(papers.querySelectorAll("[data-zotero-item-id]")).toHaveLength(
+        items.length,
+      ),
+    );
+
+    for (const tab of ["scope", "cite"]) {
+      const scope = tab === "scope";
+      if (!scope) {
+        await act(async () =>
+          document
+            .querySelector<HTMLButtonElement>('button[aria-label="Cite"]')!
+            .click(),
+        );
+      }
+      const [paper, childOnly, titleOnly, metadataOnly] =
+        papers.querySelectorAll(
+          scope ? "button[data-zotero-item-id]" : "[data-zotero-preview-zone]",
+        );
+      expect(papers.textContent).not.toContain(ITEM_A.citekey);
+      expect(papers.textContent).not.toContain(ITEM_B.citekey);
+      expect(paper.children).toHaveLength(2);
+      const [title, line] = paper.children;
+      expect(title.textContent).toBe(ITEM_A.title);
+      expect(title.classList).toContain("line-clamp-2");
+      expect(line.localName).toBe(scope ? "span" : "div");
+      expect(line.classList).toContain("justify-between");
+      const [metadata, indicators] = line.children;
+      expect(metadata.textContent).toBe(
+        "Ashish Vaswani et al. · 2017 · NeurIPS",
+      );
+      expect(metadata.classList).toContain("truncate");
+      expect(metadata.classList).toContain("flex-1");
+      expect(indicators.classList).toContain("shrink-0");
+      const [pdf, children] = indicators.children;
+      expect(pdf.getAttribute("role")).toBe("img");
+      expect(pdf.getAttribute("aria-label")).toBe("PDF attached");
+      expect(pdf.getAttribute("title")).toBe("PDF attached");
+      expect(pdf.textContent).toBe("");
+      expect(pdf.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+      expect(children.getAttribute("title")).toBe("2 child items");
+      expect(children.textContent).toBe("2");
+      expect(children.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+      expect(childOnly.children).toHaveLength(2);
+      expect(childOnly.lastElementChild?.firstElementChild?.textContent).toBe(
+        "",
+      );
+      expect(
+        childOnly.querySelector('[title="1 child item"]')?.textContent,
+      ).toBe("1");
+      expect(childOnly.querySelector('[aria-label="PDF attached"]')).toBeNull();
+      expect(titleOnly.children).toHaveLength(1);
+      expect(metadataOnly.lastElementChild?.textContent).toBe("2024");
+      expect(metadataOnly.lastElementChild?.children).toHaveLength(1);
+    }
+    const details = document.querySelector('[data-zotero-card="details"]')!;
+    expect(
+      details.querySelector('[aria-label="Copy citekey"]')?.parentElement
+        ?.textContent,
+    ).toBe(ITEM_A.citekey);
+  });
+
+  it("appends a deduplicated second page without moving the preview or losing checks", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const first = [
+      ITEM_A,
+      ITEM_B,
+      ...Array.from({ length: 98 }, (_, i) => ({
+        ...ITEM_A,
+        key: `K${i}`,
+        title: `Paper ${i}`,
+      })),
+    ];
+    const searchItems = vi.fn(async ({ offset }: { offset?: number } = {}) => ({
+      items: offset
+        ? [ITEM_B, { ...ITEM_A, key: "LAST", title: "Last paper" }]
+        : first,
+      totalResults: 101,
+      hasMore: !offset,
+      effectiveScope: "project" as const,
+    }));
+    useZoteroStore.setState({
+      refreshBrowse: async () => {},
+      searchItems,
+      getItemDetails: async (refs) =>
+        refs.map((ref) => (ref.key === "ITEM_A" ? DETAIL_A : DETAIL_B)),
+    });
+    await act(async () => root.render(<ControlledZoteroDialog />));
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(searchItems).toHaveBeenCalledWith({
+      scopeMode: "project",
+      query: undefined,
+      limit: 100,
+      offset: 0,
+    });
+    const papers = document.querySelector('[data-zotero-card="papers"]')!;
+    const rows = () => papers.querySelectorAll<HTMLElement>('[role="option"]');
+    expect(rows()).toHaveLength(100);
+    await act(async () => rows()[0].querySelector("input")!.click());
+    await act(async () =>
+      rows()[1]
+        .querySelector<HTMLElement>("[data-zotero-preview-zone]")!
+        .click(),
+    );
+    const more = Array.from(papers.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Load more",
+    );
+    expect(papers.textContent).toContain("Showing 100 of 101");
+    await act(async () => more!.click());
+    expect(searchItems).toHaveBeenLastCalledWith({
+      scopeMode: "project",
+      query: undefined,
+      limit: 100,
+      offset: 100,
+    });
+    expect(rows()).toHaveLength(101);
+    expect(rows()[100].textContent).toContain("Last paper");
+    expect(rows()[0].querySelector("input")?.checked).toBe(true);
+    expect(rows()[1].getAttribute("aria-selected")).toBe("true");
+    expect(papers.textContent).toContain("1 / 101 selected");
+    expect(papers.textContent).not.toContain("Load more");
+  });
+
+  it("separates Cite previews from selection, selects only visible papers and resets on scope changes", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const flushSearch = () =>
+      act(async () => {
+        await vi.runOnlyPendingTimersAsync();
+      });
+    const mergeItemsIntoBib = vi.fn(async () => null);
+    useZoteroStore.setState({
+      mergeItemsIntoBib,
+      refreshBrowse: vi.fn(async () => {}),
+      searchItems: async ({ query } = {}) => {
+        const scoped =
+          useZoteroStore.getState().projectConfig?.scope.mode === "custom";
+        const items = (scoped ? [ITEM_B] : [ITEM_A, ITEM_B]).filter(
+          (item) => !query || item.title.includes(query),
+        );
+        return { items, totalResults: items.length, effectiveScope: "project" };
+      },
+      getItemDetails: async (refs) =>
+        refs.map((ref) => (ref.key === "ITEM_A" ? DETAIL_A : DETAIL_B)),
+    });
+    await act(async () => {
+      root.render(<ControlledZoteroDialog />);
+    });
+    const papers = document.querySelector('[data-zotero-card="papers"]')!;
+    const details = document.querySelector('[data-zotero-card="details"]')!;
+    const selectAll = papers.querySelector<HTMLButtonElement>(
+      'button[role="checkbox"]',
+    )!;
+    const list = papers.querySelector<HTMLElement>('[role="listbox"]')!;
+    const clearButton = () =>
+      selectAll.parentElement!.querySelector<HTMLButtonElement>(
+        ":scope > button:not([role])",
+      );
+    const expectSelection = (state: string, count: string) => {
+      expect(selectAll.getAttribute("aria-checked")).toBe(state);
+      expect(selectAll.lastElementChild?.textContent).toBe(count);
+    };
+    expect(selectAll.textContent).toContain("Select All");
+    await flushSearch();
+    expectSelection("false", "0 / 2 selected");
+    await act(async () => selectAll.click());
+    expectSelection("true", "2 / 2 selected");
+    expect(clearButton()).toBeNull();
+    await act(async () => selectAll.click());
+    expectSelection("false", "0 / 2 selected");
+
+    const [rowA, rowB] = list.querySelectorAll<HTMLElement>('[role="option"]');
+    const checkA = rowA.querySelector("input")!;
+    const checkB = rowB.querySelector("input")!;
+    const previewB = rowB.querySelector<HTMLElement>(
+      "[data-zotero-preview-zone]",
+    )!;
+    const selectA = rowA.querySelector<HTMLElement>(
+      "[data-zotero-select-zone]",
+    )!;
+    expect(selectA.className).not.toContain("hover:bg-foreground");
+    const expectPreview = (row: HTMLElement, title: string) => {
+      expect(row.getAttribute("aria-selected")).toBe("true");
+      expect(details.querySelector("h3")?.textContent).toBe(title);
+    };
+
+    await act(async () => previewB.click());
+    expectPreview(rowB, ITEM_B.title);
+    expect(checkB.checked).toBe(false);
+    expectSelection("false", "0 / 2 selected");
+
+    await act(async () => selectA.click());
+    expectPreview(rowA, ITEM_A.title);
+    expect(checkA.checked).toBe(true);
+    expectSelection("mixed", "1 / 2 selected");
+
+    await act(async () => previewB.click());
+    expectPreview(rowB, ITEM_B.title);
+    expect(checkA.checked).toBe(true);
+    expect(checkB.checked).toBe(false);
+    expectSelection("mixed", "1 / 2 selected");
+
+    await act(async () => selectA.click());
+    expect(checkA.checked).toBe(false);
+    expectSelection("false", "0 / 2 selected");
+    await act(async () => previewB.click());
+    await act(async () => checkA.click());
+    expectPreview(rowA, ITEM_A.title);
+    expect(checkA.checked).toBe(true);
+    expectSelection("mixed", "1 / 2 selected");
+    await act(async () => selectAll.click());
+    expectSelection("true", "2 / 2 selected");
+
+    const press = (key: string) =>
+      act(async () => {
+        list.focus();
+        list.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true }),
+        );
+      });
+    await press("ArrowDown");
+    expect(details.querySelector("h3")?.textContent).toBe(ITEM_B.title);
+    expectSelection("true", "2 / 2 selected");
+    await press("ArrowUp");
+    expect(details.querySelector("h3")?.textContent).toBe(ITEM_A.title);
+    expectSelection("true", "2 / 2 selected");
+    await press(" ");
+    expectSelection("mixed", "1 / 2 selected");
+
+    // Filtering hides B. Bulk changes to A must leave B selected.
+    const search = papers.querySelector(
+      'input[aria-label="Search Zotero references"]',
+    )!;
+    const filterPapers = async (query: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )?.set?.call(search, query);
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await flushSearch();
+    };
+    const expectTargets = async (...items: ZoteroItemSummary[]) => {
+      mergeItemsIntoBib.mockClear();
+      await press("Enter");
+      if (!items.length) {
+        expect(mergeItemsIntoBib).not.toHaveBeenCalled();
+        return;
+      }
+      expect(mergeItemsIntoBib).toHaveBeenCalledWith(
+        items.map(({ libraryId, key }) => ({ libraryId, key })),
+      );
+    };
+    await filterPapers("Attention");
+    expectSelection("false", "1 selected · 0 / 1 shown");
+    expect(clearButton()?.textContent).toBe("Clear");
+    await expectTargets(ITEM_B);
+    await act(async () => selectAll.click());
+    expectSelection("true", "2 selected · 1 / 1 shown");
+    expect(clearButton()?.textContent).toBe("Clear");
+    await expectTargets(ITEM_B, ITEM_A);
+    await act(async () => selectAll.click());
+    expectSelection("false", "1 selected · 0 / 1 shown");
+    await expectTargets(ITEM_B);
+
+    await act(async () => checkA.click());
+    expectSelection("true", "2 selected · 1 / 1 shown");
+    await act(async () => clearButton()!.click());
+    expectSelection("false", "0 / 1 selected");
+    expect(clearButton()).toBeNull();
+    expect(checkA.checked).toBe(false);
+    await expectTargets(ITEM_A);
+
+    await act(async () => checkA.click());
+    await filterPapers("Missing");
+    expectSelection("false", "1 selected · 0 / 0 shown");
+    expect(selectAll.disabled).toBe(true);
+    expect(clearButton()?.disabled).toBe(false);
+    await act(async () => clearButton()!.click());
+    expectSelection("false", "0 / 0 selected");
+    expect(clearButton()).toBeNull();
+    await expectTargets();
+    await act(async () =>
+      papers
+        .querySelector<HTMLButtonElement>('[aria-label="Clear search"]')!
+        .click(),
+    );
+    await flushSearch();
+    expect(document.activeElement).toBe(search);
+    expectSelection("false", "0 / 2 selected");
+    await act(async () => selectAll.click());
+
+    await act(async () => {
+      useZoteroStore.setState({
+        projectConfig: makeConfig({
+          scope: {
+            mode: "custom",
+            libraries: ["group:9"],
+            collections: [],
+            tags: [],
+          },
+        }),
+      });
+    });
+    await flushSearch();
+    expectSelection("false", "0 / 1 selected");
+    await expectTargets(ITEM_B);
+  });
+
+  async function clickUndo() {
+    const options = vi.mocked(toast.success).mock.lastCall?.[1];
+    expect(options?.classNames?.actionButton).toBe("pointer-events-auto");
+    const action = options?.action;
+    if (!action || typeof action !== "object" || !("onClick" in action)) {
+      throw new Error("Expected a Sonner action");
+    }
+    const host = document.createElement("div");
+    const toastRoot = createRoot(host);
+    act(() =>
+      toastRoot.render(
+        <button type="button" onClick={action.onClick}>
+          {action.label}
+        </button>,
+      ),
+    );
+    const button = host.querySelector("button")!;
+    expect(button.textContent).toBe("Undo");
+    await act(async () => button.click());
+    act(() => toastRoot.unmount());
+  }
+
+  async function openBibMenu() {
+    const trigger = document.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Choose target .bib file"]',
+    )!;
+    expect(trigger.disabled).toBe(false);
+    await act(async () => {
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+    expect(menu.textContent).toContain("Target .bib");
+    return menu;
+  }
+
+  it("allows target selection without results and flags only mismatched TeX links", async () => {
+    const longName = "a-very-long-name-for-a-project-bibliography.bib";
+    const longPath = `bib/${longName}`;
+    useDocumentStore.setState({
+      files: [
+        makeFile("main.tex", "\\bibliography{REFERENCES, bib/new}"),
+        makeFile("nested/other.tex", "\\addbibresource{bib/New.bib}"),
+        makeFile("z/Z.bib"),
+        makeFile("references.bib"),
+        makeFile(longPath),
+        makeFile("Other.bib"),
+      ],
+    });
+    const setTargetBibPath = vi.fn(async (targetBibPath: string | null) => {
+      useZoteroStore.setState({ projectConfig: makeConfig({ targetBibPath }) });
+    });
+    useZoteroStore.setState({
+      setTargetBibPath,
+      refreshBrowse: vi.fn(async () => {}),
+      searchItems: async () => ({
+        items: [],
+        totalResults: 0,
+        effectiveScope: "project",
+      }),
+    });
+    await act(async () => root.render(<ControlledZoteroDialog />));
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        "No papers match this scope.",
+      ),
+    );
+    const add = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Add to bibliography"] button',
+    )!;
+    expect(add.disabled).toBe(true);
+    const menu = await openBibMenu();
+    expect(menu.querySelector("input, form, button")).toBeNull();
+    expect(menu.textContent).not.toContain("Reset to automatic target");
+    expect(menu.textContent).not.toContain("Not included");
+    expect(menu.textContent).not.toContain("Not linked in .tex");
+    const rows = Array.from(
+      menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    );
+    expect(
+      rows.map((row) => row.querySelector(".font-mono")?.textContent),
+    ).toEqual(["Other.bib", "references.bib", longPath, "z/Z.bib"]);
+    expect(rows[1].getAttribute("aria-checked")).toBe("true");
+    expect(rows[1].querySelector('[title="main.tex"]')?.textContent).toBe(
+      "in main.tex",
+    );
+    await act(async () => rows[2].click());
+    expect(setTargetBibPath).toHaveBeenCalledWith(longPath);
+    expect(add.textContent).toBe(`Add to ${longName}`);
+    const label = add.querySelector(":scope > span.inline-flex")!;
+    const prefix = label.firstElementChild!;
+    const filename = label.lastElementChild!;
+    expect(prefix.textContent).toBe("Add to ");
+    expect(prefix.classList).toContain("whitespace-pre");
+    expect(prefix.classList).toContain("shrink-0");
+    expect(filename.classList).toContain("truncate");
+    expect(filename.classList).toContain("max-w-[160px]");
+    expect(filename.getAttribute("title")).toBe(longPath);
+    const changedMenu = await openBibMenu();
+    expect(changedMenu.textContent).toContain("Not linked in .tex");
+    await act(async () => {
+      useZoteroStore.setState({
+        projectConfig: makeConfig({ targetBibPath: "bib/new.bib" }),
+      });
+    });
+    const newRow = changedMenu.querySelector('[aria-checked="true"]')!;
+    expect(newRow.querySelector(".font-mono")?.textContent).toBe("bib/new.bib");
+    expect(
+      newRow.querySelector(".font-mono")?.nextElementSibling?.textContent,
+    ).toBe("new");
+    const sources = newRow.querySelector<HTMLElement>(
+      '[title*="nested/other.tex"]',
+    );
+    expect(sources?.title).toBe("main.tex\nnested/other.tex");
+    expect(sources?.textContent).toBe("in main.tex +1");
+    expect(changedMenu.textContent).not.toContain("Not linked in .tex");
+  });
+
+  it("marks an automatic target as new without a warning, then creates and removes it via Undo", async ({
+    onTestFinished,
+  }) => {
+    const path = "/proj/references.bib";
+    const create = vi
+      .spyOn(projectFiles, "createFileOnDisk")
+      .mockResolvedValue(path);
+    const read = vi
+      .spyOn(projectFiles, "readTexFileContent")
+      .mockResolvedValue(DETAIL_A.bibtex);
+    const remove = vi
+      .spyOn(projectFiles, "deleteFileFromDisk")
+      .mockResolvedValue();
+    onTestFinished(() => {
+      create.mockRestore();
+      read.mockRestore();
+      remove.mockRestore();
+    });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "zotero_prepare_bib_merge")
+        return {
+          mergedBibtex: DETAIL_A.bibtex,
+          addedCount: 1,
+          updatedCount: 0,
+          unchangedCount: 0,
+          totalItems: 1,
+          citekeys: [ITEM_A.citekey],
+          itemKeyMap: {},
+        };
+      if (
+        command === "zotero_record_sync" ||
+        command === "zotero_set_project_config"
+      )
+        return makeConfig();
+      return null;
+    });
+    useDocumentStore.setState({ files: [makeFile("main.tex")] });
+    useZoteroStore.setState({
+      refreshBrowse: async () => {},
+      searchItems: async () => ({
+        items: [ITEM_A],
+        totalResults: 1,
+        effectiveScope: "project",
+      }),
+      getItemDetails: async () => [DETAIL_A],
+    });
+    await act(async () => root.render(<ControlledZoteroDialog />));
+    const add = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Add to bibliography"] button',
+    )!;
+    await vi.waitFor(() => expect(add.disabled).toBe(false));
+    const menu = await openBibMenu();
+    const row = menu.querySelector<HTMLElement>('[role="menuitemradio"]')!;
+    expect(row.querySelector(".font-mono")?.textContent).toBe("references.bib");
+    expect(row.lastElementChild?.textContent).toBe("new");
+    expect(menu.textContent).not.toContain("Not linked in .tex");
+    await act(async () => row.click());
+    await act(async () => add.click());
+    expect(create).toHaveBeenCalledWith(
+      "/proj",
+      "references.bib",
+      DETAIL_A.bibtex,
+    );
+    expect(useDocumentStore.getState().files).toHaveLength(2);
+    expect(toast.success).toHaveBeenCalledWith(
+      "Created references.bib · 1 added",
+      expect.anything(),
+    );
+    await clickUndo();
+    expect(remove).toHaveBeenCalledWith(path);
+    expect(
+      useDocumentStore.getState().files.map((file) => file.relativePath),
+    ).toEqual(["main.tex"]);
+    expect(toast.success).toHaveBeenCalledWith("Removed references.bib");
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+
+  it("switches tabs, refreshes, changes the target, adds papers with Undo and attaches them to chat", async () => {
     const searchItems = vi.fn(async () => ({
       items: [ITEM_A, ITEM_B],
       totalResults: 2,
-      effectiveScope: "all" as const,
+      effectiveScope: "project" as const,
     }));
     const getItemDetails = vi.fn(async (refs: { key: string }[]) =>
       refs.map((ref) => (ref.key === "ITEM_A" ? DETAIL_A : DETAIL_B)),
     );
+    const undo = vi.fn(async () => true);
     const mergeItemsIntoBib = vi.fn(
-      async (): Promise<ZoteroBibMergeResponse> => ({
+      async (): Promise<ZoteroBibMergeOutcome> => ({
+        targetBibPath: "bib/custom.bib",
+        created: false,
+        changed: true,
+        undo,
         mergedBibtex: "@inproceedings{vaswani2017}\n@article{su2021roformer}\n",
         citekeys: ["vaswani2017", "su2021roformer"],
         addedCount: 2,
@@ -475,6 +1653,15 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
         },
       }),
     );
+    const setTargetBibPath = vi.fn(async (targetBibPath: string | null) => {
+      useZoteroStore.setState((state) => ({
+        projectConfig: state.projectConfig
+          ? { ...state.projectConfig, targetBibPath }
+          : null,
+      }));
+    });
+    const refreshStatus = vi.fn(async () => CONNECTED_STATUS);
+    const refreshBrowse = vi.fn(async () => {});
 
     const addPendingAttachment = vi.fn();
     const requestDrawerOpen = vi.fn();
@@ -489,26 +1676,28 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
       searchItems,
       getItemDetails,
       mergeItemsIntoBib,
+      setTargetBibPath,
+      refreshStatus,
+      refreshBrowse,
     });
 
-    const onOpenChange = vi.fn();
-    const insertedEvents: Array<{ text: string; inserted?: boolean }> = [];
-    const onInsert = (event: Event) => {
-      const detail = (
-        event as CustomEvent<{ text: string; inserted?: boolean }>
-      ).detail;
-      detail.inserted = true;
-      insertedEvents.push(detail);
-    };
+    const onOpenChangeSpy = vi.fn();
+    useDocumentStore.setState({
+      files: [
+        makeFile("main.tex"),
+        makeFile("references.bib"),
+        makeFile("bib/custom.bib"),
+      ],
+    });
+    const onInsert = vi.fn();
     window.addEventListener("catalex-insert-editor-text", onInsert);
 
     try {
       await act(async () => {
         root.render(
-          <ZoteroQuickCiteDialog
-            open={true}
-            onOpenChange={onOpenChange}
-            onOpenApiKeyDialog={vi.fn()}
+          <ControlledZoteroDialog
+            initialTab="cite"
+            onOpenChangeSpy={onOpenChangeSpy}
           />,
         );
       });
@@ -519,6 +1708,134 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
         );
         expect(document.body.textContent).toContain("Cite in introduction");
       });
+
+      expect(searchItems).toHaveBeenCalledWith(
+        expect.objectContaining({ scopeMode: "project" }),
+      );
+
+      // Zero duplicate FilterIcon scope button on Cite; switch to Scope and back via header ButtonGroup
+      expect(
+        document.body.querySelector('button[aria-label^="Edit Zotero scope:"]'),
+      ).toBeNull();
+      expect(
+        document.body
+          .querySelector('[data-slot="dialog-title"]')
+          ?.textContent?.trim(),
+      ).toBe("Cite references");
+      const scopeTab = Array.from(
+        document.body.querySelectorAll(
+          '[data-slot="button-group"][aria-label="Zotero views"] button',
+        ),
+      ).find((btn) => btn.textContent?.trim() === "Scope") as
+        | HTMLButtonElement
+        | undefined;
+      expect(scopeTab).toBeDefined();
+      await act(async () => {
+        scopeTab?.click();
+      });
+      expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+      expect(
+        document.body
+          .querySelector('[data-slot="dialog-title"]')
+          ?.textContent?.trim(),
+      ).toBe("Project scope");
+      expect(
+        (
+          document.body.querySelector(
+            "[data-zotero-stage-track]",
+          ) as HTMLElement | null
+        )?.dataset.activeTab,
+      ).toBe("scope");
+
+      // Switch back to Cite via header ButtonGroup
+      const citeTab = Array.from(
+        document.body.querySelectorAll(
+          '[data-slot="button-group"][aria-label="Zotero views"] button',
+        ),
+      ).find((btn) => btn.textContent?.trim() === "Cite") as
+        | HTMLButtonElement
+        | undefined;
+      expect(citeTab).toBeDefined();
+      await act(async () => {
+        citeTab?.click();
+      });
+      expect(
+        document.body
+          .querySelector('[data-slot="dialog-title"]')
+          ?.textContent?.trim(),
+      ).toBe("Cite references");
+      expect(
+        (
+          document.body.querySelector(
+            "[data-zotero-stage-track]",
+          ) as HTMLElement | null
+        )?.dataset.activeTab,
+      ).toBe("cite");
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain(
+          "Attention Is All You Need",
+        );
+      });
+
+      // Shared footer Refresh button clears detail cache, refreshes status + browse, and re-runs search + detail fetch
+      const initialSearchCalls = searchItems.mock.calls.length;
+      const initialDetailCalls = getItemDetails.mock.calls.length;
+      const refreshBtn = document.body.querySelector(
+        'button[aria-label="Refresh from Zotero"]',
+      ) as HTMLButtonElement | null;
+      expect(refreshBtn).not.toBeNull();
+      await act(async () => {
+        refreshBtn?.click();
+      });
+      await vi.waitFor(() => {
+        expect(refreshStatus).toHaveBeenCalledTimes(1);
+        expect(refreshBrowse).toHaveBeenCalled();
+        expect(searchItems.mock.calls.length).toBeGreaterThan(
+          initialSearchCalls,
+        );
+        expect(getItemDetails.mock.calls.length).toBeGreaterThan(
+          initialDetailCalls,
+        );
+      });
+
+      const menu = await openBibMenu();
+      const custom = Array.from(
+        menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+      ).find((row) => row.textContent === "bib/custom.bib")!;
+      await act(async () => custom.click());
+      expect(setTargetBibPath).toHaveBeenCalledWith("bib/custom.bib");
+
+      const footerButton = (label: string) =>
+        Array.from(
+          document.querySelectorAll<HTMLButtonElement>(
+            '[data-slot="dialog-footer"] button',
+          ),
+        ).find((btn) => btn.textContent?.trim() === label)!;
+      const zoteroPill = () =>
+        document.querySelector<HTMLButtonElement>(
+          '[data-zotero-card="details"] [data-hint-content^="Open in Zotero"]',
+        )!;
+      expect(zoteroPill().textContent).toBe("Zotero");
+      expect(zoteroPill().dataset.hintContent).toBe("Open in Zotero Desktop");
+      await act(async () => zoteroPill().click());
+      expect(openExternal).toHaveBeenCalledWith(
+        "zotero://select/library/items/ITEM_A",
+      );
+      await act(async () =>
+        useZoteroStore.setState({
+          status: {
+            ...CONNECTED_STATUS,
+            localAvailable: false,
+            activeTransport: "web",
+            webUsername: "alice",
+          },
+        }),
+      );
+      expect(zoteroPill().dataset.hintContent).toBe("Open in Zotero Web");
+      await act(async () => zoteroPill().click());
+      expect(openExternal).toHaveBeenCalledWith(
+        "https://www.zotero.org/alice/items/ITEM_A",
+      );
 
       // Click PDF highlight to open zotero://open-pdf/...
       const highlightBtn = Array.from(
@@ -551,9 +1868,35 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
         checkB?.click();
       });
 
-      expect(document.body.textContent).toContain(
-        "\\cite{vaswani2017,su2021roformer}",
+      const addButton = footerButton("Add 2 to custom.bib");
+      expect(addButton.dataset.variant).toBe("default");
+      const trigger = document.querySelector<HTMLButtonElement>(
+        '[aria-label="Choose target .bib file (bib/custom.bib)"]',
+      )!;
+      await act(async () => useZoteroStore.setState({ isSyncing: true }));
+      expect(addButton.disabled).toBe(true);
+      expect(addButton.querySelector(".animate-spin")).not.toBeNull();
+      expect(trigger.disabled).toBe(true);
+      await act(async () => useZoteroStore.setState({ isSyncing: false }));
+      await act(async () => addButton.click());
+      expect(mergeItemsIntoBib).toHaveBeenCalledWith([
+        { libraryId: "user", key: "ITEM_A" },
+        { libraryId: "group:9", key: "ITEM_B" },
+      ]);
+      expect(onInsert).not.toHaveBeenCalled();
+      expect(onOpenChangeSpy).not.toHaveBeenCalled();
+      undo.mockResolvedValueOnce(false);
+      await clickUndo();
+      expect(toast.info).toHaveBeenCalledWith(
+        "bib/custom.bib was modified — use Rewind to restore",
       );
+      expect(
+        document.body.querySelector('[data-slot="dialog-title"]')
+          ?.nextElementSibling?.textContent,
+      ).toBe("All Zotero");
+      expect(
+        document.body.querySelector('[data-slot="dialog-footer"]')?.textContent,
+      ).not.toContain("Clear");
 
       // Attach both selected items to chat
       const attachBtn = Array.from(
@@ -589,29 +1932,55 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
         }),
       );
       expect(requestDrawerOpen).toHaveBeenCalledTimes(1);
-      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(onOpenChangeSpy).toHaveBeenCalledWith(false);
 
-      // Insert \cite{vaswani2017,su2021roformer}
-      onOpenChange.mockClear();
-      const insertBtn = Array.from(
-        document.body.querySelectorAll("button"),
-      ).find((btn) => btn.textContent?.trim() === "Insert \\cite");
-      expect(insertBtn).toBeDefined();
+      // Reopen via Cmd+Shift+K and use Enter in the search field.
+      onOpenChangeSpy.mockClear();
       await act(async () => {
-        insertBtn?.click();
+        window.dispatchEvent(new CustomEvent("catalex-open-zotero-quick-cite"));
+      });
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain(
+          "Attention Is All You Need",
+        );
       });
 
-      expect(mergeItemsIntoBib).toHaveBeenCalledWith([
+      const checkA2 = document.body.querySelector(
+        'input[aria-label="Select Attention Is All You Need"]',
+      ) as HTMLInputElement | null;
+      const checkB2 = document.body.querySelector(
+        'input[aria-label="Select RoFormer: Enhanced Transformer with Rotary Position Embedding"]',
+      ) as HTMLInputElement | null;
+      await act(async () => {
+        checkA2?.click();
+        checkB2?.click();
+      });
+
+      const search = document.querySelector<HTMLInputElement>(
+        'input[aria-label="Search Zotero references"]',
+      )!;
+      await act(async () => {
+        search.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+        );
+      });
+      expect(mergeItemsIntoBib).toHaveBeenCalledTimes(2);
+      expect(mergeItemsIntoBib).toHaveBeenLastCalledWith([
         { libraryId: "user", key: "ITEM_A" },
         { libraryId: "group:9", key: "ITEM_B" },
       ]);
-      expect(insertedEvents).toEqual([
-        { text: "\\cite{vaswani2017,su2021roformer}", inserted: true },
-      ]);
       expect(toast.success).toHaveBeenCalledWith(
-        "Inserted \\cite{vaswani2017,su2021roformer} · synced references.bib",
+        "Synced bib/custom.bib · 2 added",
+        expect.objectContaining({
+          action: expect.objectContaining({ label: "Undo" }),
+        }),
       );
-      expect(onOpenChange).toHaveBeenCalledWith(false);
+      await clickUndo();
+      expect(undo).toHaveBeenCalledTimes(2);
+      expect(toast.success).toHaveBeenCalledWith("Restored bib/custom.bib");
+      expect(onInsert).not.toHaveBeenCalled();
+      expect(onOpenChangeSpy).not.toHaveBeenCalledWith(false);
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     } finally {
       window.removeEventListener("catalex-insert-editor-text", onInsert);
       useAgentChatStore.setState({
@@ -621,7 +1990,7 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
     }
   });
 
-  it("keeps Quick Cite open on merge error and shows 1-click Enable prompt when Zotero is OFF", async () => {
+  it("keeps ZoteroDialog open on merge error and shows 1-click Enable prompt when Zotero is OFF", async () => {
     const mergeItemsIntoBib = vi.fn(async () => {
       useZoteroStore.setState({
         error: "Cannot update .bib while a Git operation is running.",
@@ -632,17 +2001,20 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
       searchItems: vi.fn(async () => ({
         items: [ITEM_A],
         totalResults: 1,
-        effectiveScope: "all" as const,
+        effectiveScope: "project" as const,
       })),
       getItemDetails: vi.fn(async () => [DETAIL_A]),
       mergeItemsIntoBib,
+      refreshBrowse: vi.fn(async () => {}),
     });
 
     const onOpenChange = vi.fn();
     await act(async () => {
       root.render(
-        <ZoteroQuickCiteDialog
+        <ZoteroDialog
           open={true}
+          activeTab="cite"
+          onTabChange={vi.fn()}
           onOpenChange={onOpenChange}
           onOpenApiKeyDialog={vi.fn()}
         />,
@@ -653,11 +2025,11 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
       expect(document.body.textContent).toContain("Attention Is All You Need");
     });
 
-    const insertBtn = Array.from(document.body.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.trim() === "Insert \\cite",
+    const addBtn = Array.from(document.body.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Add to references.bib",
     );
     await act(async () => {
-      insertBtn?.click();
+      addBtn?.click();
     });
 
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
@@ -665,7 +2037,7 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
       "Cannot update .bib while a Git operation is running.",
     );
 
-    // OFF state inside Quick Cite shows 1-click enable button
+    // OFF state inside ZoteroDialog keeps native DialogHeader/DialogTitle/Close and shows 1-click enable button
     const setProjectEnabled = vi.fn(async () => {});
     await act(async () => {
       useZoteroStore.setState({
@@ -674,27 +2046,44 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
       });
     });
 
+    const offTitle = document.body.querySelector('[data-slot="dialog-title"]');
+    expect(offTitle?.textContent?.trim()).toBe("Zotero");
+    expect(offTitle?.className).not.toContain("sr-only");
+    expect(
+      document.body.querySelector('button[aria-label="Close"]'),
+    ).not.toBeNull();
+    expect(
+      document.body.querySelector(
+        '[data-slot="button-group"][aria-label="Zotero views"]',
+      ),
+    ).toBeNull();
+    expect(
+      document.body.querySelector('button[aria-label="Refresh from Zotero"]'),
+    ).toBeNull();
+
     const enableBtn = Array.from(document.body.querySelectorAll("button")).find(
       (btn) => btn.textContent?.trim() === "Enable Zotero for this project",
     );
     expect(enableBtn).toBeDefined();
+    expect(enableBtn?.getAttribute("data-size")).toBe("sm");
     await act(async () => {
       enableBtn?.click();
     });
     expect(setProjectEnabled).toHaveBeenCalledWith(true);
   });
 
-  it("guards against stale detail responses during rapid item navigation and offers Search all Zotero on empty scope", async () => {
+  it("shows empty scoped state cleanly, re-searches immediately when scope changes, and guards against stale detail responses", async () => {
     let resolveFirst: ((value: ZoteroItemDetail[]) => void) | null = null;
-    const searchItems = vi.fn(async (req?: { scopeMode?: string }) =>
-      req?.scopeMode === "project"
+    const searchItems = vi.fn(async () => {
+      const scope = useZoteroStore.getState().projectConfig?.scope;
+      return scope?.mode === "custom"
         ? { items: [], totalResults: 0, effectiveScope: "project" as const }
         : {
             items: [ITEM_A, ITEM_B],
             totalResults: 2,
-            effectiveScope: "all" as const,
-          },
-    );
+            effectiveScope: "project" as const,
+          };
+    });
     const getItemDetails = vi.fn((refs: { key: string }[]) => {
       if (refs[0]?.key === "ITEM_A") {
         return new Promise<ZoteroItemDetail[]>((resolve) => {
@@ -716,44 +2105,55 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
       }),
       searchItems,
       getItemDetails,
+      refreshBrowse: vi.fn(async () => {}),
     });
 
+    const onTabChange = vi.fn();
     await act(async () => {
       root.render(
-        <ZoteroQuickCiteDialog
+        <ZoteroDialog
           open={true}
+          activeTab="cite"
+          onTabChange={onTabChange}
           onOpenChange={vi.fn()}
           onOpenApiKeyDialog={vi.fn()}
         />,
       );
     });
 
-    // Starts in project scope -> empty state with 1-click "Search all Zotero" button
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain(
-        "No matches in project scope.",
+        "No papers match this scope.",
       );
     });
-    const searchAllBtn = Array.from(
-      document.body.querySelectorAll("button"),
-    ).find((btn) => btn.textContent?.trim() === "Search all Zotero");
-    expect(searchAllBtn).toBeDefined();
 
+    const selectAll = document.querySelector<HTMLButtonElement>(
+      '[data-zotero-card="papers"] button[role="checkbox"]',
+    );
+    expect(selectAll?.disabled).toBe(true);
+    expect(selectAll?.textContent).toContain("0 / 0 selected");
+
+    // Updating project scope immediately triggers a fresh search
     await act(async () => {
-      searchAllBtn?.click();
+      useZoteroStore.setState({
+        projectConfig: makeConfig({
+          enabled: true,
+          scope: { mode: "all", libraries: [], collections: [], tags: [] },
+        }),
+      });
     });
 
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain("Attention Is All You Need");
     });
 
-    // Quickly select Item B before Item A's slow detail request resolves
-    const rowB = document.body.querySelector(
-      '[data-zotero-item-id="group:9:ITEM_B"]',
-    ) as HTMLElement | null;
-    expect(rowB).not.toBeNull();
+    // Preview Item B before Item A's slow detail request resolves.
+    const previewB = document.body.querySelector<HTMLElement>(
+      '[data-zotero-item-id="group:9:ITEM_B"] [data-zotero-preview-zone]',
+    );
+    expect(previewB).not.toBeNull();
     await act(async () => {
-      rowB?.click();
+      previewB?.click();
     });
 
     await vi.waitFor(() => {
@@ -774,7 +2174,64 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
     );
   });
 
-  it("toggles Zotero ON and OFF in 1 click from the Sidebar header and expands/collapses the section", async () => {
+  it("closes Zotero, hides its section and ignores quick cite while the extension is off", async () => {
+    useZoteroStore.setState({
+      status: CONNECTED_STATUS,
+      projectConfig: makeConfig({ enabled: true }),
+      refreshBrowse: vi.fn(async () => {}),
+      searchItems: vi.fn(async () => ({
+        items: [],
+        totalResults: 0,
+        effectiveScope: "project" as const,
+      })),
+    });
+    await act(async () => {
+      root.render(<Sidebar disableInteractiveIntegrations />);
+    });
+    const toggle = (name: string) =>
+      container.querySelector<HTMLButtonElement>(
+        `[data-sidebar-toggle="${name}"]`,
+      );
+    for (const name of ["zotero", "outline", "files"]) {
+      await act(async () => toggle(name)?.click());
+    }
+    expect(toggle("files")?.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle("outline")?.getAttribute("aria-expanded")).toBe("false");
+    const quickCite = async () => {
+      window.dispatchEvent(new CustomEvent("catalex-open-zotero-quick-cite"));
+    };
+    const section = () =>
+      container.querySelector('[data-sidebar-section="zotero"]');
+    const dialog = () => document.body.querySelector('[role="dialog"]');
+    await act(quickCite);
+    expect(dialog()).not.toBeNull();
+    await act(async () => {
+      useZoteroStore.setState({
+        status: {
+          ...CONNECTED_STATUS,
+          extensionEnabled: false,
+          connected: false,
+          activeTransport: "none",
+          localStatus: "not_running",
+          localAvailable: false,
+          bbtAvailable: false,
+        },
+      });
+    });
+    expect(section()).toBeNull();
+    expect(toggle("files")?.getAttribute("aria-expanded")).toBe("true");
+    expect(dialog()).toBeNull();
+    await act(quickCite);
+    expect(dialog()).toBeNull();
+    await act(async () => {
+      useZoteroStore.setState({ status: CONNECTED_STATUS });
+    });
+    expect(section()).not.toBeNull();
+    await act(quickCite);
+    expect(dialog()).not.toBeNull();
+  });
+
+  it("wires Sidebar 4-row Zotero section, Manage button, and Cmd+Shift+K to Settings and the unified 2-tab ZoteroDialog", async () => {
     const setProjectEnabled = vi.fn(async (enabled: boolean) => {
       useZoteroStore.setState((state) => ({
         projectConfig: state.projectConfig
@@ -782,9 +2239,17 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
           : makeConfig({ enabled }),
       }));
     });
+    useSettingsStore.setState({ displayComments: true });
     useZoteroStore.setState({
       projectConfig: makeConfig({ enabled: false }),
       setProjectEnabled,
+      refreshBrowse: vi.fn(async () => {}),
+      searchItems: vi.fn(async () => ({
+        items: [ITEM_A],
+        totalResults: 1,
+        effectiveScope: "project" as const,
+      })),
+      getItemDetails: vi.fn(async () => [DETAIL_A]),
     });
 
     await act(async () => {
@@ -794,34 +2259,224 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
     const zoteroSection = container.querySelector(
       '[data-sidebar-section="zotero"]',
     );
+    const commentsSection = container.querySelector(
+      '[data-sidebar-section="comment-visibility"]',
+    );
     expect(zoteroSection).not.toBeNull();
+    expect(commentsSection).not.toBeNull();
+
+    const zoteroHeader = zoteroSection?.querySelector("[data-sidebar-header]");
+    const commentsHeader = commentsSection?.querySelector(
+      "[data-sidebar-header]",
+    );
+    expect(
+      zoteroHeader
+        ?.querySelector("[data-sidebar-indicator]")
+        ?.getAttribute("data-sidebar-indicator"),
+    ).toBe("inactive");
+    expect(
+      commentsHeader
+        ?.querySelector("[data-sidebar-indicator]")
+        ?.getAttribute("data-sidebar-indicator"),
+    ).toBe("active");
+
+    // Zotero header must NOT contain a switch OR a gear settings menu button
+    expect(zoteroHeader?.querySelector('button[role="switch"]')).toBeNull();
+    expect(
+      zoteroHeader?.querySelector('button[aria-label="Zotero settings"]'),
+    ).toBeNull();
+
+    // Expand Zotero while OFF -> keeps all 4 rows visible with Scope & Cite disabled
     const headerToggle = zoteroSection?.querySelector(
       '[data-sidebar-toggle="zotero"]',
     ) as HTMLButtonElement | null;
-    const enableSwitch = zoteroSection?.querySelector(
-      'button[role="switch"]',
-    ) as HTMLButtonElement | null;
     expect(headerToggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(enableSwitch?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => {
+      headerToggle?.click();
+    });
+    expect(headerToggle?.getAttribute("aria-expanded")).toBe("true");
 
-    // 1-click ON -> calls setProjectEnabled(true) AND expands Zotero section
+    const enableSwitch = zoteroSection?.querySelector(
+      '[data-sidebar-body] button[role="switch"]',
+    ) as HTMLButtonElement | null;
+    expect(enableSwitch?.getAttribute("aria-checked")).toBe("false");
+    expect(
+      zoteroSection?.querySelectorAll("[data-sidebar-body] [data-sidebar-row]")
+        .length,
+    ).toBe(4);
+    expect(
+      (
+        zoteroSection?.querySelector(
+          'button[aria-label^="Zotero scope:"]',
+        ) as HTMLButtonElement | null
+      )?.disabled,
+    ).toBe(true);
+
+    // Clicking Manage in Row 4 opens Settings -> Zotero directly
+    const manageBtn = Array.from(
+      zoteroSection?.querySelectorAll("button") ?? [],
+    ).find((btn) => btn.textContent?.trim() === "Manage");
+    expect(manageBtn).toBeDefined();
+    await act(async () => {
+      manageBtn?.click();
+    });
+    expect(invoke).toHaveBeenCalledWith("open_settings_window", {
+      section: "zotero",
+    });
+
+    // Toggle Zotero ON inside body -> indicator turns active, all 4 rows stay visible and enabled
     await act(async () => {
       enableSwitch?.click();
     });
     expect(setProjectEnabled).toHaveBeenCalledWith(true);
-    expect(headerToggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(enableSwitch?.getAttribute("aria-checked")).toBe("true");
+    expect(
+      zoteroHeader
+        ?.querySelector("[data-sidebar-indicator]")
+        ?.getAttribute("data-sidebar-indicator"),
+    ).toBe("active");
+    expect(
+      zoteroSection?.querySelectorAll("[data-sidebar-body] [data-sidebar-row]")
+        .length,
+    ).toBe(4);
 
-    // 1-click OFF -> calls setProjectEnabled(false) AND collapses Zotero section
+    // Clicking Scope row opens ZoteroDialog focused on Scope tab with live Matching papers
+    const scopeRow = zoteroSection?.querySelector(
+      'button[aria-label^="Zotero scope:"]',
+    ) as HTMLButtonElement | null;
+    await act(async () => {
+      scopeRow?.click();
+    });
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(
+      document.body
+        .querySelector('[role="dialog"] [data-slot="dialog-title"]')
+        ?.textContent?.trim(),
+    ).toBe("Project scope");
+    const openScopeButtons = Array.from(
+      document.body.querySelectorAll(
+        '[role="dialog"] [data-slot="button-group"][aria-label="Zotero views"] button',
+      ),
+    );
+    expect(openScopeButtons.map((b) => b.textContent?.trim())).toEqual([
+      "Scope",
+      "Cite",
+    ]);
+    expect(openScopeButtons[0]?.getAttribute("aria-pressed")).toBe("true");
+    await vi.waitFor(() => {
+      expect(
+        document.body.querySelector('[data-zotero-card="papers"]')?.textContent,
+      ).toContain("Attention Is All You Need");
+    });
+
+    // Inspect the closing render before Radix removes the dialog from the DOM.
+    const scopeTrack = document.body.querySelector<HTMLElement>(
+      "[data-zotero-stage-track]",
+    );
+    const scopeDialog = scopeTrack?.closest('[role="dialog"]');
+    expect(scopeDialog?.getAttribute("data-state")).toBe("open");
+    // Close dialog via native DialogIconHeader Close button
+    const closeBtn = document.body.querySelector(
+      'button[aria-label="Close"]',
+    ) as HTMLButtonElement | null;
+    await act(async () => {
+      closeBtn?.click();
+    });
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+
+    expect(scopeDialog?.getAttribute("data-state")).toBe("closed");
+    expect(scopeTrack?.dataset.activeTab).toBe("scope");
+
+    // Clicking Cite & browse opens the SAME ZoteroDialog focused on Cite tab
+    const citeRow = zoteroSection?.querySelector(
+      'button[aria-label="Cite and browse Zotero"]',
+    ) as HTMLButtonElement | null;
+    await act(async () => {
+      citeRow?.click();
+    });
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(
+      document.body
+        .querySelector('[role="dialog"] [data-slot="dialog-title"]')
+        ?.textContent?.trim(),
+    ).toBe("Cite references");
+    const openCiteButtons = Array.from(
+      document.body.querySelectorAll(
+        '[role="dialog"] [data-slot="button-group"][aria-label="Zotero views"] button',
+      ),
+    );
+    expect(openCiteButtons[1]?.getAttribute("aria-pressed")).toBe("true");
+
+    // Close and trigger Cmd+Shift+K -> opens Cite tab
+    await act(async () => {
+      (
+        document.body.querySelector(
+          'button[aria-label="Close"]',
+        ) as HTMLButtonElement | null
+      )?.click();
+    });
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("catalex-open-zotero-quick-cite"));
+    });
+    expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    const openShortcutButtons = Array.from(
+      document.body.querySelectorAll(
+        '[role="dialog"] [data-slot="button-group"][aria-label="Zotero views"] button',
+      ),
+    );
+    expect(openShortcutButtons[1]?.getAttribute("aria-pressed")).toBe("true");
+
+    await act(async () => {
+      (
+        document.body.querySelector(
+          'button[aria-label="Close"]',
+        ) as HTMLButtonElement | null
+      )?.click();
+    });
+
+    // Disconnected while ON -> indicator turns warning
+    await act(async () => {
+      useZoteroStore.setState({
+        status: {
+          ...CONNECTED_STATUS,
+          connected: false,
+          activeTransport: "none",
+          localAvailable: false,
+          localStatus: "not_running",
+        },
+      });
+    });
+    expect(
+      zoteroHeader
+        ?.querySelector("[data-sidebar-indicator]")
+        ?.getAttribute("data-sidebar-indicator"),
+    ).toBe("warning");
+
+    // Toggle Zotero OFF inside body -> stays expanded, keeps all 4 rows visible (grays out Scope & Cite), indicator turns inactive
     await act(async () => {
       enableSwitch?.click();
     });
     expect(setProjectEnabled).toHaveBeenCalledWith(false);
-    expect(headerToggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(enableSwitch?.getAttribute("aria-checked")).toBe("false");
+    expect(
+      zoteroHeader
+        ?.querySelector("[data-sidebar-indicator]")
+        ?.getAttribute("data-sidebar-indicator"),
+    ).toBe("inactive");
+    expect(
+      zoteroSection?.querySelectorAll("[data-sidebar-body] [data-sidebar-row]")
+        .length,
+    ).toBe(4);
+    expect(
+      (
+        zoteroSection?.querySelector(
+          'button[aria-label="Cite and browse Zotero"]',
+        ) as HTMLButtonElement | null
+      )?.disabled,
+    ).toBe(true);
   });
 
-  it("refreshes browse metadata after Retry reconnects in ZoteroPanel and ZoteroQuickCiteDialog", async () => {
+  it("refreshes browse metadata after Retry reconnects in ZoteroPanel and ZoteroDialog", async () => {
     const disconnectedStatus: ZoteroStatus = {
       ...CONNECTED_STATUS,
       connected: false,
@@ -864,13 +2519,13 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
 
     await act(async () => {
       root.render(
-        <ZoteroPanel onOpenQuickCite={vi.fn()} onOpenApiKeyDialog={vi.fn()} />,
+        <ZoteroPanel onOpenDialog={vi.fn()} onOpenSettings={vi.fn()} />,
       );
     });
 
     const panelRetry = () =>
-      Array.from(container.querySelectorAll("button")).find(
-        (btn) => btn.textContent?.trim() === "Retry",
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Retry Zotero connection"]',
       );
 
     // First Retry stays disconnected -> must NOT call refreshBrowse
@@ -888,40 +2543,69 @@ describe("ZoteroPanel & ZoteroQuickCiteDialog", () => {
     expect(refreshBrowse).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("Long Context");
 
-    // Verify Quick Cite Retry also calls refreshBrowse after reconnecting
+    // Verify ZoteroDialog Retry also calls refreshBrowse after reconnecting
     refreshStatus.mockClear();
     refreshBrowse.mockClear();
-    useZoteroStore.setState({
-      status: disconnectedStatus,
-      libraries: [],
-      collections: [],
-      tags: [],
-      searchItems: vi.fn(async () => ({
-        items: [],
-        totalResults: 0,
-        effectiveScope: "project" as const,
-      })),
-    });
-
     await act(async () => {
+      useZoteroStore.setState({
+        status: disconnectedStatus,
+        libraries: [],
+        collections: [],
+        tags: [],
+        searchItems: vi.fn(async () => ({
+          items: [],
+          totalResults: 0,
+          effectiveScope: "project" as const,
+        })),
+      });
+
       root.render(
-        <ZoteroQuickCiteDialog
+        <ZoteroDialog
           open={true}
+          activeTab="cite"
+          onTabChange={vi.fn()}
           onOpenChange={vi.fn()}
           onOpenApiKeyDialog={vi.fn()}
         />,
       );
     });
 
+    // Disconnected dialog renders standard "Zotero" title without ButtonGroup/Refresh, with size="sm" recovery buttons
+    expect(
+      document.body
+        .querySelector('[data-slot="dialog-title"]')
+        ?.textContent?.trim(),
+    ).toBe("Zotero");
+    expect(
+      document.body.querySelector(
+        '[data-slot="button-group"][aria-label="Zotero views"]',
+      ),
+    ).toBeNull();
+    expect(
+      document.body.querySelector('button[aria-label="Refresh from Zotero"]'),
+    ).toBeNull();
+
     const dialogRetry = Array.from(
       document.body.querySelectorAll("button"),
     ).find((btn) => btn.textContent?.trim() === "Retry");
     expect(dialogRetry).toBeDefined();
+    expect(dialogRetry?.getAttribute("data-size")).toBe("sm");
+
+    const dialogWebKey = Array.from(
+      document.body.querySelectorAll("button"),
+    ).find((btn) => btn.textContent?.trim() === "Web API key");
+    expect(dialogWebKey).toBeDefined();
+    expect(dialogWebKey?.getAttribute("data-size")).toBe("sm");
 
     await act(async () => {
       dialogRetry?.click();
     });
     expect(refreshStatus).toHaveBeenCalledTimes(1);
     expect(refreshBrowse).toHaveBeenCalledTimes(1);
+    expect(
+      document.body
+        .querySelector('[data-slot="dialog-title"]')
+        ?.textContent?.trim(),
+    ).toBe("Cite references");
   });
 });

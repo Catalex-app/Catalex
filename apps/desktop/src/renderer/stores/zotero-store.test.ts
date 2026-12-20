@@ -1,8 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@/lib/desktop/core";
-import { createFileOnDisk } from "@/lib/project-files";
+import {
+  createFileOnDisk,
+  deleteFileFromDisk,
+  readTexFileContent,
+} from "@/lib/project-files";
 import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
 import {
+  findReferencedBibSources,
   handleZoteroConfigChanged,
   normalizeRelativeBibPath,
   resolveTargetBibPath,
@@ -18,6 +23,8 @@ vi.mock("@/lib/project-files", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/project-files")>();
   return {
     ...actual,
+    readTexFileContent: vi.fn(),
+    deleteFileFromDisk: vi.fn(async () => {}),
     createFileOnDisk: vi.fn(
       async (root: string, rel: string) => `${root}/${rel}`,
     ),
@@ -25,6 +32,7 @@ vi.mock("@/lib/project-files", async (importOriginal) => {
 });
 
 const LOCAL_STATUS: ZoteroStatus = {
+  extensionEnabled: true,
   connected: true,
   activeTransport: "local",
   localAvailable: true,
@@ -33,6 +41,13 @@ const LOCAL_STATUS: ZoteroStatus = {
   webConfigured: false,
   webUsername: null,
   webUserId: null,
+  localEnabled: true,
+  bbtEnabled: true,
+  webEnabled: true,
+  localPort: 23119,
+  localEndpoint: "http://127.0.0.1:23119/api",
+  bbtEndpoint: "http://127.0.0.1:23119/better-bibtex/json-rpc",
+  webEndpoint: "https://api.zotero.org",
 };
 
 const DEFAULT_CONFIG: ZoteroProjectConfig = {
@@ -64,6 +79,7 @@ function resetStores() {
   vi.clearAllMocks();
   useDocumentStore.setState({
     projectRoot: "/proj",
+    projectRole: "author",
     agentWorkspaceRoot: null,
     isAgentWorkspaceReadOnly: false,
     isGitOperationRunning: false,
@@ -188,6 +204,10 @@ describe("useZoteroStore", () => {
     });
     vi.mocked(invoke).mockImplementation(async (command) => {
       callOrder.push(command);
+      if (command === "history_init" || command === "history_snapshot")
+        return null;
+      if (command === "zotero_set_project_config") return DEFAULT_CONFIG;
+      if (command === "save_file_if_unchanged") return { written: true };
       if (command === "zotero_prepare_bib_merge") return mergeResp;
       if (command === "zotero_record_sync") {
         return {
@@ -202,10 +222,18 @@ describe("useZoteroStore", () => {
 
     const result = await useZoteroStore.getState().syncScopeToBib();
 
-    expect(result).toEqual(mergeResp);
+    expect(result).toMatchObject({
+      ...mergeResp,
+      created: true,
+      changed: true,
+      undo: expect.any(Function),
+    });
     expect(callOrder).toEqual([
       "zotero_prepare_bib_merge",
+      "history_init",
+      "history_snapshot",
       "create:references.bib",
+      "history_snapshot",
       "zotero_record_sync",
     ]);
 
@@ -219,6 +247,149 @@ describe("useZoteroStore", () => {
     expect(useDocumentStore.getState().activeFileId).toBe("main.tex");
     expect(useZoteroStore.getState().projectConfig?.lastSyncedAt).toBe(
       "2026-12-19T12:00:00Z",
+    );
+    expect(invoke).toHaveBeenCalledWith("history_snapshot", {
+      projectRoot: "/proj",
+      message: "[zotero] Created references.bib (+1)",
+    });
+    vi.mocked(readTexFileContent).mockResolvedValueOnce("external edit");
+    expect(await result?.undo?.()).toBe(false);
+    expect(deleteFileFromDisk).not.toHaveBeenCalled();
+    vi.mocked(readTexFileContent).mockResolvedValueOnce(mergeResp.mergedBibtex);
+    expect(await result?.undo?.()).toBe(true);
+    expect(deleteFileFromDisk).toHaveBeenCalledWith("/proj/references.bib");
+    expect(useDocumentStore.getState().files.map((f) => f.id)).toEqual([
+      "main.tex",
+    ]);
+    expect(invoke).toHaveBeenCalledWith("zotero_set_project_config", {
+      projectRoot: "/proj",
+      config: { targetBibPath: null, lastSyncedAt: null, itemKeyMap: {} },
+    });
+  });
+
+  it.each([
+    "unchanged",
+    "restore",
+    "edited",
+    "busy",
+    "read-only",
+    "switched",
+    "draft",
+    "during checkpoint",
+  ])("guards sync checkpoints and undo for an existing bibliography (%s)", async (scenario) => {
+    const path = "references.bib";
+    const previous = "% my edits\n";
+    const merged = scenario === "unchanged" ? previous : "@article{new}\n";
+    const previousSync = {
+      targetBibPath: null,
+      lastSyncedAt: "earlier",
+      itemKeyMap: { "user:X": "old" },
+    };
+    const config = { ...DEFAULT_CONFIG, ...previousSync };
+    useZoteroStore.setState({ projectConfig: config });
+    useDocumentStore.setState({
+      files: [
+        makeFile({
+          relativePath: path,
+          content: previous,
+          isDirty: true,
+          diskContent: "% original",
+        }),
+      ],
+      agentWorkspaceRoot: scenario === "draft" ? "/draft" : null,
+    });
+    const checkpoints: string[] = [];
+    const writes: string[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      switch (command) {
+        case "zotero_prepare_bib_merge":
+          return {
+            mergedBibtex: merged,
+            addedCount: 0,
+            updatedCount: Number(merged !== previous),
+            itemKeyMap: { "user:X": "new" },
+          };
+        case "history_init":
+          return null;
+        case "history_snapshot":
+          checkpoints.push(String(args?.message));
+          if (scenario === "during checkpoint")
+            useDocumentStore.getState().updateFileContent(path, "newer");
+          return null;
+        case "save_file_if_unchanged":
+          writes.push(String(args?.content));
+          return { written: true };
+        case "zotero_record_sync":
+          return {
+            ...config,
+            targetBibPath: path,
+            lastSyncedAt: "later",
+            itemKeyMap: { "user:X": "new" },
+          };
+        case "zotero_set_project_config":
+          return config;
+        default:
+          throw new Error(`Unexpected command: ${command}`);
+      }
+    });
+    const outcome = await useZoteroStore.getState().syncScopeToBib();
+    const content = () => useDocumentStore.getState().files[0].content;
+    if (scenario === "during checkpoint") {
+      expect(outcome).toBeNull();
+      expect(content()).toBe("newer");
+      expect(writes).toEqual([previous]);
+      return;
+    }
+    if (scenario === "unchanged" || scenario === "draft") {
+      expect(checkpoints).toEqual([]);
+      expect(writes).toEqual([]);
+      expect(invoke).not.toHaveBeenCalledWith(
+        "history_init",
+        expect.anything(),
+      );
+      if (scenario === "unchanged")
+        expect(outcome).toMatchObject({
+          created: false,
+          changed: false,
+          undo: null,
+        });
+      expect(content()).toBe(merged);
+      return;
+    }
+    expect(outcome).toMatchObject({ changed: true, targetBibPath: path });
+    expect(checkpoints).toEqual([
+      "[zotero] Before Zotero sync",
+      "[zotero] Synced references.bib (+0, ~1)",
+    ]);
+    expect(writes).toEqual([previous, merged]);
+    if (scenario === "edited")
+      useDocumentStore.getState().updateFileContent(path, "newer");
+    if (scenario === "busy")
+      useDocumentStore.setState({ isGitOperationRunning: true });
+    if (scenario === "read-only")
+      useDocumentStore.setState({ isAgentWorkspaceReadOnly: true });
+    if (scenario === "switched")
+      useDocumentStore.setState({ projectRoot: "/other" });
+    if (scenario !== "restore") {
+      expect(await outcome?.undo?.()).toBe(false);
+      expect(content()).toBe(scenario === "edited" ? "newer" : merged);
+      expect(checkpoints).toHaveLength(2);
+      expect(invoke).not.toHaveBeenCalledWith(
+        "zotero_set_project_config",
+        expect.anything(),
+      );
+      return;
+    }
+    expect(await outcome?.undo?.()).toBe(true);
+    expect(content()).toBe(previous);
+    expect(writes).toEqual([previous, merged, previous]);
+    expect(invoke).toHaveBeenCalledWith("zotero_set_project_config", {
+      projectRoot: "/proj",
+      config: previousSync,
+    });
+    expect(useZoteroStore.getState().projectConfig).toEqual(config);
+    expect(checkpoints[checkpoints.length - 1]).toBe(
+      "[zotero] Undid Zotero sync",
     );
   });
 
@@ -248,6 +419,7 @@ describe("useZoteroStore", () => {
     };
 
     vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "save_file_if_unchanged") return { written: true };
       if (command === "zotero_prepare_bib_merge") return mergeResp;
       if (command === "zotero_record_sync") {
         return {
@@ -405,6 +577,7 @@ describe("useZoteroStore", () => {
     });
 
     vi.mocked(invoke).mockResolvedValueOnce({
+      ...LOCAL_STATUS,
       connected: false,
       activeTransport: "none",
       localAvailable: false,
@@ -419,6 +592,41 @@ describe("useZoteroStore", () => {
 
     expect(useZoteroStore.getState().status?.webConfigured).toBe(false);
     expect(useZoteroStore.getState().projectConfig).toEqual(customConfig);
+  });
+
+  it("groups normalized bibliography paths by unique TeX sources in project order", () => {
+    const sources = findReferencedBibSources([
+      makeFile({
+        relativePath: "main.tex",
+        content: String.raw`\bibliography{references}
+          \addbibresource{bib/refs.bib}
+          \bibliography{./REFERENCES.bib, bib/refs}`,
+      }),
+      makeFile({
+        relativePath: "chapter/other.TEX",
+        type: "other",
+        content: "\\addbibresource[location=local]{References.bib}",
+      }),
+      makeFile({ relativePath: "References.bib" }),
+    ]);
+    expect(sources).toEqual(
+      new Map([
+        ["references.bib", ["main.tex", "chapter/other.TEX"]],
+        ["bib/refs.bib", ["main.tex"]],
+      ]),
+    );
+  });
+
+  it("ignores commented commands, unloaded files and non-TeX content", () => {
+    const sources = findReferencedBibSources([
+      makeFile({
+        relativePath: "main.tex",
+        content: "% \\bibliography{old}\nText % \\addbibresource{unused.bib}",
+      }),
+      makeFile({ relativePath: "other.tex", content: undefined }),
+      makeFile({ relativePath: "refs.bib", content: "\\bibliography{other}" }),
+    ]);
+    expect(sources.size).toBe(0);
   });
 
   it("auto-picks existing root references.bib, then root .bib, then nested .bib, else references.bib", () => {
@@ -450,6 +658,100 @@ describe("useZoteroStore", () => {
     expect(normalizeRelativeBibPath("../escape.bib")).toBeNull();
     expect(normalizeRelativeBibPath(".bib")).toBe("references.bib");
     expect(normalizeRelativeBibPath("./bib\\refs.bib")).toBe("bib/refs.bib");
+  });
+
+  it("auto-detects \\bibliography and \\addbibresource from the active .tex file while ignoring comments", async () => {
+    const projectFiles = [
+      makeFile({ relativePath: "main.tex" }),
+      makeFile({ relativePath: "references.bib" }),
+      makeFile({ relativePath: "appendix.bib" }),
+      makeFile({ relativePath: "bib/custom.bib" }),
+    ];
+
+    expect(
+      resolveTargetBibPath(
+        null,
+        projectFiles,
+        "% \\bibliography{references}\n\\bibliography{appendix}\n",
+      ),
+    ).toBe("appendix.bib");
+
+    expect(
+      resolveTargetBibPath(
+        null,
+        projectFiles,
+        "\\addbibresource[location=local]{bib/custom.bib}\n",
+      ),
+    ).toBe("bib/custom.bib");
+
+    // Falls back to references.bib when referenced file does not exist in project
+    expect(
+      resolveTargetBibPath(null, projectFiles, "\\bibliography{missing}\n"),
+    ).toBe("references.bib");
+
+    // Explicit targetBibPath always wins over active .tex auto-detection
+    expect(
+      resolveTargetBibPath(
+        "bib/custom.bib",
+        projectFiles,
+        "\\bibliography{appendix}\n",
+      ),
+    ).toBe("bib/custom.bib");
+
+    // applyBibMerge uses active .tex file's \bibliography{appendix}
+    useDocumentStore.setState({
+      projectRoot: "/proj",
+      files: [
+        makeFile({
+          relativePath: "main.tex",
+          content: "\\documentclass{article}\n\\bibliography{appendix}\n",
+        }),
+        makeFile({ relativePath: "references.bib", content: "% main refs\n" }),
+        makeFile({ relativePath: "appendix.bib", content: "% appendix\n" }),
+      ],
+      activeFileId: "main.tex",
+    });
+    useZoteroStore.setState({
+      projectConfig: { ...DEFAULT_CONFIG, targetBibPath: null },
+    });
+
+    const mergeResp: ZoteroBibMergeResponse = {
+      mergedBibtex: "% appendix\n\n@article{app2026, title={App}}\n",
+      citekeys: ["app2026"],
+      addedCount: 1,
+      updatedCount: 0,
+      unchangedCount: 0,
+      totalItems: 1,
+      itemKeyMap: { "user:APP1": "app2026" },
+    };
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "save_file_if_unchanged") return { written: true };
+      if (command === "zotero_prepare_bib_merge") return mergeResp;
+      if (command === "zotero_record_sync") {
+        return {
+          ...DEFAULT_CONFIG,
+          targetBibPath: "appendix.bib",
+          itemKeyMap: mergeResp.itemKeyMap,
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    await useZoteroStore
+      .getState()
+      .mergeItemsIntoBib([{ libraryId: "user", key: "APP1" }]);
+
+    expect(invoke).toHaveBeenCalledWith("zotero_prepare_bib_merge", {
+      projectRoot: "/proj",
+      existingContent: "% appendix\n",
+      mode: "items",
+      items: [{ libraryId: "user", key: "APP1" }],
+    });
+    expect(
+      useDocumentStore
+        .getState()
+        .files.find((f) => f.relativePath === "appendix.bib")?.content,
+    ).toBe(mergeResp.mergedBibtex);
   });
 
   it("fetches project config on cold applyBibMerge so saved custom targetBibPath is never clobbered", async () => {
@@ -484,6 +786,8 @@ describe("useZoteroStore", () => {
             ...DEFAULT_CONFIG,
             targetBibPath: "bib/custom.bib",
           };
+        case "save_file_if_unchanged":
+          return { written: true };
         case "zotero_prepare_bib_merge":
           return mergeResp;
         case "zotero_record_sync":
@@ -501,7 +805,12 @@ describe("useZoteroStore", () => {
       .getState()
       .mergeItemsIntoBib([{ libraryId: "user", key: "K1" }]);
 
-    expect(result).toEqual(mergeResp);
+    expect(result).toMatchObject({
+      ...mergeResp,
+      created: false,
+      changed: true,
+      undo: expect.any(Function),
+    });
     expect(invoke).toHaveBeenCalledWith("zotero_get_project_config", {
       projectRoot: "/proj",
     });
@@ -551,5 +860,221 @@ describe("useZoteroStore", () => {
         projectRoot: "/proj",
       });
     });
+  });
+
+  it("applies updateProjectScope optimistically and preserves final state across rapid sequential toggles, config-changed broadcasts, and immediate searches", async () => {
+    const scope1 = {
+      mode: "custom" as const,
+      libraries: [],
+      collections: [{ libraryId: "user", key: "COL_A" }],
+      tags: [],
+    };
+    const scope2 = {
+      mode: "custom" as const,
+      libraries: [],
+      collections: [
+        { libraryId: "user", key: "COL_A" },
+        { libraryId: "user", key: "COL_B" },
+      ],
+      tags: [],
+    };
+    const scope3 = {
+      mode: "custom" as const,
+      libraries: [],
+      collections: [
+        { libraryId: "user", key: "COL_A" },
+        { libraryId: "user", key: "COL_B" },
+        { libraryId: "user", key: "COL_C" },
+      ],
+      tags: ["ml"],
+    };
+
+    const persistedScopes: unknown[] = [];
+    let releaseFirstWrite: (() => void) | null = null;
+    let firstWriteStarted = false;
+
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "zotero_set_project_config") {
+        const config = (args as { config: { scope: typeof scope1 } }).config;
+        persistedScopes.push(config.scope);
+        if (!firstWriteStarted) {
+          firstWriteStarted = true;
+          await new Promise<void>((resolve) => {
+            releaseFirstWrite = resolve;
+          });
+        }
+        return { ...DEFAULT_CONFIG, scope: config.scope };
+      }
+      if (command === "zotero_get_project_config") {
+        // Stale read returning scope1 while scope3 is still queued.
+        return { ...DEFAULT_CONFIG, scope: scope1 };
+      }
+      if (command === "zotero_search") {
+        return {
+          items: [],
+          totalResults: 0,
+          effectiveScope: "project",
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const p1 = useZoteroStore.getState().updateProjectScope(scope1);
+    expect(useZoteroStore.getState().projectConfig?.scope).toEqual(scope1);
+
+    // Wait for first IPC write to actually enter flight.
+    await vi.waitFor(() => {
+      expect(releaseFirstWrite).not.toBeNull();
+    });
+
+    // Rapidly toggle two more times while the first IPC is still pending.
+    const p2 = useZoteroStore.getState().updateProjectScope(scope2);
+    expect(useZoteroStore.getState().projectConfig?.scope).toEqual(scope2);
+
+    const p3 = useZoteroStore.getState().updateProjectScope(scope3);
+    expect(useZoteroStore.getState().projectConfig?.scope).toEqual(scope3);
+
+    // A config-changed event arriving mid-burst must not clobber optimistic scope3.
+    handleZoteroConfigChanged({ projectRoot: "/proj" });
+    expect(useZoteroStore.getState().projectConfig?.scope).toEqual(scope3);
+
+    // Switching straight to Cite triggers searchItems while scope3 is still flushing;
+    // searchItems must wait for the latest scope write before invoking zotero_search.
+    const searchPromise = useZoteroStore
+      .getState()
+      .searchItems({ scopeMode: "project" });
+    await Promise.resolve();
+    expect(invoke).not.toHaveBeenCalledWith("zotero_search", expect.anything());
+
+    // Resolve the slow first write (scope1): optimistic state must stay at scope3,
+    // superseded intermediate scope2 is coalesced, and scope3 is persisted last.
+    releaseFirstWrite!();
+    await Promise.all([p1, p2, p3, searchPromise]);
+
+    expect(useZoteroStore.getState().projectConfig?.scope).toEqual(scope3);
+    expect(persistedScopes).toEqual([scope1, scope3]);
+    expect(invoke).toHaveBeenCalledWith("zotero_search", {
+      request: { scopeMode: "project", projectRoot: "/proj" },
+    });
+  });
+
+  it("rolls back optimistic scope only when the latest updateProjectScope fails", async () => {
+    const scopeFail = {
+      mode: "custom" as const,
+      libraries: [],
+      collections: [{ libraryId: "user", key: "FAIL" }],
+      tags: [],
+    };
+    const scopeWin = {
+      mode: "custom" as const,
+      libraries: [],
+      collections: [{ libraryId: "user", key: "WIN" }],
+      tags: [],
+    };
+
+    let rejectFirst: ((err: Error) => void) | null = null;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "zotero_set_project_config") {
+        const config = (args as { config: { scope: typeof scopeFail } }).config;
+        if (config.scope.collections[0]?.key === "FAIL") {
+          return await new Promise((_, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return { ...DEFAULT_CONFIG, scope: config.scope };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    // Superseded failure followed by succeeding click: final state wins with no error.
+    const pFail = useZoteroStore.getState().updateProjectScope(scopeFail);
+    await vi.waitFor(() => {
+      expect(rejectFirst).not.toBeNull();
+    });
+    const pWin = useZoteroStore.getState().updateProjectScope(scopeWin);
+    rejectFirst!(new Error("transient write failure"));
+    await Promise.all([pFail, pWin]);
+
+    expect(useZoteroStore.getState().projectConfig?.scope).toEqual(scopeWin);
+    expect(useZoteroStore.getState().error).toBeNull();
+
+    // Standalone final failure: rolls back to last confirmed scope (scopeWin) and surfaces error.
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("disk full"));
+    await useZoteroStore.getState().updateProjectScope(scopeFail);
+
+    expect(useZoteroStore.getState().projectConfig?.scope).toEqual(scopeWin);
+    expect(useZoteroStore.getState().error).toContain("disk full");
+  });
+
+  it("updates connector settings, clears lists on disconnect, and refreshes browse on reconnect", async () => {
+    useZoteroStore.setState({
+      status: LOCAL_STATUS,
+      libraries: [
+        { id: "user", kind: "user", name: "My Library", groupId: null },
+      ],
+      collections: [
+        {
+          key: "C1",
+          libraryId: "user",
+          name: "Papers",
+          parentKey: null,
+          itemCount: 2,
+        },
+      ],
+      tags: [{ tag: "ml", libraryId: "user", itemCount: 2 }],
+    });
+
+    const disconnectedStatus: ZoteroStatus = {
+      ...LOCAL_STATUS,
+      connected: false,
+      activeTransport: "none",
+      localAvailable: false,
+      localStatus: "not_running",
+      bbtAvailable: false,
+      localEnabled: false,
+    };
+
+    vi.mocked(invoke).mockResolvedValueOnce(disconnectedStatus);
+    const afterDisable = await useZoteroStore
+      .getState()
+      .updateConnectorSettings({ localEnabled: false });
+
+    expect(invoke).toHaveBeenCalledWith("zotero_set_connector_settings", {
+      settings: { localEnabled: false },
+    });
+    expect(afterDisable).toEqual(disconnectedStatus);
+    expect(useZoteroStore.getState().status).toEqual(disconnectedStatus);
+    expect(useZoteroStore.getState().libraries).toEqual([]);
+    expect(useZoteroStore.getState().collections).toEqual([]);
+    expect(useZoteroStore.getState().tags).toEqual([]);
+
+    // Re-enabling transitions from disconnected -> connected and refreshes browse metadata.
+    const reconnectedStatus: ZoteroStatus = {
+      ...LOCAL_STATUS,
+      localPort: 23120,
+      localEndpoint: "http://127.0.0.1:23120/api",
+      bbtEndpoint: "http://127.0.0.1:23120/better-bibtex/json-rpc",
+    };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(reconnectedStatus)
+      .mockResolvedValueOnce({
+        status: reconnectedStatus,
+        libraries: [
+          { id: "user", kind: "user", name: "My Library", groupId: null },
+        ],
+        collections: [],
+        tags: [],
+      });
+
+    const afterEnable = await useZoteroStore
+      .getState()
+      .updateConnectorSettings({ localEnabled: true, localPort: 23120 });
+
+    expect(afterEnable).toEqual(reconnectedStatus);
+    expect(invoke).toHaveBeenCalledWith(
+      "zotero_browse",
+      expect.objectContaining({ projectRoot: "/proj" }),
+    );
+    expect(useZoteroStore.getState().libraries).toHaveLength(1);
   });
 });

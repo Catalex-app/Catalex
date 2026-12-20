@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { SettingsSwitch } from "@/components/settings/settings-switch";
 import { Hint } from "@/components/ui/tooltip";
 import { useCollapsedSidebarBody } from "@/hooks/use-collapsed-sidebar-body";
 import {
@@ -6,6 +7,7 @@ import {
   useRef,
   useState,
   type ComponentProps,
+  type ComponentType,
   type ReactNode,
 } from "react";
 import { Slot } from "radix-ui";
@@ -101,6 +103,45 @@ export function SidebarRowIcon({
   );
 }
 
+export function SidebarToggleRow({
+  label,
+  detail,
+  Icon,
+  checked,
+  disabled,
+  onCheckedChange,
+}: {
+  label: string;
+  detail?: string;
+  Icon: ComponentType<{ className?: string }>;
+  checked: boolean;
+  disabled?: boolean;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  return (
+    <SidebarRow
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => onCheckedChange(!checked)}
+    >
+      <SidebarRowIcon className="text-foreground">
+        <Icon className="size-4" />
+      </SidebarRowIcon>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-xs">{label}</span>
+        {detail && (
+          <span className="block truncate text-[10px] text-muted-foreground">
+            {detail}
+          </span>
+        )}
+      </span>
+      <SettingsSwitch checked={checked} size="sm" indicatorOnly />
+    </SidebarRow>
+  );
+}
+
 export function SidebarSectionAction({
   icon: Icon,
   className,
@@ -118,12 +159,16 @@ export function SidebarSectionAction({
   );
 }
 
+export type SidebarSectionIndicator = "active" | "inactive" | "warning";
+
 export function SidebarSectionHeader({
   title,
   icon,
   collapsed,
   onToggle,
   actions,
+  indicator,
+  indicatorLabel,
   section,
   label,
   wideActions = false,
@@ -133,6 +178,8 @@ export function SidebarSectionHeader({
   collapsed?: boolean;
   onToggle?: () => void;
   actions?: ReactNode;
+  indicator?: SidebarSectionIndicator;
+  indicatorLabel?: string;
   section?: string;
   label?: string;
   wideActions?: boolean;
@@ -156,9 +203,11 @@ export function SidebarSectionHeader({
       </span>
     </>
   );
+  const needsWidePadding =
+    wideActions || (Boolean(actions) && Boolean(indicator));
   const titleClass = cn(
     "relative flex h-full w-full min-w-0 items-center justify-center",
-    wideActions ? "px-13" : "px-8",
+    needsWidePadding ? "px-13" : "px-8",
   );
   return (
     <div data-sidebar-header className="relative h-8 shrink-0">
@@ -179,12 +228,54 @@ export function SidebarSectionHeader({
       ) : (
         <div className={titleClass}>{content}</div>
       )}
-      {actions && (
+      {(actions || indicator) && (
         <div
           data-sidebar-header-actions
-          className="sidebar-overlay-action absolute inset-y-0 flex items-center gap-0.5"
+          className="sidebar-overlay-action pointer-events-none absolute inset-y-0 flex items-center gap-0.5"
         >
-          {actions}
+          {actions ? (
+            <div className="pointer-events-auto flex items-center gap-0.5">
+              {actions}
+            </div>
+          ) : null}
+          {indicator ? (
+            indicatorLabel ? (
+              <span
+                data-sidebar-indicator={indicator}
+                role="img"
+                aria-label={indicatorLabel}
+                className="flex size-5 shrink-0 items-center justify-center"
+              >
+                <span
+                  className={cn(
+                    "size-1.5 rounded-full transition-colors",
+                    indicator === "active"
+                      ? "bg-emerald-600 dark:bg-emerald-400"
+                      : indicator === "warning"
+                        ? "bg-amber-500 dark:bg-amber-400"
+                        : "bg-muted-foreground/30",
+                  )}
+                />
+              </span>
+            ) : (
+              <span
+                data-sidebar-indicator={indicator}
+                aria-hidden="true"
+                className="flex size-5 shrink-0 items-center justify-center"
+              >
+                <span
+                  className={cn(
+                    "size-1.5 rounded-full transition-colors",
+                    indicator === "active"
+                      ? "bg-emerald-600 dark:bg-emerald-400"
+                      : indicator === "warning"
+                        ? "bg-amber-500 dark:bg-amber-400"
+                        : "bg-muted-foreground/30",
+                  )}
+                />
+              </span>
+            )
+          ) : null}
         </div>
       )}
     </div>

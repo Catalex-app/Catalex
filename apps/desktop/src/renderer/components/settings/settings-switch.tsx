@@ -7,6 +7,7 @@ type SettingsSwitchProps = {
   | {
       indicatorOnly?: false;
       label: string;
+      disabled?: boolean;
       onCheckedChange: (checked: boolean) => void;
     }
 );
@@ -57,15 +58,18 @@ export function SettingsSwitch(props: SettingsSwitchProps) {
   );
   // Menu rows own their interaction and accessibility; reuse only the visual.
   if (props.indicatorOnly) return indicator;
-  const { label, onCheckedChange } = props;
+  const { label, disabled, onCheckedChange } = props;
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      className="flex items-center gap-2 rounded-lg px-1 py-1 text-sm"
-      onClick={() => onCheckedChange(!checked)}
+      disabled={disabled}
+      className="flex items-center gap-2 rounded-lg px-1 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-45"
+      onClick={() => {
+        if (!disabled) onCheckedChange(!checked);
+      }}
     >
       <span className="text-muted-foreground">{checked ? "On" : "Off"}</span>
       {indicator}

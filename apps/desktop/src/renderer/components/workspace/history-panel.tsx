@@ -71,6 +71,8 @@ function formatRelativeTime(timestamp: number): string {
 }
 
 function snapshotTypeLabel(message: string): string {
+  if (message.startsWith("[zotero]"))
+    return message.includes("Before") ? "Before Zotero" : "Zotero";
   if (message.startsWith("[auto]")) return "Auto-save";
   if (message.startsWith("[manual]")) return "Save";
   if (message.startsWith("[compile]")) return "Compile";
@@ -84,6 +86,8 @@ function snapshotTypeLabel(message: string): string {
 }
 
 function snapshotTypeBadgeColor(message: string): string {
+  if (message.startsWith("[zotero]"))
+    return "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400";
   if (message.startsWith("[claude]"))
     return "bg-violet-500/15 text-violet-600 dark:text-violet-400";
   if (message.startsWith("[restore]"))

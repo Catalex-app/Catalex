@@ -437,6 +437,18 @@ async fn dispatch(
                 result(service.zotero.clear_web_api_key(&service).await)
             }
         }
+        "zotero_set_connector_settings" => {
+            if service.agent_project_role() == project_storage::ProjectRole::Reviewer {
+                Err(json!("Zotero connector settings are unavailable in reviewer mode."))
+            } else {
+                result(
+                    service
+                        .zotero
+                        .set_connector_settings(&service, argument(&args, "settings")?)
+                        .await,
+                )
+            }
+        }
         "zotero_get_project_config" => tokio::task::block_in_place(|| {
             result(
                 service

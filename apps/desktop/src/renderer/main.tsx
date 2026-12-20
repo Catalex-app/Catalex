@@ -342,15 +342,17 @@ async function bootstrap() {
   }
 
   if (isSettingsWindow) {
+    let demoBar: React.ReactNode = null;
     if (
       import.meta.env.DEV &&
       urlParams.has("onboarding-demo") &&
       !window.catalex
     ) {
-      const { initializeOnboardingDemo } = await import(
+      const { initializeOnboardingDemo, ZoteroSettingsDemoBar } = await import(
         "./dev/onboarding-demo"
       );
       initializeOnboardingDemo();
+      if (urlParams.has("zotero")) demoBar = <ZoteroSettingsDemoBar />;
     }
     const { SettingsWindow } = await import(
       "./components/settings/settings-window"
@@ -367,6 +369,7 @@ async function bootstrap() {
         >
           <SolarModeEffect />
           <SettingsWindow />
+          {demoBar}
         </ThemeProvider>
       </React.StrictMode>,
     );

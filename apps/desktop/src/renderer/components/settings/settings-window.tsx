@@ -45,6 +45,7 @@ export {
 } from "./settings-dropdown";
 import { LatexInstallationControl } from "@/components/latex-installation";
 import { StorageSettings } from "./storage-settings";
+import { ZoteroSettings } from "./zotero-settings";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
 import { MarkdownThemeSwatch } from "@/components/workspace/preview/markdown-theme-swatch";
 import {
@@ -80,6 +81,7 @@ import {
   FolderOpenIcon,
   HardDriveIcon,
   KeyboardIcon,
+  LibraryIcon,
   type LucideIcon,
   MinusIcon,
   PlusIcon,
@@ -171,6 +173,7 @@ type SettingsSection =
   | "appearance"
   | "cat"
   | "agent"
+  | "zotero"
   | "keyboard"
   | "spelling"
   | "rendering"
@@ -188,20 +191,37 @@ const EDITOR_FONT_SIZE_OPTIONS = Array.from(
   },
 );
 
-const SECTIONS: Array<{
+interface SettingsNavSection {
   id: SettingsSection;
   label: string;
   icon: LucideIcon;
-}> = [
-  { id: "appearance", label: "Appearance", icon: SunIcon },
-  { id: "cat", label: "Cat", icon: CatIcon },
-  { id: "agent", label: "Agent", icon: BotMessageSquareIcon },
-  { id: "keyboard", label: "Keyboard", icon: KeyboardIcon },
-  { id: "spelling", label: "Spell Check", icon: SpellCheckIcon },
-  { id: "rendering", label: "Rendering", icon: CodeXmlIcon },
-  { id: "storage", label: "Storage", icon: HardDriveIcon },
-  { id: "about", label: "About", icon: SettingsIcon },
-];
+}
+
+const SECTION_GROUPS: Array<{ title: string; sections: SettingsNavSection[] }> =
+  [
+    {
+      title: "General",
+      sections: [
+        { id: "appearance", label: "Appearance", icon: SunIcon },
+        { id: "cat", label: "Cat", icon: CatIcon },
+        { id: "agent", label: "Agent", icon: BotMessageSquareIcon },
+        { id: "keyboard", label: "Keyboard", icon: KeyboardIcon },
+        { id: "spelling", label: "Spell Check", icon: SpellCheckIcon },
+        { id: "rendering", label: "Rendering", icon: CodeXmlIcon },
+      ],
+    },
+    {
+      title: "Extensions",
+      sections: [{ id: "zotero", label: "Zotero", icon: LibraryIcon }],
+    },
+    {
+      title: "System",
+      sections: [
+        { id: "storage", label: "Storage", icon: HardDriveIcon },
+        { id: "about", label: "About", icon: SettingsIcon },
+      ],
+    },
+  ];
 
 export const THEME_OPTIONS: Array<{
   value: ThemeOption;
@@ -590,7 +610,7 @@ function SectionButton({
   onClick,
   onMatchClick,
 }: {
-  section: (typeof SECTIONS)[number];
+  section: SettingsNavSection;
   active: boolean;
   searchQuery: string;
   matches?: Array<{
@@ -788,7 +808,10 @@ export function SettingsWindow() {
   useAppZoomShortcuts();
   const [activeSection, setActiveSection] = useState<SettingsSection>(() => {
     const section = new URLSearchParams(window.location.search).get("section");
-    return section === "agent" || section === "storage" || section === "about"
+    return section === "agent" ||
+      section === "zotero" ||
+      section === "storage" ||
+      section === "about"
       ? section
       : "appearance";
   });
@@ -818,7 +841,11 @@ export function SettingsWindow() {
   };
   useEffect(() => {
     const unlisten = listen<string>("settings-navigate", ({ payload }) => {
-      if (payload === "storage" || payload === "about") {
+      if (
+        payload === "zotero" ||
+        payload === "storage" ||
+        payload === "about"
+      ) {
         setActiveSection(payload);
         setSearchQuery("");
         setPendingScrollRowId(null);
@@ -1806,6 +1833,100 @@ export function SettingsWindow() {
         };
       }),
       {
+        id: "zotero-extension-enabled",
+        section: "zotero",
+        label: "Zotero extension",
+        searchText: [
+          "Zotero extension",
+          "Enable Zotero",
+          "zotero",
+          "extension",
+          "enable",
+          "disable",
+          "sidebar",
+        ],
+      },
+      {
+        id: "zotero-status",
+        section: "zotero",
+        label: "Status",
+        searchText: [
+          "Zotero",
+          "Overview",
+          "Connection",
+          "Status",
+          "Refresh",
+          "Bibliography",
+          "Citations",
+        ],
+      },
+      {
+        id: "zotero-local-api",
+        section: "zotero",
+        label: "Local API",
+        searchText: [
+          "Zotero",
+          "Local",
+          "Local API",
+          "Zotero Local API",
+          "Zotero Desktop",
+          "127.0.0.1",
+          "Connector",
+        ],
+      },
+      {
+        id: "zotero-local-port",
+        section: "zotero",
+        label: "Local port",
+        searchText: [
+          "Zotero",
+          "Local port",
+          "Port",
+          "23119",
+          "127.0.0.1",
+          "Better BibTeX",
+        ],
+      },
+      {
+        id: "zotero-bbt",
+        section: "zotero",
+        label: "Better BibTeX",
+        searchText: [
+          "Zotero",
+          "Better BibTeX",
+          "BBT",
+          "Citekeys",
+          "JSON-RPC",
+          "Plugin",
+        ],
+      },
+      {
+        id: "zotero-web-api",
+        section: "zotero",
+        label: "Web API",
+        searchText: [
+          "Zotero",
+          "Web API",
+          "Zotero Web API",
+          "Cloud",
+          "Fallback",
+          "api.zotero.org",
+        ],
+      },
+      {
+        id: "zotero-web-api-key",
+        section: "zotero",
+        label: "API key",
+        searchText: [
+          "Zotero",
+          "API key",
+          "Web API key",
+          "Cloud",
+          "Fallback",
+          "Connection",
+        ],
+      },
+      {
         id: "storage-projects",
         section: "storage",
         label: "Stored projects",
@@ -2171,9 +2292,9 @@ export function SettingsWindow() {
   return (
     <TooltipProvider>
       <div className="grid h-screen min-h-0 grid-cols-[200px_minmax(0,1fr)] bg-background text-foreground">
-        <aside className="min-h-0">
+        <aside className="flex min-h-0 flex-col">
           <div
-            className="h-12 w-full"
+            className="h-12 w-full shrink-0"
             data-window-drag-region
             aria-hidden="true"
           />
@@ -2190,31 +2311,48 @@ export function SettingsWindow() {
               />
             </label>
           </div>
-          <div className="pb-3">
-            <nav className="space-y-1.5 px-3">
-              {SECTIONS.map((section) => {
-                const matches = searchMatchesBySection.get(section.id) ?? [];
-                if (normalizedSearchQuery && matches.length === 0) {
-                  return null;
-                }
+          <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto pb-3">
+            <nav className="space-y-2 px-3">
+              {SECTION_GROUPS.map(({ title, sections }) => {
+                const visible = normalizedSearchQuery
+                  ? sections.filter(
+                      ({ id }) => searchMatchesBySection.get(id)?.length,
+                    )
+                  : sections;
+                if (!visible.length) return null;
                 return (
-                  <SectionButton
-                    key={section.id}
-                    section={section}
-                    active={activeSection === section.id}
-                    searchQuery={normalizedSearchQuery}
-                    matches={matches}
-                    onClick={() => {
-                      setActiveSection(section.id);
-                      if (section.id === "spelling") {
-                        contentScrollRef.current?.scrollTo({ top: 0 });
-                      }
-                    }}
-                    onMatchClick={(id) => {
-                      const setting = matches.find((match) => match.id === id);
-                      if (setting) handleSearchMatchClick(setting);
-                    }}
-                  />
+                  <div key={title} className="pt-3 first:pt-0">
+                    <h2 className="px-2 pb-1 font-medium text-[11px] text-muted-foreground/80">
+                      {title}
+                    </h2>
+                    <div className="space-y-0.5">
+                      {visible.map((section) => {
+                        const matches =
+                          searchMatchesBySection.get(section.id) ?? [];
+                        return (
+                          <SectionButton
+                            key={section.id}
+                            section={section}
+                            active={activeSection === section.id}
+                            searchQuery={normalizedSearchQuery}
+                            matches={matches}
+                            onClick={() => {
+                              setActiveSection(section.id);
+                              if (section.id === "spelling") {
+                                contentScrollRef.current?.scrollTo({ top: 0 });
+                              }
+                            }}
+                            onMatchClick={(id) => {
+                              const setting = matches.find(
+                                (match) => match.id === id,
+                              );
+                              if (setting) handleSearchMatchClick(setting);
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
                 );
               })}
             </nav>
@@ -3339,6 +3477,7 @@ export function SettingsWindow() {
                   </section>
                 )}
 
+                {activeSection === "zotero" && <ZoteroSettings />}
                 {activeSection === "storage" && <StorageSettings />}
                 {activeSection === "about" && (
                   <section className="space-y-4">

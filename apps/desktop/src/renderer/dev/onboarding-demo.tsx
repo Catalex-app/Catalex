@@ -15,19 +15,55 @@ import { useDocumentStore } from "@/stores/document-store";
 import type { SnapshotInfo } from "@/stores/history-store";
 import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 import { useProposedChangesStore } from "@/stores/proposed-changes-store";
-import { ensureDesktopBrowserMocks } from "./desktop-browser-mocks";
+import {
+  handleZoteroConfigChanged,
+  useZoteroStore,
+} from "@/stores/zotero-store";
+import { toast } from "sonner";
+import {
+  addDemoZoteroPaperAndCollection,
+  DEMO_ZOTERO_STORAGE_KEY,
+  ensureDesktopBrowserMocks,
+} from "./desktop-browser-mocks";
+import {
+  DEMO_ZOTERO_SCENARIOS,
+  type DemoZoteroScenario,
+  getDemoZoteroScenario,
+  setDemoZoteroScenario,
+} from "./zotero-browser-mock";
 import demoPaper from "./fixtures/pdf-animation/demo-paper.tex?raw";
 import landscapeNotes from "./fixtures/pdf-animation/landscape-notes.tex?raw";
 import shortLetter from "./fixtures/pdf-animation/short-letter.tex?raw";
 
 const DEMO_CONTENT =
   "# Welcome to your workspace\n\nWrite **Markdown** here and watch the preview update.\n\n## Your next idea\n\nTry switching between Artisan and Duet.\n";
+const DEMO_REFERENCES_BIB = `% Project bibliography — citations inserted from Zotero are merged here.
+
+@inproceedings{vaswani2017attention,
+  title = {Attention Is All You Need},
+  author = {Vaswani, Ashish and Shazeer, Noam and Parmar, Niki and Uszkoreit, Jakob and Jones, Llion and Gomez, Aidan N. and Kaiser, {\\L}ukasz and Polosukhin, Illia},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
+  year = {2017},
+  doi = {10.48550/arXiv.1706.03762}
+}
+`;
+const DEMO_APPENDIX_BIB = `% Supplemental bibliography for appendix tables and ablations.
+`;
 const DEMO_DOCUMENTS: Record<string, string> = {
   "welcome.md": DEMO_CONTENT,
   "demo-paper.tex": demoPaper,
   "landscape-notes.tex": landscapeNotes,
   "short-letter.tex": shortLetter,
 };
+const ZOTERO_DEMO_DOCUMENTS: Record<string, string> = {
+  ...DEMO_DOCUMENTS,
+  "references.bib": DEMO_REFERENCES_BIB,
+  "appendix.bib": DEMO_APPENDIX_BIB,
+};
+
+function getDemoDocuments(): Record<string, string> {
+  return demoParams.has("zotero") ? ZOTERO_DEMO_DOCUMENTS : DEMO_DOCUMENTS;
+}
 
 const queueDemoSessions = new Set<string>();
 
@@ -133,6 +169,9 @@ function openDemoProject() {
       mode: "duet",
       chatLayout: "drawer",
     });
+  const documents = getDemoDocuments();
+  const isZoteroDemo = demoParams.has("zotero");
+  const initialFile = isZoteroDemo ? "demo-paper.tex" : "welcome.md";
   useDocumentStore.setState({
     projectRoot: "/browser-demo/My first project",
     agentWorkspaceRoot: null,
@@ -140,18 +179,24 @@ function openDemoProject() {
     sourceViewSnapshot: null,
     isAgentWorkspaceReadOnly: false,
     isApplyingAgentDraft: false,
-    files: Object.entries(DEMO_DOCUMENTS).map(([name, content]) => ({
+    files: Object.entries(documents).map(([name, content]) => ({
       id: name,
       name,
       relativePath: name,
       absolutePath: `/browser-demo/My first project/${name}`,
-      type: name.endsWith(".tex") ? ("tex" as const) : ("other" as const),
+      type: name.endsWith(".tex")
+        ? ("tex" as const)
+        : name.endsWith(".bib")
+          ? ("bib" as const)
+          : ("other" as const),
       content,
       isDirty: false,
     })),
     folders: [],
-    activeFileId: "welcome.md",
-    openFileIds: ["welcome.md"],
+    activeFileId: initialFile,
+    openFileIds: isZoteroDemo
+      ? ["demo-paper.tex", "references.bib"]
+      : ["welcome.md"],
     initialized: true,
   });
   seedDemoChats();
@@ -499,19 +544,27 @@ export function initializeOnboardingDemo() {
       demoPath?.startsWith("/browser-demo/My first project/")
     ) {
       const name = demoPath.slice("/browser-demo/My first project/".length);
-      if (Object.prototype.hasOwnProperty.call(DEMO_DOCUMENTS, name))
+      const documents = getDemoDocuments();
+      if (Object.prototype.hasOwnProperty.call(documents, name))
         return (
           useDocumentStore
             .getState()
             .files.find((file) => file.absolutePath === demoPath)?.content ??
-          DEMO_DOCUMENTS[name]
+          documents[name]
         );
+    }
+    if (
+      (command === "plugin:fs|write_text_file" ||
+        command === "plugin:fs|mkdir") &&
+      demoPath?.startsWith("/browser-demo/My first project")
+    ) {
+      return null;
     }
     if (
       command === "plugin:fs|read_dir" &&
       (args as { path?: string })?.path === "/browser-demo/My first project"
     ) {
-      return Object.keys(DEMO_DOCUMENTS).map((name) => ({
+      return Object.keys(getDemoDocuments()).map((name) => ({
         name,
         isFile: true,
         isDirectory: false,
@@ -528,6 +581,7 @@ export function initializeOnboardingDemo() {
         "onboarding-demo": "",
         section: options?.section ?? "agent",
         provider: options?.provider ?? "codex",
+        ...(demoParams.has("zotero") ? { zotero: "1" } : {}),
         ...(demoParams.has("update-demo")
           ? { "update-demo": demoParams.get("update-demo") ?? "" }
           : {}),
@@ -664,12 +718,57 @@ export function initializeOnboardingDemo() {
     return original(command, args, options);
   };
   void useUpdaterStore.getState().checkForUpdate(false);
-  if (demoParams.has("project")) {
+  if (
+    !demoParams.has("settings") &&
+    (demoParams.has("project") || demoParams.has("zotero"))
+  ) {
     openDemoProject();
     setDemoProviders(demoParams.get("disabled") ?? "none");
     if (demoParams.has("agent-state"))
       previewAgentState(demoParams.get("agent-state") ?? "working");
   }
+}
+
+function ZoteroScenarioSelect() {
+  const [value, setValue] = useState(getDemoZoteroScenario);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== DEMO_ZOTERO_STORAGE_KEY) return;
+      setValue(getDemoZoteroScenario());
+      handleZoteroConfigChanged({ projectRoot: null });
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  return (
+    <select
+      aria-label="Zotero demo scenario"
+      value={value}
+      onChange={async (event) => {
+        const next = event.target.value as DemoZoteroScenario;
+        setDemoZoteroScenario(next);
+        setValue(next);
+        const status = await useZoteroStore.getState().refreshStatus();
+        if (status?.connected) await useZoteroStore.getState().refreshBrowse();
+      }}
+    >
+      {Object.entries(DEMO_ZOTERO_SCENARIOS).map(([id, label]) => (
+        <option key={id} value={id}>
+          {label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export function ZoteroSettingsDemoBar() {
+  return (
+    <aside className="fixed right-3 bottom-3 z-50 rounded-full border bg-background/95 px-3 py-1 text-[10px] text-foreground shadow-sm">
+      <ZoteroScenarioSelect />
+    </aside>
+  );
 }
 
 export function OnboardingDemo({ onReady }: { onReady: () => void }) {
@@ -680,6 +779,7 @@ export function OnboardingDemo({ onReady }: { onReady: () => void }) {
   const [updateState, setUpdateState] = useState(
     demoParams.get("update-demo") === "current" ? "current" : "available",
   );
+  const isZoteroDemo = demoParams.has("zotero");
   useEffect(() => {
     const refresh = () =>
       setUpdateState(
@@ -760,6 +860,30 @@ export function OnboardingDemo({ onReady }: { onReady: () => void }) {
           <option value="claude">Claude disabled</option>
           <option value="both">Both disabled</option>
         </select>
+        {isZoteroDemo && (
+          <>
+            <ZoteroScenarioSelect />
+            <button
+              type="button"
+              className="underline"
+              onClick={() => {
+                const added = addDemoZoteroPaperAndCollection();
+                toast.success(
+                  `Added “${added.title}” in ${added.collectionName} — click Refresh in Zotero`,
+                );
+              }}
+            >
+              + Add paper in Zotero
+            </button>
+            <a
+              className="underline"
+              href="/?settings&onboarding-demo&zotero=1&section=zotero"
+              target="catalex-demo-settings"
+            >
+              Zotero Settings
+            </a>
+          </>
+        )}
         <a
           className="underline"
           href="/?settings&onboarding-demo&section=agent"

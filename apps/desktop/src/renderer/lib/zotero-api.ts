@@ -8,6 +8,7 @@ export type ZoteroLocalStatus =
 export type ZoteroTransport = "local" | "web" | "none";
 
 export interface ZoteroStatus {
+  extensionEnabled: boolean;
   connected: boolean;
   activeTransport: ZoteroTransport;
   localAvailable: boolean;
@@ -16,6 +17,21 @@ export interface ZoteroStatus {
   webConfigured: boolean;
   webUsername: string | null;
   webUserId: string | null;
+  localEnabled: boolean;
+  bbtEnabled: boolean;
+  webEnabled: boolean;
+  localPort: number;
+  localEndpoint: string;
+  bbtEndpoint: string;
+  webEndpoint: string;
+}
+
+export interface ZoteroConnectorSettingsPatch {
+  extensionEnabled?: boolean;
+  localEnabled?: boolean;
+  bbtEnabled?: boolean;
+  webEnabled?: boolean;
+  localPort?: number | null;
 }
 
 export type ZoteroLibraryKind = "user" | "group";
@@ -85,6 +101,7 @@ export interface ZoteroBrowseResult {
   collections: ZoteroCollection[];
   tags: ZoteroTag[];
   projectScope?: ZoteroProjectScope;
+  targetBibPath?: string | null;
 }
 
 export interface ZoteroItemRef {
@@ -148,12 +165,14 @@ export interface ZoteroSearchRequest {
   collectionKey?: string;
   tags?: string[];
   limit?: number;
+  offset?: number;
   localOnly?: boolean;
 }
 
 export interface ZoteroSearchResult {
   items: ZoteroItemSummary[];
   totalResults: number;
+  hasMore?: boolean;
   effectiveScope: ZoteroSearchScopeMode;
 }
 
@@ -200,6 +219,12 @@ export function saveZoteroWebApiKey(apiKey: string): Promise<ZoteroStatus> {
 
 export function clearZoteroWebApiKey(): Promise<ZoteroStatus> {
   return invoke<ZoteroStatus>("zotero_clear_web_api_key", {});
+}
+
+export function setZoteroConnectorSettings(
+  settings: ZoteroConnectorSettingsPatch,
+): Promise<ZoteroStatus> {
+  return invoke<ZoteroStatus>("zotero_set_connector_settings", { settings });
 }
 
 export function getZoteroProjectConfig(

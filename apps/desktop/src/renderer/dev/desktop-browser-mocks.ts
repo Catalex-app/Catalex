@@ -28,6 +28,22 @@ import {
   type InlineCommentsByFile,
 } from "@/components/workspace/editor/inline-comment-storage";
 import { useDocumentStore } from "@/stores/document-store";
+import {
+  addDemoZoteroPaperAndCollection,
+  DEMO_ZOTERO_STORAGE_KEY,
+  getDemoZoteroConnected,
+  handleDemoZoteroCommand,
+  resetDemoZoteroState,
+  setDemoZoteroConnected,
+} from "./zotero-browser-mock";
+
+export {
+  addDemoZoteroPaperAndCollection,
+  DEMO_ZOTERO_STORAGE_KEY,
+  getDemoZoteroConnected,
+  resetDemoZoteroState,
+  setDemoZoteroConnected,
+};
 
 const demoSynctexMaps = new Map<string, SynctexSourceMap>();
 function getDemoSourceMap(projectDir: unknown) {
@@ -250,7 +266,8 @@ export function ensureDesktopBrowserMocks() {
     const latexDemo =
       params.get("debug") === "comment-workspace"
         ? "comment-workspace"
-        : params.has("onboarding-demo") && params.has("project")
+        : params.has("onboarding-demo") &&
+            (params.has("project") || params.has("zotero"))
           ? "onboarding-demo"
           : null;
     if (params.get("debug") === "comment-workspace" && params.has("ui-demo")) {
@@ -1042,6 +1059,18 @@ Making some problems
     }
     if (cmd === "plugin:webview|unlisten" || cmd === "plugin:window|unlisten") {
       return null;
+    }
+    if (cmd.startsWith("zotero_")) {
+      const zoteroHandled = await handleDemoZoteroCommand(
+        cmd,
+        args,
+        async (event, payload) => {
+          await invokeFallback("plugin:event|emit", { event, payload });
+        },
+      );
+      if (zoteroHandled.handled) {
+        return zoteroHandled.value;
+      }
     }
     return dispatchMockDefault(cmd, args);
   };
