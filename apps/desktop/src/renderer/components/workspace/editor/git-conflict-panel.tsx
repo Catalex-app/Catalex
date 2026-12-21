@@ -1,3 +1,5 @@
+import { ShortcutKeys } from "@/components/ui/kbd";
+import { formatKeyboardShortcutParts } from "@/lib/keyboard-shortcuts";
 import { Hint } from "@/components/ui/tooltip";
 import { DocumentBarNavigation } from "../document-bar-navigation";
 import { documentBarGapClassName } from "../document-navigation-styles";
@@ -102,9 +104,10 @@ export const GitConflictPanel: FC<GitConflictPanelProps> = ({
                       ? "Keep current"
                       : "Keep All Current"}
               {!resolving && (
-                <kbd className="ml-1 rounded bg-white/20 px-1 py-0.5 font-mono text-[10px]">
-                  ⌘N
-                </kbd>
+                <ShortcutKeys
+                  variant="on-color"
+                  keys={formatKeyboardShortcutParts("Mod+KeyN")}
+                />
               )}
             </button>
             <button
@@ -124,9 +127,10 @@ export const GitConflictPanel: FC<GitConflictPanelProps> = ({
                       ? "Use incoming"
                       : "Use All Incoming"}
               {!resolving && (
-                <kbd className="ml-1 rounded bg-white/20 px-1 py-0.5 font-mono text-[10px]">
-                  ⌘Y
-                </kbd>
+                <ShortcutKeys
+                  variant="on-color"
+                  keys={formatKeyboardShortcutParts("Mod+KeyY")}
+                />
               )}
             </button>
           </>

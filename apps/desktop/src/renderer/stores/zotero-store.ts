@@ -17,11 +17,13 @@ import {
   type ZoteroBrowseOptions,
   type ZoteroCollection,
   type ZoteroConnectorSettingsPatch,
+  type ZoteroDuplicateBehavior,
   type ZoteroItemDetail,
   type ZoteroItemRef,
   type ZoteroLegacyMigrationPayload,
   type ZoteroLibrary,
   type ZoteroProjectConfig,
+  type ZoteroProjectConfigPatch,
   type ZoteroProjectScope,
   type ZoteroSearchRequest,
   type ZoteroSearchResult,
@@ -280,6 +282,7 @@ interface ZoteroState {
   setProjectEnabled: (enabled: boolean) => Promise<void>;
   updateProjectScope: (scope: ZoteroProjectScope) => Promise<void>;
   setTargetBibPath: (path: string | null) => Promise<void>;
+  setDuplicateBehavior: (behavior: ZoteroDuplicateBehavior) => Promise<void>;
   syncScopeToBib: () => Promise<ZoteroBibMergeOutcome | null>;
   mergeItemsIntoBib: (
     items: ZoteroItemRef[],
@@ -296,6 +299,30 @@ interface ZoteroState {
 }
 
 export const useZoteroStore = create<ZoteroState>((set, get) => {
+  async function saveBibSetting(
+    patch: Pick<
+      ZoteroProjectConfigPatch,
+      "targetBibPath" | "duplicateBehavior"
+    >,
+    fallback: string,
+  ) {
+    const projectRoot =
+      get().activeProjectRoot ?? useDocumentStore.getState().projectRoot;
+    if (!projectRoot) return;
+    set({ error: null });
+    try {
+      const updated = await setZoteroProjectConfig(projectRoot, patch);
+      if (get().activeProjectRoot === projectRoot || !get().activeProjectRoot) {
+        set({
+          activeProjectRoot: projectRoot,
+          projectConfig: mergePendingScope(projectRoot, updated),
+        });
+      }
+    } catch (err) {
+      set({ error: errorMessage(err, fallback) });
+    }
+  }
+
   async function applyBibMerge(params: {
     mode: ZoteroBibMergeMode;
     items?: ZoteroItemRef[];
@@ -891,34 +918,22 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
     },
 
     setTargetBibPath: async (path) => {
-      const projectRoot =
-        get().activeProjectRoot ?? useDocumentStore.getState().projectRoot;
-      if (!projectRoot) return;
       const normalized = path === null ? null : normalizeRelativeBibPath(path);
       if (path !== null && !normalized) {
         set({ error: "Invalid target .bib path." });
         return;
       }
-      set({ error: null });
-      try {
-        const updated = await setZoteroProjectConfig(projectRoot, {
-          targetBibPath: normalized,
-        });
-        if (
-          get().activeProjectRoot === projectRoot ||
-          !get().activeProjectRoot
-        ) {
-          set({
-            activeProjectRoot: projectRoot,
-            projectConfig: mergePendingScope(projectRoot, updated),
-          });
-        }
-      } catch (err) {
-        set({
-          error: errorMessage(err, "Failed to update target .bib path."),
-        });
-      }
+      return saveBibSetting(
+        { targetBibPath: normalized },
+        "Failed to update target .bib path.",
+      );
     },
+
+    setDuplicateBehavior: (behavior) =>
+      saveBibSetting(
+        { duplicateBehavior: behavior },
+        "Failed to update duplicate behavior.",
+      ),
 
     syncScopeToBib: () => applyBibMerge({ mode: "scope" }),
 

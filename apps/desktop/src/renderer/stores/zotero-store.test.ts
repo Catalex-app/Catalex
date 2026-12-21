@@ -110,6 +110,33 @@ function resetStores() {
 describe("useZoteroStore", () => {
   beforeEach(resetStores);
 
+  it("saves only the duplicate setting and publishes the returned project config", async () => {
+    const updated = {
+      ...DEFAULT_CONFIG,
+      targetBibPath: "refs.bib",
+      duplicateBehavior: "update" as const,
+    };
+    vi.mocked(invoke).mockResolvedValueOnce(updated);
+    await useZoteroStore.getState().setDuplicateBehavior("update");
+    expect(invoke).toHaveBeenCalledWith("zotero_set_project_config", {
+      projectRoot: "/proj",
+      config: { duplicateBehavior: "update" },
+    });
+    expect(useZoteroStore.getState().projectConfig).toEqual(updated);
+  });
+
+  it("keeps the previous duplicate setting if saving fails", async () => {
+    useZoteroStore.setState({
+      projectConfig: { ...DEFAULT_CONFIG, duplicateBehavior: "skip" },
+    });
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("Write failed"));
+    await useZoteroStore.getState().setDuplicateBehavior("update");
+    expect(useZoteroStore.getState().error).toBe("Write failed");
+    expect(useZoteroStore.getState().projectConfig?.duplicateBehavior).toBe(
+      "skip",
+    );
+  });
+
   it("migrates legacy localStorage catalex-zotero payload to Rust and removes plaintext storage", async () => {
     localStorage.setItem(
       "catalex-zotero",

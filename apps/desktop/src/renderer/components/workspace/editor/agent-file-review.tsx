@@ -1,3 +1,5 @@
+import { ShortcutKeys } from "@/components/ui/kbd";
+import { formatKeyboardShortcutParts } from "@/lib/keyboard-shortcuts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { getAssetUrl } from "@/lib/project-files";
 import { stat } from "@/lib/desktop/fs";
@@ -161,9 +163,10 @@ export function AgentFileReview({
         : deleted
           ? "Keep file"
           : "Reject"}
-      <kbd className="ml-1 rounded bg-white/20 px-1 py-0.5 font-mono text-[10px]">
-        {accept ? "⌘Y" : "⌘N"}
-      </kbd>
+      <ShortcutKeys
+        variant="on-color"
+        keys={formatKeyboardShortcutParts(accept ? "Mod+KeyY" : "Mod+KeyN")}
+      />
     </button>
   );
   const notice =

@@ -2,6 +2,7 @@
 //! optional Better BibTeX JSON-RPC enhancement, and Zotero Web API v3 fallback.
 
 pub mod bibtex;
+pub use bibtex::ZoteroDuplicateBehavior;
 
 use crate::host::ServiceContext;
 use crate::project_storage::{resolve_project_storage, reviewer_agent_project_root, ProjectRole};
@@ -165,6 +166,8 @@ pub struct ZoteroProjectConfig {
     #[serde(default)]
     pub target_bib_path: Option<String>,
     #[serde(default)]
+    pub duplicate_behavior: ZoteroDuplicateBehavior,
+    #[serde(default)]
     pub last_synced_at: Option<String>,
     #[serde(default)]
     pub item_key_map: HashMap<String, String>,
@@ -187,6 +190,7 @@ pub struct ZoteroProjectConfigPatch {
     pub scope: Option<ZoteroProjectScope>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     pub target_bib_path: Option<Option<String>>,
+    pub duplicate_behavior: Option<ZoteroDuplicateBehavior>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     pub last_synced_at: Option<Option<String>>,
     pub item_key_map: Option<HashMap<String, String>>,
@@ -857,6 +861,9 @@ impl ZoteroService {
                 .map(|p| normalize_relative_bib_path(&p))
                 .transpose()?;
         }
+        if let Some(duplicate_behavior) = patch.duplicate_behavior {
+            current.duplicate_behavior = duplicate_behavior;
+        }
         if let Some(last_synced_at) = patch.last_synced_at {
             current.last_synced_at = last_synced_at;
         }
@@ -885,6 +892,7 @@ impl ZoteroService {
             enabled: None,
             scope: None,
             target_bib_path: target_bib_path.map(Some),
+            duplicate_behavior: None,
             last_synced_at: Some(Some(timestamp)),
             item_key_map: Some(item_key_map),
         };
@@ -1000,6 +1008,7 @@ impl ZoteroService {
                 enabled: true,
                 scope,
                 target_bib_path,
+                duplicate_behavior: ZoteroDuplicateBehavior::default(),
                 last_synced_at: None,
                 item_key_map,
             };
@@ -2442,7 +2451,12 @@ impl ZoteroService {
             .collect();
 
         let total_items = incoming.len();
-        let merge_result = merge_bibtex(existing_content, &incoming, &project_config.item_key_map);
+        let merge_result = merge_bibtex(
+            existing_content,
+            &incoming,
+            &project_config.item_key_map,
+            project_config.duplicate_behavior,
+        );
 
         // Preserve input order of final (possibly disambiguated) citekeys so callers
         // such as Quick Cite can insert `\cite{k1,k2}` cleanly.

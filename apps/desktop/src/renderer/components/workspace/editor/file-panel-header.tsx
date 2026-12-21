@@ -1,5 +1,6 @@
 import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
 import { useEditorStatisticsOverflow } from "./use-editor-statistics-overflow";
+import { hideShortcutKeysClassName } from "@/components/ui/kbd";
 import { Hint } from "@/components/ui/tooltip";
 import { getFileType, type ProjectFileType } from "@/lib/project-files";
 import { cn } from "@/lib/utils";
@@ -23,7 +24,6 @@ import { getFileIcon } from "../sidebar-files";
 
 type OverflowControl = { id: string; probeClassName: string; menu: ReactNode };
 const actionClassName = "flex shrink-0 items-center gap-1 whitespace-nowrap";
-const hideShortcut = "[&_kbd]:hidden";
 
 const textFileLabels: Record<string, string> = {
   tex: "LaTeX",
@@ -275,7 +275,9 @@ export function FilePanelHeader({
         className={toolbarProbesClassName}
       >
         <div className={`w-max ${actionClassName}`}>{children}</div>
-        <div className={`w-max ${actionClassName} ${hideShortcut}`}>
+        <div
+          className={`w-max ${actionClassName} ${hideShortcutKeysClassName}`}
+        >
           {children}
         </div>
         <div className="w-max whitespace-nowrap pr-2 text-xs">
@@ -289,7 +291,7 @@ export function FilePanelHeader({
         ref={fileHeaderRef}
         trailingContent={
           <div
-            className={`${actionClassName} ${level > 0 ? hideShortcut : ""}`}
+            className={`${actionClassName} ${level > 0 ? hideShortcutKeysClassName : ""}`}
           >
             {renderControls?.(hidden)}
             {children}

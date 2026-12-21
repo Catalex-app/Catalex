@@ -722,7 +722,21 @@ for (const { query, selector } of [
       for (const control of await controls.all()) {
         await expect(control).toHaveCSS("height", "28px");
       }
-      await expect(bar.locator("kbd").first()).toBeVisible();
+      const groups = bar.locator('[data-slot="shortcut-keys"]');
+      await expect(groups).toHaveCount(2);
+      for (const group of await groups.all()) {
+        await expect(group).toBeVisible();
+        await expect(group).toHaveCSS("column-gap", "2px");
+        const keys = group.locator('kbd[data-variant="on-color"]');
+        await expect(keys).toHaveCount(2);
+        for (const key of await keys.all()) {
+          await expect(key).toBeVisible();
+          await expect(key).toHaveCSS("height", "16px");
+          await expect(key).toHaveCSS("font-size", "10px");
+          await expect(key).toHaveCSS("font-family", /sans-serif/);
+          await expect(key).toHaveCSS("border-top-width", "0px");
+        }
+      }
     }
   });
 }

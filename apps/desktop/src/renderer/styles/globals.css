@@ -56,6 +56,10 @@
 }
 
 :root {
+  --kbd-keycap-background: color-mix(in oklab, var(--muted) 60%, transparent);
+  --kbd-soft-background: color-mix(in srgb, var(--foreground) 4.5%, transparent);
+  --kbd-soft-foreground: color-mix(in srgb, var(--foreground) 70%, transparent);
+  --kbd-on-color-background: rgb(255 255 255 / 20%);
   --sidebar-inset: 8px;
   /* A centered 12px icon leaves 4px inside a 20px action button. */
   --sidebar-action-overhang: 4px;
@@ -102,6 +106,8 @@
 }
 
 .dark {
+  --kbd-soft-background: color-mix(in srgb, var(--foreground) 14%, transparent);
+  --kbd-soft-foreground: color-mix(in srgb, var(--foreground) 85%, transparent);
   --background: #0a0a0a;
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
@@ -305,7 +311,8 @@ html.solar-mode body::after {
 }
 
 @container sidebar-utilities (max-width: 180px) {
-  .sidebar-utility-controls kbd {
+  .sidebar-utility-controls kbd,
+  .sidebar-utility-controls [data-slot="shortcut-keys"] {
     display: none;
   }
 }
@@ -375,6 +382,35 @@ html.solar-mode body::after {
 }
 
 @layer components {
+  [data-slot="kbd"] {
+    box-sizing: border-box;
+    height: 16px;
+    min-width: 16px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 4px;
+    box-shadow: none;
+    font-size: 10px;
+    line-height: 1;
+    color: var(--kbd-soft-foreground, var(--muted-foreground));
+    background-color: var(--kbd-soft-background);
+  }
+
+  [data-slot="kbd"][data-variant="keycap"] {
+    height: 22px;
+    min-width: 20px;
+    border: 1px solid var(--border);
+    color: var(--kbd-keycap-foreground, var(--foreground));
+    background-color: var(--kbd-keycap-background);
+    font-size: 11px;
+    line-height: 16px;
+  }
+
+  [data-slot="kbd"][data-variant="on-color"] {
+    color: var(--kbd-on-color-foreground, currentColor);
+    background-color: var(--kbd-on-color-background);
+  }
+
   .sidebar-overlay-action {
     right: calc(var(--sidebar-inset) - var(--sidebar-action-overhang));
   }

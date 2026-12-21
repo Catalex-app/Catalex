@@ -22,7 +22,7 @@ import {
   SearchIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
+import { ShortcutKeys } from "@/components/ui/kbd";
 import { ButtonGroup } from "@/components/ui/button-group";
 import {
   DropdownMenu,
@@ -444,6 +444,7 @@ export function WorkspacePanelExpandControl({
   const hasWindowActions = !!(
     expansion?.onExpandedChange || expansion?.onPopOut
   );
+  const isMac = isMacPlatform();
   const hasActions = hasWindowActions || !!overflowContent || !!overflowFind;
   const primary = expansion?.onExpandedChange && (
     <Hint
@@ -559,7 +560,7 @@ export function WorkspacePanelExpandControl({
                       )}
                       {expansion.expanded ? "Restore panel" : "Expand panel"}
                       <DropdownMenuShortcut>
-                        <Kbd className="font-sans">Double-click</Kbd>
+                        <ShortcutKeys variant="soft" keys={["Double-click"]} />
                       </DropdownMenuShortcut>
                     </DropdownMenuItem>
                   )}
@@ -571,10 +572,16 @@ export function WorkspacePanelExpandControl({
                       <AppWindowIcon className="size-3.5" />
                       Pop out
                       <DropdownMenuShortcut>
-                        <Kbd aria-label={isMacPlatform() ? "Option" : "Alt"}>
-                          {isMacPlatform() ? "⌥" : "Alt"}
-                        </Kbd>
-                        <Kbd className="font-sans">Double-click</Kbd>
+                        <ShortcutKeys
+                          variant="soft"
+                          keys={[
+                            {
+                              text: isMac ? "⌥" : "Alt",
+                              ariaLabel: isMac ? "Option" : "Alt",
+                            },
+                            "Double-click",
+                          ]}
+                        />
                       </DropdownMenuShortcut>
                     </DropdownMenuItem>
                   )}

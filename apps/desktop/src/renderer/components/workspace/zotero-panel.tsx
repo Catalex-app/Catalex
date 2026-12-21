@@ -19,10 +19,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { ShortcutKeys } from "@/components/ui/kbd";
 import { Hint } from "@/components/ui/tooltip";
 import { open as openExternal } from "@/lib/desktop/shell";
 import {
-  formatKeyboardShortcut,
+  formatKeyboardShortcutParts,
   resolveKeyboardShortcut,
 } from "@/lib/keyboard-shortcuts";
 import { cn } from "@/lib/utils";
@@ -69,9 +70,9 @@ export function ZoteroPanel({
       formatZoteroScopeSummary(projectConfig?.scope, libraries, collections),
     [projectConfig?.scope, libraries, collections],
   );
-  const quickCiteShortcut = useMemo(
+  const quickCiteShortcutParts = useMemo(
     () =>
-      formatKeyboardShortcut(
+      formatKeyboardShortcutParts(
         resolveKeyboardShortcut(shortcutOverrides, "zotero-quick-cite"),
       ),
     [shortcutOverrides],
@@ -126,11 +127,7 @@ export function ZoteroPanel({
               Cite & browse
             </span>
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
-              {quickCiteShortcut ? (
-                <kbd className="font-normal font-sans text-muted-foreground text-xs">
-                  {quickCiteShortcut}
-                </kbd>
-              ) : null}
+              <ShortcutKeys variant="soft" keys={quickCiteShortcutParts} />
               <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground/70" />
             </span>
           </SidebarRow>

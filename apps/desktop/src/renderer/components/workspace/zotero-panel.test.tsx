@@ -1,13 +1,8 @@
-import {
-  act,
-  cloneElement,
-  isValidElement,
-  useState,
-  type ReactElement,
-  type ReactNode,
-} from "react";
+import { act, useState, type ComponentProps } from "react";
+import { isMacPlatform } from "@/lib/keyboard-shortcuts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TOOLTIP_HOVER_DELAY_MS } from "@/components/ui/tooltip";
 import { LatexEditorHeader } from "./editor/latex-editor-header";
 import { Sidebar } from "./sidebar";
 import { ZoteroDialog, type ZoteroDialogTab } from "./zotero-dialog";
@@ -25,6 +20,7 @@ import { open as openExternal } from "@/lib/desktop/shell";
 import { toast } from "sonner";
 import type {
   ZoteroCollection,
+  ZoteroDuplicateBehavior,
   ZoteroItemDetail,
   ZoteroItemSummary,
   ZoteroLibrary,
@@ -36,21 +32,21 @@ import type {
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock("@/components/ui/tooltip", () => ({
-  Hint: ({
-    children,
-    content,
-  }: {
-    children: ReactNode;
-    content?: ReactNode;
-  }) =>
-    isValidElement(children)
-      ? cloneElement(children as ReactElement<Record<string, unknown>>, {
-          "data-hint-content":
-            typeof content === "string" ? content : undefined,
-        })
-      : children,
-}));
+vi.mock("@/components/ui/tooltip", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/components/ui/tooltip")>();
+  return {
+    ...actual,
+    Hint: (props: ComponentProps<typeof actual.Hint>) => (
+      <actual.Hint
+        {...props}
+        data-hint-content={
+          typeof props.content === "string" ? props.content : undefined
+        }
+      />
+    ),
+  };
+});
 
 vi.mock("sonner", () => ({
   toast: {
@@ -201,15 +197,17 @@ function makeConfig(
 }
 
 function ControlledZoteroDialog({
+  initialOpen = true,
   initialTab = "cite",
   onOpenChangeSpy,
   onOpenApiKeyDialog = vi.fn(),
 }: {
+  initialOpen?: boolean;
   initialTab?: ZoteroDialogTab;
   onOpenChangeSpy?: (open: boolean) => void;
   onOpenApiKeyDialog?: () => void;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(initialOpen);
   const [activeTab, setActiveTab] = useState<ZoteroDialogTab>(initialTab);
   return (
     <ZoteroDialog
@@ -236,6 +234,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     setProjectEnabled: useZoteroStore.getState().setProjectEnabled,
     updateProjectScope: useZoteroStore.getState().updateProjectScope,
     setTargetBibPath: useZoteroStore.getState().setTargetBibPath,
+    setDuplicateBehavior: useZoteroStore.getState().setDuplicateBehavior,
     mergeItemsIntoBib: useZoteroStore.getState().mergeItemsIntoBib,
     searchItems: useZoteroStore.getState().searchItems,
     getItemDetails: useZoteroStore.getState().getItemDetails,
@@ -386,7 +385,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(setProjectEnabled).toHaveBeenCalledWith(true);
 
     // Switch to ON + connected: all 4 rows enabled; Cite & browse uses AtSignIcon,
-    // borderless font-sans shortcut, and right-aligned ChevronRightIcon.
+    // a shared shortcut keycap, and right-aligned ChevronRightIcon.
     await act(async () => {
       useZoteroStore.setState({
         projectConfig: makeConfig({ enabled: true }),
@@ -400,7 +399,6 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(container.textContent).toContain("Scope");
     expect(container.textContent).toContain("Cite & browse");
     expect(container.textContent).toContain("Source · Local, BBT");
-    expect(container.querySelector('[data-slot="kbd"]')).toBeNull();
 
     // Every Zotero sidebar row icon uses text-foreground + size-4
     const rowIcons = Array.from(
@@ -430,12 +428,37 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(citeRow?.disabled).toBe(false);
     const citeIconSvg = citeRow?.querySelector("[data-sidebar-row-icon] svg");
     expect(citeIconSvg?.getAttribute("class")).toContain("lucide-at-sign");
-    const citeShortcutKbd = citeRow?.querySelector("kbd");
-    expect(citeShortcutKbd).not.toBeNull();
-    expect(citeShortcutKbd?.className).toContain("font-sans");
-    expect(citeShortcutKbd?.className).not.toContain("font-mono");
-    const citeChevron = citeRow?.querySelector("svg.lucide-chevron-right");
+    const citeKeys = () =>
+      Array.from(citeRow!.querySelectorAll('[data-slot="shortcut-keys"] kbd'));
+    expect(citeKeys().map((key) => key.textContent)).toEqual(
+      isMacPlatform() ? ["⌘", "⇧", "K"] : ["Ctrl", "Shift", "K"],
+    );
+    for (const key of citeKeys()) {
+      expect(key.getAttribute("data-variant")).toBe("soft");
+      expect(key.classList).toContain("font-sans");
+      expect(key.classList).toContain("font-normal");
+      expect(key.classList).not.toContain("font-mono");
+    }
+    const citeChevron = citeRow!.querySelector("svg.lucide-chevron-right");
     expect(citeChevron).not.toBeNull();
+    act(() => {
+      useSettingsStore.setState({
+        keyboardShortcutOverrides: { "zotero-quick-cite": "Alt+KeyJ" },
+      });
+    });
+    expect(citeKeys().map((key) => key.textContent)).toEqual([
+      isMacPlatform() ? "⌥" : "Alt",
+      "J",
+    ]);
+    act(() => {
+      useSettingsStore.setState({
+        keyboardShortcutOverrides: { "zotero-quick-cite": null },
+      });
+    });
+    expect(citeRow!.querySelector('[data-slot="shortcut-keys"]')).toBeNull();
+    expect(citeRow!.querySelector("svg.lucide-chevron-right")).toBe(
+      citeChevron,
+    );
 
     const sourceRow = container.querySelector("[data-zotero-connection-row]");
     const linkIconSvg = sourceRow?.querySelector("[data-sidebar-row-icon] svg");
@@ -976,17 +999,25 @@ describe("ZoteroPanel & ZoteroDialog", () => {
       "ghost",
       "outline",
       "default",
-      "default",
+      "outline",
     ]);
-    for (const btn of buttons) expect(btn.dataset.size).toBe("sm");
-    const group = citeFooter.querySelector(
-      '[data-slot="button-group"][aria-label="Add to bibliography"]',
-    )!;
-    expect(group.querySelector(".button-group-separator")).not.toBeNull();
-    expect(group.querySelectorAll("button")).toHaveLength(2);
-    expect(buttons[3].getAttribute("aria-label")).toBe(
-      "Choose target .bib file (references.bib)",
+    expect(buttons.map((btn) => btn.dataset.size)).toEqual([
+      "sm",
+      "sm",
+      "sm",
+      "icon-sm",
+    ]);
+    const [, attach, add, options] = buttons;
+    expect(attach.nextElementSibling).toBe(add.parentElement);
+    expect(add.nextElementSibling).toBe(options);
+    expect(options.getAttribute("aria-label")).toBe(
+      "Bibliography options (references.bib)",
     );
+    expect(options.dataset.hintContent).toBe(
+      "Bibliography options · references.bib",
+    );
+    expect(options.querySelector(".lucide-file-sliders")).not.toBeNull();
+    expect(add.classList).not.toContain("rounded-r-none");
 
     const expectPreview = async (paper: ZoteroItemDetail) => {
       expect(track?.dataset.activeTab).toBe("cite");
@@ -1387,7 +1418,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expectSelection("false", "0 / 1 selected");
     expect(clearButton()).toBeNull();
     expect(checkA.checked).toBe(false);
-    await expectTargets(ITEM_A);
+    await expectTargets();
 
     await act(async () => checkA.click());
     await filterPapers("Missing");
@@ -1422,7 +1453,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     });
     await flushSearch();
     expectSelection("false", "0 / 1 selected");
-    await expectTargets(ITEM_B);
+    await expectTargets();
   });
 
   async function clickUndo() {
@@ -1447,24 +1478,282 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     act(() => toastRoot.unmount());
   }
 
-  async function openBibMenu() {
+  const footerButton = (label: string) =>
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-slot="dialog-footer"] button',
+      ),
+    ).find((btn) => btn.textContent?.trim() === label)!;
+
+  const bibPopover = () =>
+    document.querySelector<HTMLElement>(
+      '[data-slot="popover-content"][aria-label="Bibliography options"]',
+    );
+
+  async function openBibPopover() {
     const trigger = document.querySelector<HTMLButtonElement>(
-      'button[aria-label^="Choose target .bib file"]',
+      'button[aria-label^="Bibliography options ("]',
     )!;
     expect(trigger.disabled).toBe(false);
+    await act(async () => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.dataset.hintContent).toBeUndefined();
+    const popover = bibPopover()!;
+    expect(popover.querySelector("h2")?.textContent).toBe("Bibliography");
+    expect(popover.textContent).toContain("Target .bib");
+    return popover;
+  }
+
+  async function pressEscape() {
     await act(async () => {
-      trigger.dispatchEvent(
+      document.activeElement!.dispatchEvent(
         new KeyboardEvent("keydown", {
-          key: "ArrowDown",
+          key: "Escape",
           bubbles: true,
           cancelable: true,
         }),
       );
     });
-    const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
-    expect(menu.textContent).toContain("Target .bib");
-    return menu;
   }
+
+  it("marks mapped and direct matches in Scope and Cite, including the source line in details", async () => {
+    const direct = makeFile(
+      "references.bib",
+      "@article{VASWANI2017, title={Direct}}\n@book{SU2021ROFORMER, title={Book}}",
+    );
+    useDocumentStore.setState({
+      files: [
+        direct,
+        makeFile(
+          "bib/custom.bib",
+          "% Header\n@book{ManualKey, title={Edited}}",
+        ),
+      ],
+    });
+    useZoteroStore.setState({
+      projectConfig: makeConfig({
+        itemKeyMap: { "user:ITEM_A": "manualkey", "group:9:ITEM_B": "stale" },
+      }),
+      refreshBrowse: vi.fn(async () => {}),
+      searchItems: async () => ({
+        items: [ITEM_A, { ...ITEM_B, hasPdf: false, numChildren: 0 }],
+        totalResults: 2,
+        effectiveScope: "project",
+      }),
+      getItemDetails: async () => [DETAIL_A],
+    });
+    await act(async () =>
+      root.render(<ControlledZoteroDialog initialTab="scope" />),
+    );
+    const badges = () =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[data-zotero-item-id] [title^="Already in "]',
+        ),
+      );
+    await vi.waitFor(() => expect(badges()).toHaveLength(2));
+    expect(badges().map((node) => node.title)).toEqual([
+      "Already in bib/custom.bib",
+      "Already in references.bib",
+    ]);
+    expect(badges()[0].textContent).toBe("In .bib");
+    expect(badges()[0].classList).toContain("bg-emerald-500/15");
+    expect(badges()[0].nextElementSibling?.getAttribute("title")).toBe(
+      "PDF attached",
+    );
+
+    await act(async () => {
+      document
+        .querySelectorAll<HTMLButtonElement>(
+          '[aria-label="Zotero views"] button',
+        )[1]
+        .click();
+    });
+    expect(badges()).toHaveLength(2);
+    expect(
+      document.querySelector('[title="Present in bib/custom.bib:2"]')
+        ?.textContent,
+    ).toBe("In custom.bib");
+    await act(async () =>
+      useDocumentStore.setState({ files: [makeFile("references.bib")] }),
+    );
+    expect(badges()).toHaveLength(0);
+    expect(document.querySelector('[title^="Present in "]')).toBeNull();
+  });
+
+  it("requires checked papers for Cite actions but allows changing the target and duplicate mode", async () => {
+    const mergeItemsIntoBib = vi.fn(async () => null);
+    const setDuplicateBehavior = vi.fn(
+      async (duplicateBehavior: ZoteroDuplicateBehavior) => {
+        useZoteroStore.setState({
+          projectConfig: makeConfig({ duplicateBehavior }),
+        });
+      },
+    );
+    useZoteroStore.setState({
+      setDuplicateBehavior,
+      mergeItemsIntoBib,
+      refreshBrowse: vi.fn(async () => {}),
+      searchItems: async () => ({
+        items: [ITEM_A, ITEM_B],
+        totalResults: 2,
+        effectiveScope: "project",
+      }),
+      getItemDetails: async (refs) =>
+        refs.map((ref) => (ref.key === "ITEM_A" ? DETAIL_A : DETAIL_B)),
+    });
+    await act(async () => root.render(<ControlledZoteroDialog />));
+    const expectActions = (label: string, state: "enabled" | "disabled") => {
+      const button = footerButton(label);
+      expect(button.dataset.variant).toBe("default");
+      expect(button.disabled).toBe(state === "disabled");
+      expect(button.nextElementSibling?.getAttribute("aria-label")).toBe(
+        "Bibliography options (references.bib)",
+      );
+      expect(footerButton("Attach to chat").disabled).toBe(
+        state === "disabled",
+      );
+    };
+    const [checkA, checkB] = document.querySelectorAll<HTMLInputElement>(
+      '[data-zotero-card="papers"] [role="option"] input',
+    );
+    expect(checkA.checked).toBe(false);
+    expect(checkB.checked).toBe(false);
+    expectActions("Add to references.bib", "disabled");
+    const search = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Search Zotero references"]',
+    )!;
+    await act(async () => {
+      search.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    });
+    expect(mergeItemsIntoBib).not.toHaveBeenCalled();
+    await act(async () => checkA.click());
+    expectActions("Add to references.bib", "enabled");
+    await act(async () => checkA.click());
+    expectActions("Add to references.bib", "disabled");
+    const choices = async () =>
+      Array.from(
+        (await openBibPopover()).querySelectorAll<HTMLButtonElement>(
+          '[data-slot="button-group"][aria-label="If already in .bib"] button',
+        ),
+      );
+    const options = await choices();
+    expect(options.map((row) => row.textContent)).toEqual(["Skip", "Update"]);
+    const [skip, update] = options;
+    for (const row of options) expect(row.hasAttribute("title")).toBe(false);
+    expect(skip.getAttribute("aria-pressed")).toBe("true");
+    expect(skip.querySelector(".lucide-corner-up-right")).not.toBeNull();
+    expect(skip.dataset.hintContent).toBe(
+      "Keep existing .bib entries untouched.",
+    );
+    expect(update.getAttribute("aria-pressed")).toBe("false");
+    expect(update.classList).toContain("hover:text-destructive");
+    expect(
+      update.querySelector(".lucide-replace[aria-hidden=true]"),
+    ).not.toBeNull();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => {
+        update.dispatchEvent(new MouseEvent("pointermove", { bubbles: true }));
+        await vi.advanceTimersByTimeAsync(TOOLTIP_HOVER_DELAY_MS);
+      });
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+        "Overwrites matching entries in this .bib — manual edits or renamed citekeys may be replaced (undoable).",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+    await act(async () => update.click());
+    expect(setDuplicateBehavior).toHaveBeenCalledWith("update");
+    expectActions("Update references.bib", "disabled");
+    expect(skip.getAttribute("aria-pressed")).toBe("false");
+    expect(update.getAttribute("aria-pressed")).toBe("true");
+    expect(update.classList).toContain("text-destructive");
+    await pressEscape();
+    expect(bibPopover()).toBeNull();
+    await act(async () => checkA.click());
+    expectActions("Update references.bib", "enabled");
+    const [nextSkip, nextUpdate] = await choices();
+    expect(nextUpdate.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => nextSkip.click());
+    expect(setDuplicateBehavior).toHaveBeenLastCalledWith("skip");
+    expect(nextSkip.getAttribute("aria-pressed")).toBe("true");
+    expect(nextUpdate.getAttribute("aria-pressed")).toBe("false");
+    expectActions("Add to references.bib", "enabled");
+    await pressEscape();
+    await act(async () => checkB.click());
+    expectActions("Add 2 to references.bib", "enabled");
+    const [, updateBoth] = await choices();
+    await act(async () => updateBoth.click());
+    expectActions("Update 2 in references.bib", "enabled");
+  });
+
+  it("opens the target picker for a citation and resets on plain quick cite", async () => {
+    useZoteroStore.setState({
+      refreshBrowse: vi.fn(async () => {}),
+      searchItems: async () => ({
+        items: [],
+        totalResults: 0,
+        effectiveScope: "project",
+      }),
+    });
+    await act(async () =>
+      root.render(
+        <ControlledZoteroDialog initialOpen={false} initialTab="scope" />,
+      ),
+    );
+    const query = () =>
+      document.querySelector<HTMLInputElement>(
+        'input[aria-label="Search Zotero references"]',
+      )!.value;
+    const close = () =>
+      document
+        .querySelector<HTMLButtonElement>('button[aria-label="Close"]')!
+        .click();
+    const onClose = vi.fn();
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("catalex-open-zotero-quick-cite", {
+          detail: {
+            initialQuery: "attention",
+            openTargetBibPicker: true,
+            onClose,
+          },
+        }),
+      );
+    });
+    await act(async () => {
+      await new Promise(requestAnimationFrame);
+    });
+    expect(query()).toBe("attention");
+    expect(bibPopover()?.querySelector("h2")?.textContent).toBe("Bibliography");
+    expect(
+      bibPopover()?.querySelector('[role="radio"][aria-checked="true"]')
+        ?.textContent,
+    ).toBe("references.bib");
+    expect(bibPopover()?.textContent).toContain(
+      "Not linked in any .tex file yet",
+    );
+    await pressEscape();
+    expect(bibPopover()).toBeNull();
+    expect(query()).toBe("attention");
+    expect(onClose).not.toHaveBeenCalled();
+    await pressEscape();
+    expect(onClose).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("catalex-open-zotero-quick-cite"));
+    });
+    await act(async () => {
+      await new Promise(requestAnimationFrame);
+    });
+    expect(query()).toBe("");
+    expect(bibPopover()).toBeNull();
+    await act(async () => close());
+    expect(onClose).toHaveBeenCalledOnce();
+  });
 
   it("allows target selection without results and flags only mismatched TeX links", async () => {
     const longName = "a-very-long-name-for-a-project-bibliography.bib";
@@ -1497,21 +1786,26 @@ describe("ZoteroPanel & ZoteroDialog", () => {
         "No papers match this scope.",
       ),
     );
-    const add = document.querySelector<HTMLButtonElement>(
-      '[aria-label="Add to bibliography"] button',
-    )!;
+    const add = footerButton("Add to references.bib");
     expect(add.disabled).toBe(true);
-    const menu = await openBibMenu();
-    expect(menu.querySelector("input, form, button")).toBeNull();
+    const menu = await openBibPopover();
+    expect(menu.classList).toContain("w-64");
+    expect(menu.classList).toContain("max-w-[calc(100vw-1rem)]");
+    expect(menu.querySelector("input, form")).toBeNull();
     expect(menu.textContent).not.toContain("Reset to automatic target");
     expect(menu.textContent).not.toContain("Not included");
-    expect(menu.textContent).not.toContain("Not linked in .tex");
+    expect(menu.textContent).not.toContain("Not linked in any .tex file yet");
     const rows = Array.from(
-      menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+      menu.querySelectorAll<HTMLElement>(
+        '[role="radiogroup"][aria-label="Target .bib"] [role="radio"]',
+      ),
     );
     expect(
       rows.map((row) => row.querySelector(".font-mono")?.textContent),
     ).toEqual(["Other.bib", "references.bib", longPath, "z/Z.bib"]);
+    for (const row of rows) {
+      expect(row.querySelector(".lucide-file-text")).not.toBeNull();
+    }
     expect(rows[1].getAttribute("aria-checked")).toBe("true");
     expect(rows[1].querySelector('[title="main.tex"]')?.textContent).toBe(
       "in main.tex",
@@ -1528,14 +1822,17 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(filename.classList).toContain("truncate");
     expect(filename.classList).toContain("max-w-[160px]");
     expect(filename.getAttribute("title")).toBe(longPath);
-    const changedMenu = await openBibMenu();
-    expect(changedMenu.textContent).toContain("Not linked in .tex");
+    expect(rows[1].getAttribute("aria-checked")).toBe("false");
+    expect(rows[1].querySelector(".lucide-check")).toBeNull();
+    expect(rows[2].getAttribute("aria-checked")).toBe("true");
+    expect(rows[2].querySelector(".lucide-check")).not.toBeNull();
+    expect(menu.textContent).toContain("Not linked in any .tex file yet");
     await act(async () => {
       useZoteroStore.setState({
         projectConfig: makeConfig({ targetBibPath: "bib/new.bib" }),
       });
     });
-    const newRow = changedMenu.querySelector('[aria-checked="true"]')!;
+    const newRow = menu.querySelector('[aria-checked="true"]')!;
     expect(newRow.querySelector(".font-mono")?.textContent).toBe("bib/new.bib");
     expect(
       newRow.querySelector(".font-mono")?.nextElementSibling?.textContent,
@@ -1545,7 +1842,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     );
     expect(sources?.title).toBe("main.tex\nnested/other.tex");
     expect(sources?.textContent).toBe("in main.tex +1");
-    expect(changedMenu.textContent).not.toContain("Not linked in .tex");
+    expect(menu.textContent).not.toContain("Not linked in any .tex file yet");
   });
 
   it("marks an automatic target as new without a warning, then creates and removes it via Undo", async ({
@@ -1595,16 +1892,21 @@ describe("ZoteroPanel & ZoteroDialog", () => {
       getItemDetails: async () => [DETAIL_A],
     });
     await act(async () => root.render(<ControlledZoteroDialog />));
-    const add = document.querySelector<HTMLButtonElement>(
-      '[aria-label="Add to bibliography"] button',
+    const add = footerButton("Add to references.bib");
+    const checkA = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Select Attention Is All You Need"]',
     )!;
-    await vi.waitFor(() => expect(add.disabled).toBe(false));
-    const menu = await openBibMenu();
-    const row = menu.querySelector<HTMLElement>('[role="menuitemradio"]')!;
+    await act(async () => checkA.click());
+    expect(add.disabled).toBe(false);
+    const menu = await openBibPopover();
+    const row = menu.querySelector<HTMLElement>('[role="radio"]')!;
     expect(row.querySelector(".font-mono")?.textContent).toBe("references.bib");
-    expect(row.lastElementChild?.textContent).toBe("new");
-    expect(menu.textContent).not.toContain("Not linked in .tex");
+    expect(
+      row.querySelector(".font-mono")?.nextElementSibling?.textContent,
+    ).toBe("new");
+    expect(menu.textContent).not.toContain("Not linked in any .tex file yet");
     await act(async () => row.click());
+    await pressEscape();
     await act(async () => add.click());
     expect(create).toHaveBeenCalledWith(
       "/proj",
@@ -1798,19 +2100,14 @@ describe("ZoteroPanel & ZoteroDialog", () => {
         );
       });
 
-      const menu = await openBibMenu();
+      const menu = await openBibPopover();
       const custom = Array.from(
-        menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+        menu.querySelectorAll<HTMLElement>('[role="radio"]'),
       ).find((row) => row.textContent === "bib/custom.bib")!;
       await act(async () => custom.click());
+      await pressEscape();
       expect(setTargetBibPath).toHaveBeenCalledWith("bib/custom.bib");
 
-      const footerButton = (label: string) =>
-        Array.from(
-          document.querySelectorAll<HTMLButtonElement>(
-            '[data-slot="dialog-footer"] button',
-          ),
-        ).find((btn) => btn.textContent?.trim() === label)!;
       const zoteroPill = () =>
         document.querySelector<HTMLButtonElement>(
           '[data-zotero-card="details"] [data-hint-content^="Open in Zotero"]',
@@ -1871,7 +2168,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
       const addButton = footerButton("Add 2 to custom.bib");
       expect(addButton.dataset.variant).toBe("default");
       const trigger = document.querySelector<HTMLButtonElement>(
-        '[aria-label="Choose target .bib file (bib/custom.bib)"]',
+        '[aria-label="Bibliography options (bib/custom.bib)"]',
       )!;
       await act(async () => useZoteroStore.setState({ isSyncing: true }));
       expect(addButton.disabled).toBe(true);
@@ -2025,6 +2322,10 @@ describe("ZoteroPanel & ZoteroDialog", () => {
       expect(document.body.textContent).toContain("Attention Is All You Need");
     });
 
+    const checkA = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Select Attention Is All You Need"]',
+    )!;
+    await act(async () => checkA.click());
     const addBtn = Array.from(document.body.querySelectorAll("button")).find(
       (btn) => btn.textContent?.trim() === "Add to references.bib",
     );

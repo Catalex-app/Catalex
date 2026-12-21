@@ -1,4 +1,5 @@
 import { act } from "react";
+import { isMacPlatform } from "@/lib/keyboard-shortcuts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProposedChangesPanel } from "./proposed-changes-panel";
@@ -113,11 +114,20 @@ describe("ProposedChangesPanel", () => {
     );
     const panel = container.querySelector("[data-proposed-changes-panel]")!;
     const buttons = Array.from(panel.querySelectorAll("button"));
+    const modifier = isMacPlatform() ? "⌘" : "Ctrl";
     expect(buttons.map((button) => button.textContent)).toEqual([
       "Use Ancestors",
-      "Reject All⌘N",
-      "Accept All⌘Y",
+      `Reject All${modifier}N`,
+      `Accept All${modifier}Y`,
     ]);
+    expect(
+      buttons.map((button) =>
+        Array.from(
+          button.querySelectorAll('kbd[data-variant="on-color"]'),
+          (key) => key.textContent,
+        ),
+      ),
+    ).toEqual([[], [modifier, "N"], [modifier, "Y"]]);
     act(() => buttons.forEach((button) => button.click()));
     expect(starting).toHaveBeenCalledOnce();
     expect(current).toHaveBeenCalledOnce();

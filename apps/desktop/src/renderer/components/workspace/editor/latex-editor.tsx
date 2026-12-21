@@ -199,6 +199,7 @@ import {
   SelectionToolbar,
   type ToolbarAction,
 } from "./selection-toolbar";
+import { CitationPopup, type CitationControls } from "./citation-popup";
 import { storedCommentColor, type CommentColor } from "@/lib/comment-colors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -825,6 +826,7 @@ export function LatexEditor({
     reviewToolbarTarget ? createPortal(bar, reviewToolbarTarget) : bar;
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const citationControls = useRef<CitationControls | null>(null);
   const [editorMountNonce, setEditorMountNonce] = useState(0);
   const [editorReadyRevision, setEditorReadyRevision] = useState(0);
   useLayoutEffect(() => {
@@ -2281,6 +2283,7 @@ export function LatexEditor({
         savedSelection.selection = savedSelection.selection.map(update.changes);
       }
       if (update.selectionSet || update.docChanged) {
+        citationControls.current?.update();
         followingPdfRef.current = null;
         const { from, to } = update.state.selection.main;
         setEditorSelectedText(update.state.sliceDoc(from, to));
@@ -2860,6 +2863,21 @@ export function LatexEditor({
     const state = EditorState.create({
       doc: currentContent,
       extensions: [
+        Prec.highest(
+          keymap.of(
+            [
+              "ArrowDown",
+              "ArrowUp",
+              "Enter",
+              "Tab",
+              "Escape",
+              "Ctrl-Space",
+            ].map((key) => ({
+              key,
+              run: () => citationControls.current?.key(key) ?? false,
+            })),
+          ),
+        ),
         compileKeymap,
         EditorView.scrollMargins.of((view) => ({ bottom: editorInset(view) })),
         isMarkdownDocument ? markdownFileDrop : [],
@@ -5784,6 +5802,20 @@ export function LatexEditor({
             !isFilePreview &&
             !isLargeFileNotLoaded && (
               <>
+                {viewRef.current &&
+                  (isLatexDocument ||
+                    /\.tex$/i.test(activeFile?.relativePath ?? "")) && (
+                    <CitationPopup
+                      key={editorReadyRevision}
+                      view={viewRef.current}
+                      controls={citationControls}
+                      editable={
+                        !isEditorReadOnly &&
+                        !isReviewDisplay &&
+                        !reviewingSnapshot
+                      }
+                    />
+                  )}
                 <EditorTextHost
                   hostRef={containerRef}
                   hidden={!!reviewingSnapshot}

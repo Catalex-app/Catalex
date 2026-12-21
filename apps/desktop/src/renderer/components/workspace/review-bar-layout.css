@@ -35,6 +35,7 @@
   max-inline-size: none;
 }
 
-.review-bar-actions[data-hide-shortcuts]:not([data-measuring]) kbd {
+.review-bar-actions[data-hide-shortcuts]:not([data-measuring]) kbd,
+.review-bar-actions[data-hide-shortcuts]:not([data-measuring]) [data-slot="shortcut-keys"] {
   display: none;
 }

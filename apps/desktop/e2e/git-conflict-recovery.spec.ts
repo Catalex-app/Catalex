@@ -48,6 +48,21 @@ async function openImage(page: Page, scenario = "mixed", rebase = false) {
   return view;
 }
 
+async function expectDecisionShortcut(
+  button: Locator,
+  letter: string,
+  visible: boolean,
+) {
+  const group = button.locator('[data-slot="shortcut-keys"]');
+  await expect(group).toHaveCount(1);
+  await expect(group).toBeVisible({ visible });
+  if (!visible) await expect(group).toHaveCSS("display", "none");
+  const keys = group.locator("kbd");
+  await expect(keys).toHaveText([/^(⌘|Ctrl)$/, letter]);
+  for (const key of await keys.all())
+    await expect(key).toBeVisible({ visible });
+}
+
 async function expectImageFit(image: Locator, dimension: "width" | "height") {
   await expect
     .poll(() =>
@@ -942,7 +957,7 @@ test("conflict image controls move into the menu and return to the header", asyn
   await expect(
     view.getByRole("toolbar", { name: "Image controls" }),
   ).toHaveCount(3);
-  await expect(accept.locator("kbd")).toBeVisible();
+  await expectDecisionShortcut(accept, "N", true);
   await expect(size).toBeVisible();
   await expect(fitHeight).toBeVisible();
   await expect(fitWidth).toBeVisible();
@@ -950,7 +965,7 @@ test("conflict image controls move into the menu and return to the header", asyn
   const wideHeight = (await header.boundingBox())!.height;
 
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(accept.locator("kbd")).toBeHidden();
+  await expectDecisionShortcut(accept, "N", false);
   await expect(size).toBeHidden();
   await expect(fitHeight).toBeVisible();
   await expect(fitWidth).toBeVisible();
@@ -962,7 +977,7 @@ test("conflict image controls move into the menu and return to the header", asyn
 
   await page.setViewportSize({ width: 800, height: 700 });
   await expect(accept).toBeVisible();
-  await expect(accept.locator("kbd")).toBeHidden();
+  await expectDecisionShortcut(accept, "N", false);
   await expect(size).toBeHidden();
   await expect(fitHeight).toBeHidden();
   await expect(fitWidth).toBeHidden();
@@ -1007,7 +1022,7 @@ test("conflict image controls move into the menu and return to the header", asyn
     .poll(async () => (await image.boundingBox())!.width / fitWidthBox.width)
     .toBeCloseTo(1.25, 1);
   await page.setViewportSize({ width: 1800, height: 900 });
-  await expect(accept.locator("kbd")).toBeVisible();
+  await expectDecisionShortcut(accept, "N", true);
   await expect(size).toBeVisible();
   await expect(fitHeight).toBeVisible();
   await expect(fitWidth).toBeVisible();
@@ -1324,6 +1339,7 @@ for (const [file, choice, key] of [
   test(`${file} resolves ${choice} from its header shortcut`, async ({
     page,
   }) => {
+    await page.setViewportSize({ width: 1800, height: 900 });
     await openProject(page);
     await openFile(page, file);
     const pane = page.getByRole("region", {
@@ -1336,9 +1352,7 @@ for (const [file, choice, key] of [
       exact: true,
     });
     await expect(accept).toContainText(`Accept ${choice}`);
-    await expect(accept.locator("kbd")).toHaveText(
-      new RegExp(`^(?:⌘|Ctrl\\+?)${key.toUpperCase()}$`),
-    );
+    await expectDecisionShortcut(accept, key.toUpperCase(), true);
     await expect(pane.locator("header")).toHaveCount(1);
     if (file === "data.bin") {
       await expect(header).toContainText("BIN file · 4 KB");

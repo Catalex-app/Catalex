@@ -1507,6 +1507,7 @@ async fn project_config_survives_relocation_clear_key_preserves_project_and_lega
                 target_bib_path: Some(Some("bib/refs.bib".to_string())),
                 last_synced_at: None,
                 item_key_map: Some(key_map),
+                ..Default::default()
             },
         )
         .await?;
@@ -2428,6 +2429,31 @@ async fn workspace_mcp_reviewer_mode_enforces_local_only_and_resolves_bound_stor
 
     local_handle.abort();
     web_handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn duplicate_behavior_defaults_to_skip_and_persists_across_sync() -> TestResult {
+    let legacy: ZoteroProjectConfig = serde_json::from_str(r#"{"enabled":true}"#)?;
+    assert_eq!(legacy.duplicate_behavior, ZoteroDuplicateBehavior::Skip);
+
+    let temp = TempDir::new()?;
+    let service = make_test_service(&temp, String::new(), String::new(), String::new());
+    let project = temp.path().join("paper");
+    fs::create_dir_all(&project)?;
+    let root = project.to_string_lossy();
+    let patch = serde_json::from_value(json!({ "duplicateBehavior": "update" }))?;
+    service
+        .zotero
+        .set_project_config(&service, &root, patch)
+        .await?;
+    service
+        .zotero
+        .record_sync(&service, &root, None, HashMap::new(), None)
+        .await?;
+    let saved = service.zotero.get_project_config(&service, &root)?;
+    assert_eq!(saved.duplicate_behavior, ZoteroDuplicateBehavior::Update);
+    assert_eq!(serde_json::to_value(saved)?["duplicateBehavior"], "update");
     Ok(())
 }
 

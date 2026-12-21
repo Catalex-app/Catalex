@@ -112,6 +112,7 @@ import { fetchCcfddlDeadlines, resolveCcfddlCatLabel } from "@/lib/ccfddl";
 import { cn } from "@/lib/utils";
 import {
   formatKeyboardShortcut,
+  formatKeyboardShortcutParts,
   resolveKeyboardShortcut,
 } from "@/lib/keyboard-shortcuts";
 import { isMarkdownFile, isMarkdownPath } from "@/lib/markdown";
@@ -167,6 +168,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { Input } from "@/components/ui/input";
+import { ShortcutKeys } from "@/components/ui/kbd";
 import { open as openDialog } from "@/lib/desktop/dialog";
 import { getCurrentWebview } from "@/lib/desktop/webview";
 import { createLogger } from "@/lib/debug/logger";
@@ -247,9 +249,9 @@ export function SidebarUtilityControls({
   const overrides = useSettingsStore(
     (state) => state.keyboardShortcutOverrides,
   );
-  const shortcut = formatKeyboardShortcut(
-    resolveKeyboardShortcut(overrides, "open-settings"),
-  );
+  const settingsBinding = resolveKeyboardShortcut(overrides, "open-settings");
+  const shortcut = formatKeyboardShortcut(settingsBinding);
+  const settingsShortcutParts = formatKeyboardShortcutParts(settingsBinding);
 
   return (
     <div
@@ -271,15 +273,13 @@ export function SidebarUtilityControls({
             <span data-settings-detail aria-hidden={hasUpdate}>
               Settings
             </span>
-            {shortcut ? (
-              <kbd
-                data-settings-detail
-                aria-hidden={hasUpdate}
-                className="ml-auto min-w-0 truncate font-normal font-sans text-muted-foreground text-xs"
-              >
-                {shortcut}
-              </kbd>
-            ) : null}
+            <ShortcutKeys
+              variant="soft"
+              keys={settingsShortcutParts}
+              data-settings-detail
+              aria-hidden={hasUpdate}
+              className="ml-auto"
+            />
           </Button>
         </SidebarRow>
       </Hint>

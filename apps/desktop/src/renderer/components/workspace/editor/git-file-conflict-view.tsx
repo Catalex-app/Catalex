@@ -1,3 +1,5 @@
+import { ShortcutKeys } from "@/components/ui/kbd";
+import { formatKeyboardShortcutParts } from "@/lib/keyboard-shortcuts";
 import { FileVersionPane } from "./file-version-pane";
 import {
   WorkspacePanel,
@@ -185,9 +187,12 @@ export function GitFileConflictView({
             ? "Use starting file"
             : `Accept ${choice}`}
         {!resolving && choice !== "ancestor" && (
-          <kbd className="ml-1 rounded bg-white/20 px-1 py-0.5 font-mono text-[10px]">
-            {choice === "current" ? "⌘N" : "⌘Y"}
-          </kbd>
+          <ShortcutKeys
+            variant="on-color"
+            keys={formatKeyboardShortcutParts(
+              choice === "incoming" ? "Mod+KeyY" : "Mod+KeyN",
+            )}
+          />
         )}
       </button>
     );

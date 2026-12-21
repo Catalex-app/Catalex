@@ -1,5 +1,24 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
+
+async function expectSettingsDetails(footer: Locator, visible: boolean) {
+  const settings = footer.getByRole("button", {
+    name: "Settings",
+    exact: true,
+  });
+  const label = settings.locator("span[data-settings-detail]:not([data-slot])");
+  const group = settings.locator(
+    '[data-settings-detail][data-slot="shortcut-keys"]',
+  );
+  await expect(label).toHaveText("Settings");
+  await expect(label).toBeVisible({ visible });
+  await expect(group).toHaveCount(1);
+  await expect(group).toBeVisible({ visible });
+  const keys = group.locator("kbd");
+  await expect(keys).toHaveText([/^(⌘|Ctrl)$/, ","]);
+  for (const key of await keys.all())
+    await expect(key).toBeVisible({ visible });
+}
 
 test("welcome sidebar update opens About before the manual release action", async ({
   page,
@@ -96,11 +115,7 @@ for (const project of [false, true]) {
       "flex-grow",
       "1",
     );
-    await expect(
-      footer
-        .getByRole("button", { name: "Settings", exact: true })
-        .locator("kbd"),
-    ).toBeVisible();
+    await expectSettingsDetails(footer, true);
     const wide = await footer
       .getByRole("button", { name: "Settings", exact: true })
       .boundingBox();
@@ -115,6 +130,14 @@ for (const project of [false, true]) {
       footer,
       `../../output/updater-footer-current-${project ? "project" : "welcome"}.png`,
     );
+    const group = footer.locator('[data-slot="shortcut-keys"]');
+    for (const width of [180, 181]) {
+      await footer.evaluate((element, width) => {
+        element.style.width = `${width}px`;
+      }, width);
+      if (width === 180) await expect(group).toHaveCSS("display", "none");
+      else await expectSettingsDetails(footer, true);
+    }
   });
 }
 
@@ -123,18 +146,13 @@ test("update footer compacts Settings and adapts its solid action to available s
 }) => {
   await page.goto("/?debug=updater");
   const footer = page.locator(".sidebar-utility-controls");
-  const settings = footer.getByRole("button", {
-    name: "Settings",
-    exact: true,
-  });
   const update = footer.getByRole("button", { name: /Update available:/ });
   await expect(update).toBeVisible();
   await expect(footer.locator(".sidebar-settings-button")).toHaveCSS(
     "flex-grow",
     "0",
   );
-  await expect(settings.locator("span[data-settings-detail]")).toBeHidden();
-  await expect(settings.locator("kbd")).toBeHidden();
+  await expectSettingsDetails(footer, false);
   await footer.evaluate((element) => {
     element.style.width = "240px";
   });
@@ -165,7 +183,7 @@ test("update footer compacts Settings and adapts its solid action to available s
     element.style.width = "200px";
   });
   await expect(update).toHaveText("Update", { useInnerText: true });
-  await expect(settings.locator("kbd")).toBeHidden();
+  await expectSettingsDetails(footer, false);
   const right = await footer
     .getByRole("button", { name: "Appearance", exact: true })
     .boundingBox();
@@ -280,7 +298,9 @@ test("reduced motion removes the update expansion and hidden updates cannot rece
     "transition-duration",
     "0s",
   );
-  await expect(footer.locator("kbd")).toHaveCSS("transition-delay", "0s");
+  await expect(
+    footer.locator('[data-settings-detail][data-slot="shortcut-keys"]'),
+  ).toHaveCSS("transition-delay", "0s");
   await expect(footer.locator(".sidebar-settings-button")).toHaveCSS(
     "flex-grow",
     "0",
@@ -433,11 +453,7 @@ test("About keeps a version skipped across windows, reloads, and explicit refres
     "flex-grow",
     "1",
   );
-  await expect(
-    footer
-      .getByRole("button", { name: "Settings", exact: true })
-      .locator("kbd"),
-  ).toBeVisible();
+  await expectSettingsDetails(footer, true);
   await page.reload();
   await expect(page.locator(".cm-content").first()).toBeVisible();
   await expect(update).toHaveCount(0);
@@ -641,7 +657,7 @@ for (const width of [148, 200, 260]) {
       expect(Number(frames[0][6]) - Number(frames[0][3])).toBe(8);
       expect(frames[0].at(-1)).toBe(true);
       for (const frame of frames) expect(frame).toEqual(frames[0]);
-      await expect(footer.locator("span[data-settings-detail]")).toBeHidden();
+      await expectSettingsDetails(footer, false);
       if (stage === "downloading") {
         await expect(button).toBeDisabled();
         await expect(button).toHaveAccessibleName(

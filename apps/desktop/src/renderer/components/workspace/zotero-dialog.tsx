@@ -13,7 +13,9 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CopyIcon,
+  CornerUpRightIcon,
   ExternalLinkIcon,
+  FileSlidersIcon,
   FileTextIcon,
   FilterIcon,
   HighlighterIcon,
@@ -21,6 +23,7 @@ import {
   LoaderIcon,
   MessageSquarePlusIcon,
   RefreshCwIcon,
+  ReplaceIcon,
   SearchIcon,
   StickyNoteIcon,
   XIcon,
@@ -40,18 +43,20 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DialogList } from "@/components/ui/dialog-list";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { PopupHeader, PopupSeparator } from "@/components/ui/popup-surface";
 import { Hint } from "@/components/ui/tooltip";
 import { createZoteroContextBadge } from "@/lib/chat-context";
+import {
+  buildProjectCitationIndex,
+  findProjectCitationForZoteroItem,
+  type ProjectCitationEntry,
+} from "@/lib/citation-index";
 import { open as openExternal } from "@/lib/desktop/shell";
 import { cn } from "@/lib/utils";
 import type {
@@ -86,6 +91,12 @@ import {
 
 export type ZoteroDialogTab = "scope" | "cite";
 
+export interface OpenZoteroQuickCiteDetail {
+  initialQuery?: string;
+  openTargetBibPicker?: boolean;
+  onClose?: () => void;
+}
+
 const ZOTERO_DIALOG_TABS = [
   { value: "scope", label: "Scope", icon: FilterIcon },
   { value: "cite", label: "Cite", icon: AtSignIcon },
@@ -93,6 +104,9 @@ const ZOTERO_DIALOG_TABS = [
 
 const SEARCH_DEBOUNCE_MS = 180;
 const SEARCH_PAGE_SIZE = 100;
+const SKIP_HINT = "Keep existing .bib entries untouched.";
+const UPDATE_HINT =
+  "Overwrites matching entries in this .bib — manual edits or renamed citekeys may be replaced (undoable).";
 
 async function runUndoBibMerge(
   undo: () => Promise<boolean>,
@@ -106,7 +120,7 @@ async function runUndoBibMerge(
   }
 }
 
-function showMergeToast(outcome: ZoteroBibMergeOutcome) {
+export function showZoteroBibMergeToast(outcome: ZoteroBibMergeOutcome) {
   const { changed, created, undo, targetBibPath } = outcome;
   const text = formatZoteroSyncToast(targetBibPath, outcome);
   if (changed && undo) {
@@ -161,6 +175,7 @@ export function ZoteroDialog({
   const refreshStatus = useZoteroStore((s) => s.refreshStatus);
   const refreshBrowse = useZoteroStore((s) => s.refreshBrowse);
   const setTargetBibPath = useZoteroStore((s) => s.setTargetBibPath);
+  const setDuplicateBehavior = useZoteroStore((s) => s.setDuplicateBehavior);
   const searchItems = useZoteroStore((s) => s.searchItems);
   const getItemDetails = useZoteroStore((s) => s.getItemDetails);
   const mergeItemsIntoBib = useZoteroStore((s) => s.mergeItemsIntoBib);
@@ -170,6 +185,20 @@ export function ZoteroDialog({
   const enabled = Boolean(projectConfig?.enabled);
   const extensionEnabled = status?.extensionEnabled ?? true;
   const connected = Boolean(status?.connected);
+  const duplicateBehavior = projectConfig?.duplicateBehavior ?? "skip";
+  const projectCitationIndex = useMemo(
+    () =>
+      open && enabled && connected ? buildProjectCitationIndex(files) : null,
+    [open, enabled, connected, files],
+  );
+  function findExistingBibEntry(item: ZoteroItemSummary) {
+    return findProjectCitationForZoteroItem(
+      projectCitationIndex,
+      projectConfig?.itemKeyMap,
+      item,
+    );
+  }
+
   const isEmptyCustomScope = Boolean(
     projectConfig?.scope.mode === "custom" &&
       projectConfig.scope.libraries.length === 0 &&
@@ -227,11 +256,13 @@ export function ZoteroDialog({
     });
   }, [showBibMenu, files]);
   const resolvedExists = projectBibFiles.includes(resolvedBibPath);
+  const resolvedInTex = sourcesFor(resolvedBibPath);
   const bibPaths = resolvedExists
     ? projectBibFiles
     : [...projectBibFiles, resolvedBibPath];
 
   const [query, setQuery] = useState("");
+  const [bibMenuOpen, setBibMenuOpen] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -272,13 +303,22 @@ export function ZoteroDialog({
   const activeItemIdRef = useRef<string | null>(null);
   const detailCacheRef = useRef<Map<string, ZoteroItemDetail>>(new Map());
   const wasOpenRef = useRef(false);
+  const pendingInitialQueryRef = useRef<string | null>(null);
+  const pendingOpenBibPickerRef = useRef(false);
+  const pendingOnCloseRef = useRef<(() => void) | null>(null);
   const browseAttemptedForOpenRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
 
-  // Listen for Cmd+Shift+K global event in Author workspace -> opens on Cite tab.
+  // Cmd+Shift+K and the editor citation popup both open the Cite tab.
   useEffect(() => {
-    const handleOpen = () => {
+    const handleOpen = (event: Event) => {
       if (!extensionEnabled) return;
+      const detail = (
+        event as CustomEvent<OpenZoteroQuickCiteDetail | undefined>
+      ).detail;
+      pendingInitialQueryRef.current = detail?.initialQuery?.trim() || null;
+      pendingOpenBibPickerRef.current = Boolean(detail?.openTargetBibPicker);
+      pendingOnCloseRef.current = detail?.onClose ?? null;
       onTabChange("cite");
       onOpenChange(true);
     };
@@ -290,28 +330,51 @@ export function ZoteroDialog({
 
   useEffect(() => {
     return () => {
+      pendingOnCloseRef.current = null;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
     };
   }, []);
 
-  // Reset transient state each time dialog opens.
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
+    const justClosed = !open && wasOpenRef.current;
     wasOpenRef.current = open;
+    if (justClosed) {
+      setBibMenuOpen(false);
+      pendingInitialQueryRef.current = null;
+      pendingOpenBibPickerRef.current = false;
+      const onClose = pendingOnCloseRef.current;
+      pendingOnCloseRef.current = null;
+      onClose?.();
+    }
     if (!justOpened) return;
 
     activeItemIdRef.current = null;
     detailCacheRef.current.clear();
     clearError();
-    setQuery("");
+    setQuery(pendingInitialQueryRef.current ?? "");
+    pendingInitialQueryRef.current = null;
+    setBibMenuOpen(false);
     setActiveDetail(null);
     setSearchError(null);
     setDetailError(null);
     setBibtexExpanded(false);
     setAbstractExpanded(false);
   }, [open, clearError]);
+
+  useEffect(() => {
+    if (!showBibMenu) {
+      setBibMenuOpen(false);
+      return;
+    }
+    if (!pendingOpenBibPickerRef.current) return;
+    pendingOpenBibPickerRef.current = false;
+    // Let the dialog lay out the trigger before Radix positions the popover.
+    const frame = window.requestAnimationFrame(() => setBibMenuOpen(true));
+    return () => window.cancelAnimationFrame(frame);
+  }, [showBibMenu]);
 
   // Preserve selections across searches, but never expose old rows under a new scope.
   useEffect(() => {
@@ -621,11 +684,14 @@ export function ZoteroDialog({
     () => Array.from(selectedMap.values()),
     [selectedMap],
   );
-  const targetItems = useMemo(
-    () =>
-      selectedItems.length > 0 ? selectedItems : activeItem ? [activeItem] : [],
-    [selectedItems, activeItem],
-  );
+  const bibActionPrefix =
+    duplicateBehavior === "update"
+      ? selectedItems.length > 1
+        ? `Update ${selectedItems.length} in `
+        : "Update "
+      : selectedItems.length > 1
+        ? `Add ${selectedItems.length} to `
+        : "Add to ";
 
   const toggleItemSelection = useCallback((item: ZoteroItemSummary) => {
     const id = itemRefId(item);
@@ -680,20 +746,20 @@ export function ZoteroDialog({
   );
 
   const handleAddToBib = useCallback(async () => {
-    if (targetItems.length === 0 || isSyncing) return;
+    if (selectedItems.length === 0 || isSyncing) return;
     clearError();
     const outcome = await mergeItemsIntoBib(
-      targetItems.map(({ libraryId, key }) => ({ libraryId, key })),
+      selectedItems.map(({ libraryId, key }) => ({ libraryId, key })),
     );
-    if (outcome) showMergeToast(outcome);
-  }, [targetItems, isSyncing, clearError, mergeItemsIntoBib]);
+    if (outcome) showZoteroBibMergeToast(outcome);
+  }, [selectedItems, isSyncing, clearError, mergeItemsIntoBib]);
 
   const handleAttachToChat = useCallback(async () => {
-    if (targetItems.length === 0 || isAttaching) return;
+    if (selectedItems.length === 0 || isAttaching) return;
     setIsAttaching(true);
     try {
       const missingRefs: ZoteroItemRef[] = [];
-      for (const item of targetItems) {
+      for (const item of selectedItems) {
         if (!detailCacheRef.current.has(itemRefId(item))) {
           missingRefs.push({ libraryId: item.libraryId, key: item.key });
         }
@@ -710,7 +776,7 @@ export function ZoteroDialog({
       let attachedCount = 0;
       let singleCitekey = "";
 
-      for (const item of targetItems) {
+      for (const item of selectedItems) {
         const detail = detailCacheRef.current.get(itemRefId(item));
         const badge = createZoteroContextBadge({
           libraryId: detail?.libraryId ?? item.libraryId,
@@ -746,7 +812,7 @@ export function ZoteroDialog({
     } finally {
       setIsAttaching(false);
     }
-  }, [targetItems, isAttaching, getItemDetails, onOpenChange]);
+  }, [selectedItems, isAttaching, getItemDetails, onOpenChange]);
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent) => {
@@ -792,7 +858,7 @@ export function ZoteroDialog({
       if (
         event.key === "Enter" &&
         (isInSearchInput || (isInList && !isInteractiveChild)) &&
-        targetItems.length > 0
+        selectedItems.length > 0
       ) {
         event.preventDefault();
         void handleAddToBib();
@@ -805,7 +871,7 @@ export function ZoteroDialog({
       results.length,
       activeItem,
       toggleItemSelection,
-      targetItems.length,
+      selectedItems.length,
       handleAddToBib,
     ],
   );
@@ -1177,8 +1243,11 @@ export function ZoteroDialog({
 
                             const RowBlock =
                               activeTab === "scope" ? "span" : "div";
+                            const existingBibEntry = findExistingBibEntry(item);
                             const hasIndicators =
-                              item.hasPdf || item.numChildren > 0;
+                              Boolean(existingBibEntry) ||
+                              item.hasPdf ||
+                              item.numChildren > 0;
                             const paperContent = (
                               <>
                                 <RowBlock className="line-clamp-2 font-medium text-foreground text-xs leading-snug">
@@ -1195,6 +1264,14 @@ export function ZoteroDialog({
                                     )}
                                     {hasIndicators && (
                                       <span className="flex shrink-0 items-center gap-1.5 text-[10px] text-muted-foreground">
+                                        {existingBibEntry && (
+                                          <span
+                                            className="inline-flex shrink-0 items-center rounded-md bg-emerald-500/15 px-1.5 py-px font-medium text-[10px] text-emerald-700 dark:text-emerald-400"
+                                            title={`Already in ${existingBibEntry.sourcePath}`}
+                                          >
+                                            In .bib
+                                          </span>
+                                        )}
                                         {item.hasPdf && (
                                           <span
                                             role="img"
@@ -1358,6 +1435,9 @@ export function ZoteroDialog({
                     ) : (
                       <ItemDetailPreview
                         summary={activeItem}
+                        activeExistingBibEntry={findExistingBibEntry(
+                          activeItem,
+                        )}
                         openInZoteroTarget={openInZoteroTarget}
                         detail={displayedDetail}
                         isLoading={isLoadingDetail}
@@ -1438,7 +1518,7 @@ export function ZoteroDialog({
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={targetItems.length === 0 || isAttaching}
+                    disabled={selectedItems.length === 0 || isAttaching}
                     onClick={() => void handleAttachToChat()}
                   >
                     {isAttaching ? (
@@ -1448,16 +1528,12 @@ export function ZoteroDialog({
                     )}
                     <span>Attach to chat</span>
                   </Button>
-                  <ButtonGroup
-                    variant="plain"
-                    aria-label="Add to bibliography"
-                    className="inline-flex h-8 shrink-0 items-center"
-                  >
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <Button
                       type="button"
                       size="sm"
-                      className="min-w-0 rounded-r-none"
-                      disabled={targetItems.length === 0 || isSyncing}
+                      className="min-w-0"
+                      disabled={selectedItems.length === 0 || isSyncing}
                       onClick={() => void handleAddToBib()}
                     >
                       {isSyncing && (
@@ -1468,9 +1544,7 @@ export function ZoteroDialog({
                       )}
                       <span className="inline-flex min-w-0 items-center">
                         <span className="shrink-0 whitespace-pre">
-                          {selectedItems.length > 1
-                            ? `Add ${selectedItems.length} to `
-                            : "Add to "}
+                          {bibActionPrefix}
                         </span>
                         <span
                           className="max-w-[160px] truncate"
@@ -1480,82 +1554,166 @@ export function ZoteroDialog({
                         </span>
                       </span>
                     </Button>
-                    <span
-                      aria-hidden="true"
-                      className="button-group-separator z-10 [--border:color-mix(in_srgb,var(--primary-foreground)_28%,transparent)] [--button-group-separator-inset:6px]"
-                    />
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          type="button"
-                          size="sm"
-                          className="w-7 rounded-l-none px-0"
-                          aria-label={`Choose target .bib file (${resolvedBibPath})`}
-                          disabled={isSyncing}
-                        >
-                          <ChevronDownIcon
-                            className="size-3.5"
-                            aria-hidden="true"
-                          />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent
+                    <Popover open={bibMenuOpen} onOpenChange={setBibMenuOpen}>
+                      <Hint
+                        content={
+                          bibMenuOpen
+                            ? undefined
+                            : `Bibliography options · ${resolvedBibPath}`
+                        }
+                      >
+                        <PopoverTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="icon-sm"
+                            aria-label={`Bibliography options (${resolvedBibPath})`}
+                            disabled={isSyncing}
+                          >
+                            <FileSlidersIcon
+                              className="size-3.5"
+                              aria-hidden="true"
+                            />
+                          </Button>
+                        </PopoverTrigger>
+                      </Hint>
+                      <PopoverContent
                         side="top"
                         align="end"
                         sideOffset={8}
-                        className="w-72"
+                        collisionPadding={8}
+                        aria-label="Bibliography options"
+                        onCloseAutoFocus={(event) => event.preventDefault()}
+                        className="w-64 max-w-[calc(100vw-1rem)] p-1"
                       >
-                        <DropdownMenuLabel>Target .bib</DropdownMenuLabel>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuRadioGroup
-                          value={resolvedBibPath}
-                          onValueChange={(next) => void setTargetBibPath(next)}
-                        >
-                          {bibPaths.map((bibPath) => {
-                            const sources = sourcesFor(bibPath);
-                            return (
-                              <DropdownMenuRadioItem
-                                key={bibPath}
-                                value={bibPath}
-                                indicator={<CheckIcon className="size-3.5" />}
-                                indicatorPosition="end"
-                                className="gap-2"
-                              >
-                                <span className="min-w-0 flex-1 truncate font-mono text-xs">
-                                  {bibPath}
-                                </span>
-                                {!resolvedExists &&
-                                  bibPath === resolvedBibPath && (
+                        <PopupHeader>
+                          <FileSlidersIcon
+                            className="size-3.5 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          <h2>Bibliography</h2>
+                        </PopupHeader>
+                        <PopupSeparator />
+                        <div className="px-2 py-1.5">
+                          <div className="mb-1 font-medium text-muted-foreground text-xs">
+                            Target .bib
+                          </div>
+                          <div
+                            role="radiogroup"
+                            aria-label="Target .bib"
+                            className="app-scrollbar max-h-44 space-y-0.5 overflow-y-auto"
+                          >
+                            {bibPaths.map((bibPath) => {
+                              const isSelected = bibPath === resolvedBibPath;
+                              const sources = sourcesFor(bibPath);
+                              return (
+                                <button
+                                  key={bibPath}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={isSelected}
+                                  onClick={() => void setTargetBibPath(bibPath)}
+                                  className={cn(
+                                    "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors",
+                                    isSelected
+                                      ? "bg-accent text-accent-foreground"
+                                      : "hover:bg-accent",
+                                  )}
+                                >
+                                  <FileTextIcon
+                                    className="size-3.5 shrink-0 text-muted-foreground"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="min-w-0 flex-1 truncate font-mono">
+                                    {bibPath}
+                                  </span>
+                                  {!resolvedExists && isSelected && (
                                     <span className="shrink-0 font-sans text-[10px] text-muted-foreground">
                                       new
                                     </span>
                                   )}
-                                {sources && (
-                                  <span
-                                    className="max-w-[115px] shrink-0 truncate font-sans text-[11px] text-muted-foreground"
-                                    title={sources.join("\n")}
-                                  >
-                                    in {sources[0].split(/[\\/]/).pop()}
-                                    {sources.length > 1 &&
-                                      ` +${sources.length - 1}`}
-                                  </span>
-                                )}
-                              </DropdownMenuRadioItem>
-                            );
-                          })}
-                        </DropdownMenuRadioGroup>
-                        {referencedBibSources.size > 0 &&
-                          !sourcesFor(resolvedBibPath) && (
-                            <>
-                              <DropdownMenuSeparator />
-                              <p className="px-2 py-1.5 text-[11px] text-muted-foreground">
-                                Not linked in .tex
-                              </p>
-                            </>
+                                  {sources && (
+                                    <span
+                                      className="max-w-[115px] shrink-0 truncate font-sans text-[11px] text-muted-foreground"
+                                      title={sources.join("\n")}
+                                    >
+                                      in {sources[0].split(/[\\/]/).pop()}
+                                      {sources.length > 1 &&
+                                        ` +${sources.length - 1}`}
+                                    </span>
+                                  )}
+                                  {isSelected && (
+                                    <CheckIcon
+                                      className="size-3.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {!resolvedInTex && resolvedExists && (
+                            <p className="mt-1.5 px-2 text-[11px] text-muted-foreground leading-snug">
+                              Not linked in any .tex file yet
+                            </p>
                           )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </ButtonGroup>
+                        </div>
+                        <PopupSeparator />
+                        <div className="shrink-0 px-2 py-1.5">
+                          <div className="mb-1.5 font-medium text-muted-foreground text-xs">
+                            If already in .bib
+                          </div>
+                          <ButtonGroup
+                            aria-label="If already in .bib"
+                            className="flex gap-1"
+                          >
+                            <Hint side="bottom" content={SKIP_HINT}>
+                              <button
+                                type="button"
+                                aria-pressed={duplicateBehavior === "skip"}
+                                className={cn(
+                                  "flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-1.5 font-medium text-xs transition-colors motion-reduce:transition-none",
+                                  duplicateBehavior === "skip"
+                                    ? "bg-background text-foreground shadow-sm"
+                                    : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+                                )}
+                                onClick={() =>
+                                  void setDuplicateBehavior("skip")
+                                }
+                              >
+                                <CornerUpRightIcon
+                                  className="size-3 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                Skip
+                              </button>
+                            </Hint>
+                            <Hint side="bottom" content={UPDATE_HINT}>
+                              <button
+                                type="button"
+                                aria-pressed={duplicateBehavior === "update"}
+                                className={cn(
+                                  "flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-1.5 font-medium text-xs transition-colors motion-reduce:transition-none",
+                                  duplicateBehavior === "update"
+                                    ? "bg-background text-destructive shadow-sm"
+                                    : "text-muted-foreground hover:bg-background/70 hover:text-destructive",
+                                )}
+                                onClick={() =>
+                                  void setDuplicateBehavior("update")
+                                }
+                              >
+                                <ReplaceIcon
+                                  className="size-3 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                Update
+                              </button>
+                            </Hint>
+                          </ButtonGroup>
+                        </div>
+                      </PopoverContent>
+                    </Popover>
+                  </div>
                 </div>
               )}
             </DialogFooter>
@@ -1568,6 +1726,7 @@ export function ZoteroDialog({
 
 function ItemDetailPreview({
   summary,
+  activeExistingBibEntry,
   openInZoteroTarget,
   detail,
   isLoading,
@@ -1580,6 +1739,7 @@ function ItemDetailPreview({
   onCopy,
 }: {
   summary: ZoteroItemSummary;
+  activeExistingBibEntry: ProjectCitationEntry | undefined;
   openInZoteroTarget: ReturnType<typeof resolveZoteroItemOpenTarget>;
   detail: ZoteroItemDetail | null;
   isLoading: boolean;
@@ -1643,6 +1803,15 @@ function ItemDetailPreview({
               </button>
             </Hint>
           </div>
+
+          {activeExistingBibEntry && (
+            <span
+              className="inline-flex h-6 items-center rounded-md bg-emerald-500/15 px-2 font-medium text-[11px] text-emerald-700 dark:text-emerald-400"
+              title={`Present in ${activeExistingBibEntry.sourcePath}:${activeExistingBibEntry.line}`}
+            >
+              In {activeExistingBibEntry.sourcePath.split(/[\\/]/).pop()}
+            </span>
+          )}
 
           {doiUrl && (
             <button

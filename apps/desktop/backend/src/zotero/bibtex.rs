@@ -3,6 +3,14 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ZoteroDuplicateBehavior {
+    #[default]
+    Skip,
+    Update,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BibSegment {
     Raw(String),
@@ -307,6 +315,7 @@ pub fn merge_bibtex(
     existing_content: &str,
     incoming: &[IncomingBibEntry],
     prev_item_key_map: &HashMap<String, String>,
+    duplicate_behavior: ZoteroDuplicateBehavior,
 ) -> BibMergeResult {
     let mut segments = parse_bibtex_segments(existing_content);
     let mut key_map = prev_item_key_map.clone();
@@ -360,9 +369,7 @@ pub fn merge_bibtex(
             &existing_keys_in_file,
         );
         let final_key_lower = final_key.to_ascii_lowercase();
-        claimed_in_batch.insert(final_key_lower.clone());
 
-        let final_bib = rewrite_entry_citekey(trimmed_bib, &final_key);
         let prev_key_lower = prev_item_key_map
             .get(&item.item_uid)
             .map(|k| k.to_ascii_lowercase());
@@ -371,10 +378,28 @@ pub fn merge_bibtex(
         let prev_idx = prev_key_lower
             .as_deref()
             .filter(|prev| *prev != final_key_lower)
+            .filter(|prev| owner_by_key_lower.get(*prev) == Some(&item.item_uid))
             .and_then(|prev| find_entry_index(&segments, prev));
 
         let target_idx = cur_idx.or(prev_idx);
 
+        if duplicate_behavior == ZoteroDuplicateBehavior::Skip {
+            if let Some(BibSegment::Entry {
+                citekey, key_lower, ..
+            }) = target_idx.map(|idx| &segments[idx])
+            {
+                // Only claim the key that actually remains in the file.
+                unchanged_count += 1;
+                claimed_in_batch.insert(key_lower.clone());
+                existing_keys_in_file.insert(key_lower.clone());
+                owner_by_key_lower.insert(key_lower.clone(), item.item_uid.clone());
+                key_map.insert(item.item_uid.clone(), citekey.clone());
+                continue;
+            }
+        }
+
+        claimed_in_batch.insert(final_key_lower.clone());
+        let final_bib = rewrite_entry_citekey(trimmed_bib, &final_key);
         if let Some(idx) = target_idx {
             if let BibSegment::Entry {
                 citekey,
@@ -588,7 +613,12 @@ mod tests {
             },
         ];
 
-        let merged = merge_bibtex(existing, &incoming, &prev_map);
+        let merged = merge_bibtex(
+            existing,
+            &incoming,
+            &prev_map,
+            ZoteroDuplicateBehavior::Update,
+        );
         assert_eq!(merged.updated_keys, vec!["renamedKey2023"]);
         assert_eq!(merged.added_keys, vec!["dup2024", "dup2024-2"]);
         assert_eq!(merged.unchanged_count, 0);
@@ -611,10 +641,68 @@ mod tests {
         assert!(merged.merged_bibtex.contains("@article{manual2020,"));
         assert!(merged.merged_bibtex.contains("@article{renamedKey2023,"));
         assert!(!merged.merged_bibtex.contains("@article{oldKey2023,"));
+        assert!(merged.merged_bibtex.contains("Updated Title"));
+        assert!(!merged.merged_bibtex.contains("Old Title"));
         assert!(merged.merged_bibtex.contains("@article{dup2024,"));
         assert!(merged.merged_bibtex.contains("First Paper"));
         assert!(merged.merged_bibtex.contains("@article{dup2024-2,"));
         assert!(merged.merged_bibtex.contains("Second Paper"));
+    }
+
+    #[test]
+    fn skip_keeps_manual_fields_and_claims_only_the_preserved_key() {
+        let existing = "% notes\n@article{OldKey, title = {Hand edited}}\n";
+        let prev_map = HashMap::from([("user:A".to_string(), "oldkey".to_string())]);
+        let incoming = [
+            ("user:A", "newKey"),
+            ("user:B", "oldkey"),
+            ("user:C", "newKey"),
+        ]
+        .map(|(uid, key)| IncomingBibEntry {
+            item_uid: uid.to_string(),
+            citekey: key.to_string(),
+            bibtex: format!("@article{{{key}, title = {{{uid}}}}}"),
+        });
+
+        let merged = merge_bibtex(
+            existing,
+            &incoming,
+            &prev_map,
+            ZoteroDuplicateBehavior::Skip,
+        );
+        assert_eq!(merged.unchanged_count, 1);
+        assert!(merged.updated_keys.is_empty());
+        assert_eq!(merged.added_keys, ["oldkey-2", "newKey"]);
+        assert_eq!(merged.key_map["user:A"], "OldKey");
+        assert_eq!(merged.key_map["user:B"], "oldkey-2");
+        assert_eq!(merged.key_map["user:C"], "newKey");
+        assert_eq!(
+            merged.merged_bibtex,
+            format!("{existing}\n@article{{oldkey-2, title = {{user:B}}}}\n\n@article{{newKey, title = {{user:C}}}}\n")
+        );
+    }
+
+    #[test]
+    fn both_modes_disambiguate_a_key_owned_by_another_item() {
+        let existing = "@article{Smith, title={Original}}\n";
+        let prev_map = HashMap::from([("user:A".to_string(), "Smith".to_string())]);
+        let incoming = [IncomingBibEntry {
+            item_uid: "user:B".to_string(),
+            citekey: "smith".to_string(),
+            bibtex: "@article{smith, title={Another}}".to_string(),
+        }];
+        for behavior in [
+            ZoteroDuplicateBehavior::Skip,
+            ZoteroDuplicateBehavior::Update,
+        ] {
+            let merged = merge_bibtex(existing, &incoming, &prev_map, behavior);
+            assert_eq!(merged.added_keys, ["smith-2"]);
+            assert_eq!(merged.key_map["user:B"], "smith-2");
+            assert!(merged.merged_bibtex.starts_with(existing));
+            assert!(merged
+                .merged_bibtex
+                .contains("@article{smith-2, title={Another}}"));
+        }
     }
 
     #[test]
@@ -625,7 +713,12 @@ mod tests {
             citekey: "Smith2024".to_string(),
             bibtex: "@article{Smith2024,\n  title = {Exact}\n}".to_string(),
         }];
-        let merged = merge_bibtex(existing, &incoming, &HashMap::new());
+        let merged = merge_bibtex(
+            existing,
+            &incoming,
+            &HashMap::new(),
+            ZoteroDuplicateBehavior::Update,
+        );
         assert_eq!(merged.unchanged_count, 1);
         assert!(merged.added_keys.is_empty());
         assert!(merged.updated_keys.is_empty());
@@ -637,7 +730,22 @@ mod tests {
             citekey: "smith2024".to_string(),
             bibtex: "@article{smith2024,\n  title = {Revised}\n}".to_string(),
         }];
-        let merged2 = merge_bibtex(existing, &incoming2, &HashMap::new());
+        let skipped = merge_bibtex(
+            existing,
+            &incoming2,
+            &HashMap::new(),
+            ZoteroDuplicateBehavior::Skip,
+        );
+        assert_eq!(skipped.merged_bibtex, existing);
+        assert_eq!(skipped.key_map["user:A"], "Smith2024");
+        assert_eq!(skipped.unchanged_count, 1);
+
+        let merged2 = merge_bibtex(
+            existing,
+            &incoming2,
+            &HashMap::new(),
+            ZoteroDuplicateBehavior::Update,
+        );
         assert_eq!(merged2.updated_keys, vec!["smith2024"]);
         assert!(merged2.merged_bibtex.contains("Revised"));
         assert!(!merged2.merged_bibtex.contains("Exact"));
@@ -662,7 +770,12 @@ mod tests {
             },
         ];
 
-        let merged = merge_bibtex(existing, &incoming, &prev_map);
+        let merged = merge_bibtex(
+            existing,
+            &incoming,
+            &prev_map,
+            ZoteroDuplicateBehavior::Update,
+        );
         assert_eq!(merged.updated_keys, vec!["smith2024a"]);
         assert_eq!(merged.added_keys, vec!["smith2024"]);
         assert_eq!(

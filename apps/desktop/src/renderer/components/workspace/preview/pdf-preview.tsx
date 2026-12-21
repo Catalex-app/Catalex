@@ -60,6 +60,7 @@ import {
 } from "@/lib/comment-chat-context";
 import type { ResizePdfComment } from "./use-pdf-file-comment-resize";
 import { isReferencePanelWindow } from "@/lib/panel-window-runtime";
+import { hideShortcutKeysClassName } from "@/components/ui/kbd";
 import { Hint } from "@/components/ui/tooltip";
 import {
   WorkspacePanelHeader,
@@ -3533,7 +3534,12 @@ export function PdfPreview({
             <div className="flex w-max items-center gap-1 whitespace-nowrap">
               {versionPanel.actions}
             </div>
-            <div className="flex w-max items-center gap-1 whitespace-nowrap [&_kbd]:hidden">
+            <div
+              className={cn(
+                "flex w-max items-center gap-1 whitespace-nowrap",
+                hideShortcutKeysClassName,
+              )}
+            >
               {versionPanel.actions}
             </div>
           </>
@@ -3729,7 +3735,7 @@ export function PdfPreview({
                 className={cn(
                   "flex shrink-0 items-center gap-1 whitespace-nowrap",
                   hasToolbarPdf && !hideZoom && "ml-1",
-                  hideShortcut && "[&_kbd]:hidden",
+                  hideShortcut && hideShortcutKeysClassName,
                 )}
               >
                 {versionPanel.actions}

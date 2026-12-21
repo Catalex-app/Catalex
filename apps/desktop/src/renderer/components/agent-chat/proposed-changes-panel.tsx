@@ -1,3 +1,5 @@
+import { ShortcutKeys } from "@/components/ui/kbd";
+import { formatKeyboardShortcutParts } from "@/lib/keyboard-shortcuts";
 import { Hint } from "@/components/ui/tooltip";
 import { type FC } from "react";
 import { type ProposedChange } from "@/stores/proposed-changes-store";
@@ -111,9 +113,10 @@ export const ProposedChangesPanel: FC<ProposedChangesPanelProps> = ({
             className={reviewActions.reject}
           >
             Reject All
-            <kbd className="ml-1 rounded bg-white/20 px-1 py-0.5 font-mono text-[10px]">
-              ⌘N
-            </kbd>
+            <ShortcutKeys
+              variant="on-color"
+              keys={formatKeyboardShortcutParts("Mod+KeyN")}
+            />
           </button>
           <button
             type="button"
@@ -123,9 +126,10 @@ export const ProposedChangesPanel: FC<ProposedChangesPanelProps> = ({
             className={reviewActions.accept}
           >
             Accept All
-            <kbd className="ml-1 rounded bg-white/20 px-1 py-0.5 font-mono text-[10px]">
-              ⌘Y
-            </kbd>
+            <ShortcutKeys
+              variant="on-color"
+              keys={formatKeyboardShortcutParts("Mod+KeyY")}
+            />
           </button>
         </>
       }

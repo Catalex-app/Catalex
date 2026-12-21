@@ -2,7 +2,7 @@ import { UpdateButton } from "@/components/update-button";
 import { Toaster } from "@/components/ui/sonner";
 import type { ProjectRole } from "../../../project-role";
 import { PromptLibrarySettings } from "./prompt-library-settings";
-import { Kbd } from "@/components/ui/kbd";
+import { ShortcutKeys } from "@/components/ui/kbd";
 import { useUpdater } from "@/hooks/use-updater";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import { usePiPathSettings } from "@/hooks/use-pi-path-settings";
@@ -498,9 +498,7 @@ function ShortcutRecorder({
             Press shortcut…
           </span>
         ) : shortcutParts.length > 0 ? (
-          shortcutParts.map((part, index) => (
-            <Kbd key={`${part}-${index}`}>{part}</Kbd>
-          ))
+          <ShortcutKeys variant="keycap" keys={shortcutParts} />
         ) : (
           <span className="font-sans text-muted-foreground text-xs">
             Unassigned

@@ -71,10 +71,13 @@ export interface ZoteroProjectScope {
   tags: string[];
 }
 
+export type ZoteroDuplicateBehavior = "skip" | "update";
+
 export interface ZoteroProjectConfig {
   enabled: boolean;
   scope: ZoteroProjectScope;
   targetBibPath: string | null;
+  duplicateBehavior?: ZoteroDuplicateBehavior;
   lastSyncedAt: string | null;
   itemKeyMap: Record<string, string>;
 }
@@ -83,6 +86,7 @@ export interface ZoteroProjectConfigPatch {
   enabled?: boolean;
   scope?: ZoteroProjectScope;
   targetBibPath?: string | null;
+  duplicateBehavior?: ZoteroDuplicateBehavior;
   lastSyncedAt?: string | null;
   itemKeyMap?: Record<string, string>;
 }

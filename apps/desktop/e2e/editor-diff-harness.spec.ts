@@ -285,8 +285,22 @@ test("a narrow two-way Git review keeps its navigator with the title", async ({
   await bar.evaluate((element) => {
     element.style.width = "280px";
   });
-  await expect(keep.locator("kbd")).toBeHidden();
-  await expect(incoming.locator("kbd")).toBeHidden();
+  const expectShortcuts = async (visible: boolean) => {
+    for (const [button, letter] of [
+      [keep, "N"],
+      [incoming, "Y"],
+    ] as const) {
+      const group = button.locator('[data-slot="shortcut-keys"]');
+      await expect(group).toHaveCount(1);
+      await expect(group).toBeVisible({ visible });
+      if (!visible) await expect(group).toHaveCSS("display", "none");
+      const keys = group.locator("kbd");
+      await expect(keys).toHaveText([/^(⌘|Ctrl)$/, letter]);
+      for (const key of await keys.all())
+        await expect(key).toBeVisible({ visible });
+    }
+  };
+  await expectShortcuts(false);
   const [titleBox, navigationBox, keepBox, incomingBox, barBox] =
     await Promise.all(
       [title, navigation, keep, incoming, bar].map((item) =>
@@ -307,10 +321,18 @@ test("a narrow two-way Git review keeps its navigator with the title", async ({
   await expect(keep).toBeFocused();
 
   await bar.evaluate((element) => {
-    element.style.width = "308px";
+    // Leave room for the wider Ctrl modifier on non-Mac platforms.
+    element.style.width = "360px";
   });
-  await expect(keep.locator("kbd")).toBeVisible();
-  await expect(incoming.locator("kbd")).toBeVisible();
+  await expectShortcuts(true);
+  for (const [button, narrow] of [
+    [keep, keepBox],
+    [incoming, incomingBox],
+  ] as const) {
+    const group = button.locator('[data-slot="shortcut-keys"]');
+    const reclaimed = (await button.boundingBox())!.width - narrow!.width;
+    expect(reclaimed).toBeCloseTo((await group.boundingBox())!.width + 4, 0);
+  }
   await expect(keep).toBeFocused();
 });
 

@@ -751,6 +751,7 @@ function getOrCreateProjectConfig(projectRoot: string): ZoteroProjectConfig {
     enabled: defaultEnabled,
     scope: { mode: "all", libraries: [], collections: [], tags: [] },
     targetBibPath: null,
+    duplicateBehavior: "skip",
     lastSyncedAt: null,
     itemKeyMap: {},
   };
@@ -880,38 +881,38 @@ function toSummary(detail: ZoteroItemDetail): ZoteroItemSummary {
 function mergeBibtexEntries(
   existingContent: string,
   items: readonly ZoteroItemDetail[],
-  previousItemKeyMap: Readonly<Record<string, string>>,
+  config: ZoteroProjectConfig,
 ): ZoteroBibMergeResponse {
-  const entryRanges = findBibtexEntryRanges(existingContent);
-  const byCitekey = new Map<
-    string,
-    { start: number; end: number; text: string }
-  >();
-  for (const entry of entryRanges) {
-    byCitekey.set(entry.citekey, entry);
-  }
+  const skip = (config.duplicateBehavior ?? "skip") === "skip";
+  const byCitekey = new Map(
+    findBibtexEntryRanges(existingContent).map((entry) => [
+      entry.citekey.toLowerCase(),
+      entry,
+    ]),
+  );
 
   const replacements: Array<{ start: number; end: number; text: string }> = [];
   const additions: string[] = [];
   const citekeys: string[] = [];
-  const itemKeyMap: Record<string, string> = { ...previousItemKeyMap };
+  const itemKeyMap = { ...config.itemKeyMap };
   let addedCount = 0;
   let updatedCount = 0;
   let unchangedCount = 0;
 
   for (const item of items) {
     const refKey = `${item.libraryId}:${item.key}`;
-    const prevKey = previousItemKeyMap[refKey];
-    const citekey = item.citekey;
+    const prevKey = config.itemKeyMap[refKey];
+    const existing =
+      byCitekey.get(item.citekey.toLowerCase()) ??
+      (prevKey ? byCitekey.get(prevKey.toLowerCase()) : undefined);
+    const citekey = skip && existing ? existing.citekey : item.citekey;
     citekeys.push(citekey);
     itemKeyMap[refKey] = citekey;
 
-    const existing =
-      byCitekey.get(citekey) ?? (prevKey ? byCitekey.get(prevKey) : undefined);
     const trimmedEntry = item.bibtex.trim();
 
     if (existing) {
-      if (existing.text.trim() === trimmedEntry) {
+      if (skip || existing.text.trim() === trimmedEntry) {
         unchangedCount += 1;
       } else {
         replacements.push({
@@ -1094,6 +1095,9 @@ export async function handleDemoZoteroCommand(
         ...(patch.targetBibPath !== undefined
           ? { targetBibPath: patch.targetBibPath }
           : {}),
+        ...(patch.duplicateBehavior !== undefined
+          ? { duplicateBehavior: patch.duplicateBehavior }
+          : {}),
         ...(patch.lastSyncedAt !== undefined
           ? { lastSyncedAt: patch.lastSyncedAt }
           : {}),
@@ -1270,11 +1274,7 @@ export async function handleDemoZoteroCommand(
 
       return {
         handled: true,
-        value: mergeBibtexEntries(
-          existingContent,
-          targetItems,
-          projectCfg.itemKeyMap,
-        ),
+        value: mergeBibtexEntries(existingContent, targetItems, projectCfg),
       };
     }
 
