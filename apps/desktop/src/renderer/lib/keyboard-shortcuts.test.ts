@@ -6,6 +6,7 @@ import {
   matchesKeyboardShortcut,
   normalizeKeyboardShortcut,
   normalizeKeyboardShortcutOverrides,
+  reconcileReenabledExtensionShortcuts,
   resolveKeyboardShortcut,
   validateKeyboardShortcut,
 } from "@/lib/keyboard-shortcuts";
@@ -139,6 +140,67 @@ describe("keyboard shortcuts", () => {
         false,
       ),
     ).toBe(true);
+  });
+
+  it("skips ineligible actions and gives core actions priority over persisted duplicates", () => {
+    const event = new KeyboardEvent("keydown", {
+      code: "KeyK",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    expect(
+      getKeyboardShortcutActionForEvent(
+        event,
+        {},
+        (action) => !action.extensionId,
+      ),
+    ).toBeNull();
+    const overrides = { "toggle-debug-panel": "Mod+Shift+KeyK" };
+    expect(getKeyboardShortcutActionForEvent(event, overrides)).toBe(
+      "toggle-debug-panel",
+    );
+    expect(
+      getKeyboardShortcutActionForEvent(
+        event,
+        overrides,
+        (action) => !!action.extensionId,
+      ),
+    ).toBe("zotero-quick-cite");
+  });
+
+  it.each([
+    "Mod+Shift+KeyK",
+    "Alt+KeyJ",
+  ])("only unassigns a re-enabled binding in active use (%s)", (binding) => {
+    const overrides = normalizeKeyboardShortcutOverrides({
+      "save-file": binding,
+      ...(binding === "Alt+KeyJ" ? { "zotero-quick-cite": binding } : {}),
+    });
+    expect(resolveKeyboardShortcut(overrides, "zotero-quick-cite")).toBe(
+      binding,
+    );
+    expect(
+      reconcileReenabledExtensionShortcuts(
+        overrides,
+        "zotero",
+        (action) => action.id !== "save-file",
+      ),
+    ).toEqual({ nextOverrides: overrides, unassignedActions: [] });
+    const result = reconcileReenabledExtensionShortcuts(
+      overrides,
+      "zotero",
+      () => true,
+    );
+    expect(result.nextOverrides).toEqual({
+      "save-file": binding,
+      "zotero-quick-cite": null,
+    });
+    expect(result.unassignedActions.map((action) => action.id)).toEqual([
+      "zotero-quick-cite",
+    ]);
+    expect(resolveKeyboardShortcut(overrides, "zotero-quick-cite")).toBe(
+      binding,
+    );
   });
 
   it("requires a safe command modifier and protects editing shortcuts", () => {

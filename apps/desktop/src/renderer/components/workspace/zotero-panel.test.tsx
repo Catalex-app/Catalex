@@ -1,3 +1,4 @@
+import { runExtensionAction } from "@/lib/extensions/actions";
 import { act, useState, type ComponentProps } from "react";
 import { isMacPlatform } from "@/lib/keyboard-shortcuts";
 import { createRoot, type Root } from "react-dom/client";
@@ -1739,15 +1740,13 @@ describe("ZoteroPanel & ZoteroDialog", () => {
         .click();
     const onClose = vi.fn();
     await act(async () => {
-      window.dispatchEvent(
-        new CustomEvent("catalex-open-zotero-quick-cite", {
-          detail: {
-            initialQuery: "attention",
-            openTargetBibPicker: true,
-            onClose,
-          },
+      expect(
+        runExtensionAction("zotero-quick-cite", {
+          initialQuery: "attention",
+          openTargetBibPicker: true,
+          onClose,
         }),
-      );
+      ).toBe(true);
     });
     await act(async () => {
       await new Promise(requestAnimationFrame);
@@ -1769,7 +1768,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
 
     await act(async () => {
-      window.dispatchEvent(new CustomEvent("catalex-open-zotero-quick-cite"));
+      expect(runExtensionAction("zotero-quick-cite")).toBe(true);
     });
     await act(async () => {
       await new Promise(requestAnimationFrame);
@@ -2260,7 +2259,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
       // Reopen via Cmd+Shift+K and use Enter in the search field.
       onOpenChangeSpy.mockClear();
       await act(async () => {
-        window.dispatchEvent(new CustomEvent("catalex-open-zotero-quick-cite"));
+        expect(runExtensionAction("zotero-quick-cite")).toBe(true);
       });
       await vi.waitFor(() => {
         expect(document.body.textContent).toContain(
@@ -2525,7 +2524,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(toggle("files")?.getAttribute("aria-expanded")).toBe("false");
     expect(toggle("outline")?.getAttribute("aria-expanded")).toBe("false");
     const quickCite = async () => {
-      window.dispatchEvent(new CustomEvent("catalex-open-zotero-quick-cite"));
+      expect(runExtensionAction("zotero-quick-cite")).toBe(true);
     };
     const section = () =>
       container.querySelector('[data-sidebar-section="zotero"]');
@@ -2548,7 +2547,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(section()).toBeNull();
     expect(toggle("files")?.getAttribute("aria-expanded")).toBe("true");
     expect(dialog()).toBeNull();
-    await act(quickCite);
+    expect(runExtensionAction("zotero-quick-cite")).toBe(false);
     expect(dialog()).toBeNull();
     await act(async () => {
       useZoteroStore.setState({ status: CONNECTED_STATUS });
@@ -2744,7 +2743,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
 
     await act(async () => {
-      window.dispatchEvent(new CustomEvent("catalex-open-zotero-quick-cite"));
+      expect(runExtensionAction("zotero-quick-cite")).toBe(true);
     });
     expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
     const openShortcutButtons = Array.from(

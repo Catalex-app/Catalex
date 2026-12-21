@@ -1,3 +1,4 @@
+import { useExtensionAction } from "@/lib/extensions/actions";
 import {
   useCallback,
   useEffect,
@@ -95,12 +96,6 @@ import {
 
 export type ZoteroDialogTab = "scope" | "cite";
 
-export interface OpenZoteroQuickCiteDetail {
-  initialQuery?: string;
-  openTargetBibPicker?: boolean;
-  onClose?: () => void;
-}
-
 const ZOTERO_DIALOG_TABS = [
   { value: "scope", label: "Scope", icon: FilterIcon },
   { value: "cite", label: "Cite", icon: AtSignIcon },
@@ -194,7 +189,7 @@ export function ZoteroDialog({
   const activeFileId = useDocumentStore((s) => s.activeFileId);
 
   const enabled = Boolean(projectConfig?.enabled);
-  const extensionEnabled = status?.extensionEnabled ?? true;
+  const projectRole = useDocumentStore((s) => s.projectRole);
   const connected = Boolean(status?.connected);
   const duplicateBehavior = projectConfig?.duplicateBehavior ?? "skip";
   const projectCitationIndex = useMemo(
@@ -330,23 +325,18 @@ export function ZoteroDialog({
   const copyTimerRef = useRef<number | null>(null);
 
   // Cmd+Shift+K and the editor citation popup both open the Cite tab.
-  useEffect(() => {
-    const handleOpen = (event: Event) => {
-      if (!extensionEnabled) return;
-      const detail = (
-        event as CustomEvent<OpenZoteroQuickCiteDetail | undefined>
-      ).detail;
+  useExtensionAction("zotero-quick-cite", {
+    enabled: Boolean(
+      status?.extensionEnabled && projectRole === "author" && projectRoot,
+    ),
+    run(detail) {
       pendingInitialQueryRef.current = detail?.initialQuery?.trim() || null;
       pendingOpenBibPickerRef.current = Boolean(detail?.openTargetBibPicker);
       pendingOnCloseRef.current = detail?.onClose ?? null;
       onTabChange("cite");
       onOpenChange(true);
-    };
-    window.addEventListener("catalex-open-zotero-quick-cite", handleOpen);
-    return () => {
-      window.removeEventListener("catalex-open-zotero-quick-cite", handleOpen);
-    };
-  }, [extensionEnabled, onTabChange, onOpenChange]);
+    },
+  });
 
   useEffect(() => {
     return () => {

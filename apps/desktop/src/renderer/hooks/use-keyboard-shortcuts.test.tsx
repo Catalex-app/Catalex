@@ -1,3 +1,10 @@
+import {
+  useExtensionAction,
+  runExtensionAction,
+} from "@/lib/extensions/actions";
+import { useHistoryWorkspaceStore } from "@/stores/history-workspace-store";
+import { useZoteroStore } from "@/stores/zotero-store";
+import type { ZoteroStatus } from "@/lib/zotero-api";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,6 +35,35 @@ function Harness() {
   return null;
 }
 
+function Owner({
+  run,
+  enabled = true,
+  target = "active",
+  capture,
+}: {
+  run: () => void;
+  enabled?: boolean;
+  target?: "active" | "fallback" | "inactive";
+  capture?: (key: string) => void;
+}) {
+  const key = useExtensionAction("zotero-quick-cite", { enabled, run, target });
+  capture?.(key);
+  return null;
+}
+
+function quickCite() {
+  const event = new KeyboardEvent("keydown", {
+    bubbles: true,
+    cancelable: true,
+    code: "KeyK",
+    key: "K",
+    ctrlKey: true,
+    shiftKey: true,
+  });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
 describe("useKeyboardShortcuts", () => {
   let root: Root | null = null;
   let container: HTMLDivElement | null = null;
@@ -35,6 +71,8 @@ describe("useKeyboardShortcuts", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    useHistoryWorkspaceStore.setState({ isOpen: false });
+    useZoteroStore.setState({ status: null });
     mocks.documentState.projectRoot = "/proj";
     mocks.documentState.projectRole = "author";
     useSettingsStore.setState({ keyboardShortcutOverrides: {} });
@@ -92,54 +130,117 @@ describe("useKeyboardShortcuts", () => {
     expect(toggleCapture).not.toHaveBeenCalled();
   });
 
-  it("dispatches catalex-open-zotero-quick-cite in Author workspace only", () => {
-    const openQuickCite = vi.fn();
-    window.addEventListener("catalex-open-zotero-quick-cite", openQuickCite);
-    try {
-      const authorEvent = new KeyboardEvent("keydown", {
-        bubbles: true,
-        cancelable: true,
-        code: "KeyK",
-        key: "K",
-        ctrlKey: true,
-        shiftKey: true,
-      });
-      window.dispatchEvent(authorEvent);
-      expect(authorEvent.defaultPrevented).toBe(true);
-      expect(openQuickCite).toHaveBeenCalledTimes(1);
+  it("requires an enabled owner, including while status is unknown", () => {
+    const run = vi.fn();
+    expect(quickCite()).toBe(false);
+    act(() =>
+      root?.render(
+        <>
+          <Harness />
+          <Owner run={run} enabled={false} />
+        </>,
+      ),
+    );
+    expect(quickCite()).toBe(false);
+    act(() =>
+      root?.render(
+        <>
+          <Harness />
+          <Owner run={run} />
+        </>,
+      ),
+    );
+    expect(quickCite()).toBe(true);
+    useZoteroStore.setState({
+      status: { extensionEnabled: false } as ZoteroStatus,
+    });
+    expect(quickCite()).toBe(false);
+    useZoteroStore.setState({
+      status: { extensionEnabled: true } as ZoteroStatus,
+    });
+    act(() => root?.render(<Harness />));
+    expect(quickCite()).toBe(false);
+    expect(runExtensionAction("zotero-quick-cite")).toBe(false);
+    expect(run).toHaveBeenCalledOnce();
+  });
 
-      openQuickCite.mockClear();
-      mocks.documentState.projectRole = "reviewer";
-      const reviewerEvent = new KeyboardEvent("keydown", {
-        bubbles: true,
-        cancelable: true,
-        code: "KeyK",
-        key: "K",
-        ctrlKey: true,
-        shiftKey: true,
-      });
-      window.dispatchEvent(reviewerEvent);
-      expect(reviewerEvent.defaultPrevented).toBe(false);
-      expect(openQuickCite).not.toHaveBeenCalled();
+  it("only intercepts Quick Cite in an unobstructed Author project", () => {
+    const run = vi.fn();
+    act(() =>
+      root?.render(
+        <>
+          <Harness />
+          <Owner run={run} />
+        </>,
+      ),
+    );
+    useZoteroStore.setState({
+      status: { extensionEnabled: true } as ZoteroStatus,
+    });
+    expect(quickCite()).toBe(true);
+    mocks.documentState.projectRole = "reviewer";
+    expect(quickCite()).toBe(false);
+    mocks.documentState.projectRole = "author";
+    mocks.documentState.projectRoot = null;
+    expect(quickCite()).toBe(false);
+    mocks.documentState.projectRoot = "/proj";
+    useHistoryWorkspaceStore.setState({ isOpen: true });
+    expect(quickCite()).toBe(false);
+    useHistoryWorkspaceStore.setState({ isOpen: false });
+    const modal = document.createElement("div");
+    modal.setAttribute("role", "dialog");
+    modal.dataset.state = "open";
+    container?.appendChild(modal);
+    expect(quickCite()).toBe(false);
+    expect(run).toHaveBeenCalledOnce();
+  });
 
-      mocks.documentState.projectRole = "author";
-      mocks.documentState.projectRoot = null;
-      const welcomeEvent = new KeyboardEvent("keydown", {
-        bubbles: true,
-        cancelable: true,
-        code: "KeyK",
-        key: "K",
-        ctrlKey: true,
-        shiftKey: true,
-      });
-      window.dispatchEvent(welcomeEvent);
-      expect(welcomeEvent.defaultPrevented).toBe(false);
-      expect(openQuickCite).not.toHaveBeenCalled();
-    } finally {
-      window.removeEventListener(
-        "catalex-open-zotero-quick-cite",
-        openQuickCite,
-      );
-    }
+  it("rejects ambiguous and stale owners and prefers active over fallback", () => {
+    const run = vi.fn();
+    const fallback = vi.fn();
+    let previous = "";
+    act(() =>
+      root?.render(
+        <>
+          <Harness />
+          <Owner
+            key="first"
+            run={run}
+            capture={(key) => {
+              previous = key;
+            }}
+          />
+          <Owner run={fallback} />
+        </>,
+      ),
+    );
+    expect(quickCite()).toBe(false);
+    expect(runExtensionAction("zotero-quick-cite")).toBe(false);
+    act(() =>
+      root?.render(
+        <>
+          <Harness />
+          <Owner key="second" run={run} />
+          <Owner target="fallback" run={fallback} />
+        </>,
+      ),
+    );
+    expect(runExtensionAction("zotero-quick-cite", undefined, previous)).toBe(
+      false,
+    );
+    expect(quickCite()).toBe(true);
+    expect(run).toHaveBeenCalledOnce();
+    expect(fallback).not.toHaveBeenCalled();
+    act(() =>
+      root?.render(
+        <>
+          <Harness />
+          <Owner target="inactive" run={run} />
+          <Owner target="fallback" run={fallback} />
+        </>,
+      ),
+    );
+    expect(quickCite()).toBe(true);
+    expect(fallback).toHaveBeenCalledOnce();
   });
 });

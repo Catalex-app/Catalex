@@ -1,3 +1,5 @@
+import { listen } from "@/lib/desktop/event";
+import { toast } from "sonner";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,10 +101,40 @@ describe("SettingsWindow", () => {
   let container: HTMLDivElement;
   let root: Root;
 
+  const connectedStatus: ZoteroStatus = {
+    extensionEnabled: true,
+    connected: true,
+    activeTransport: "local",
+    localAvailable: true,
+    localStatus: "available",
+    bbtAvailable: true,
+    webConfigured: true,
+    webUsername: "alice",
+    webUserId: "42",
+    localEnabled: true,
+    bbtEnabled: true,
+    webEnabled: true,
+    localPort: 23119,
+    localEndpoint: "http://127.0.0.1:23119/api",
+    bbtEndpoint: "http://127.0.0.1:23119/better-bibtex/json-rpc",
+    webEndpoint: "https://api.zotero.org",
+  };
+
+  const disabled = {
+    ...connectedStatus,
+    extensionEnabled: false,
+    connected: false,
+  };
+  const refreshOnMount = vi.fn(async () => {
+    useZoteroStore.setState({ status: disabled });
+    return disabled;
+  });
   let originalZotero: ReturnType<typeof useZoteroStore.getState>;
 
   beforeEach(async () => {
     originalZotero = useZoteroStore.getState();
+    refreshOnMount.mockClear();
+    useZoteroStore.setState({ status: null, refreshStatus: refreshOnMount });
     useSettingsStore.setState({ modeThemes: { ...DEFAULT_MODE_THEMES } });
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -116,6 +148,8 @@ describe("SettingsWindow", () => {
   afterEach(() => {
     act(() => root.unmount());
     useZoteroStore.setState(originalZotero);
+    useSettingsStore.setState({ keyboardShortcutOverrides: {} });
+    window.history.replaceState(null, "", "/");
     document.body.replaceChildren();
   });
 
@@ -152,24 +186,142 @@ describe("SettingsWindow", () => {
     expect(navigation?.textContent).toContain("Classic");
   });
 
-  const connectedStatus: ZoteroStatus = {
-    extensionEnabled: true,
-    connected: true,
-    activeTransport: "local",
-    localAvailable: true,
-    localStatus: "available",
-    bbtAvailable: true,
-    webConfigured: true,
-    webUsername: "alice",
-    webUserId: "42",
-    localEnabled: true,
-    bbtEnabled: true,
-    webEnabled: true,
-    localPort: 23119,
-    localEndpoint: "http://127.0.0.1:23119/api",
-    bbtEndpoint: "http://127.0.0.1:23119/better-bibtex/json-rpc",
-    webEndpoint: "https://api.zotero.org",
-  };
+  function search(query: string) {
+    const input = container.querySelector(
+      'input[placeholder="Search settings"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(input, query);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  function clickButton(label: string) {
+    const button = Array.from(container.querySelectorAll("button")).find(
+      (item) => item.textContent?.trim() === label,
+    );
+    expect(button).toBeDefined();
+    act(() => button!.click());
+  }
+
+  it("loads status before visiting Zotero and resyncs Keyboard and search on focus", async () => {
+    expect(refreshOnMount).toHaveBeenCalledOnce();
+    clickButton("Keyboard");
+    const shortcut = () =>
+      container.querySelector('[data-shortcut-action="zotero-quick-cite"]');
+    expect(shortcut()).toBeNull();
+    search("quick cite");
+    expect(container.querySelector("nav")?.textContent).not.toContain(
+      "Zotero Quick Cite",
+    );
+    refreshOnMount.mockImplementationOnce(async () => {
+      useZoteroStore.setState({ status: connectedStatus });
+      return connectedStatus;
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(refreshOnMount).toHaveBeenCalledTimes(2);
+    expect(shortcut()).not.toBeNull();
+    expect(container.querySelector("nav")?.textContent).toContain(
+      "Zotero Quick Cite",
+    );
+  });
+
+  it.each([
+    "Local API",
+    "Better BibTeX",
+  ])("scrolls disabled %s results to the enable switch", async (query) => {
+    search(query);
+    clickButton(query);
+    await act(async () => {
+      await new Promise(requestAnimationFrame);
+    });
+    expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(
+      container.querySelector(
+        '[data-settings-row-id="zotero-extension-enabled"]',
+      ),
+    );
+  });
+
+  it("routes initial and reused Settings windows to extension sections", async () => {
+    window.history.replaceState(null, "", "/?settings=1&section=zotero");
+    await act(async () => root.render(<SettingsWindow key="reopened" />));
+    const section = () =>
+      container.querySelector('[aria-label="Zotero settings"]');
+    expect(section()).not.toBeNull();
+    clickButton("Keyboard");
+    expect(section()).toBeNull();
+    const navigate = vi
+      .mocked(listen)
+      .mock.calls.slice()
+      .reverse()
+      .find(([event]) => event === "settings-navigate")![1];
+    await act(async () => {
+      navigate({ event: "settings-navigate", id: 1, payload: "zotero" });
+    });
+    expect(section()).not.toBeNull();
+  });
+
+  it("preserves hidden overrides through Reset All and unassigns conflicts only after re-enable", async () => {
+    const info = vi.spyOn(toast, "info");
+    const overrides = () =>
+      useSettingsStore.getState().keyboardShortcutOverrides;
+    act(() =>
+      useSettingsStore.setState({
+        keyboardShortcutOverrides: {
+          "zotero-quick-cite": "Alt+KeyJ",
+          "new-window": null,
+        },
+      }),
+    );
+    clickButton("Keyboard");
+    clickButton("Reset All");
+    expect(overrides()).toEqual({ "zotero-quick-cite": "Alt+KeyJ" });
+    const recorder = container.querySelector<HTMLButtonElement>(
+      '[data-shortcut-action="save-file"]',
+    )!;
+    act(() => recorder.click());
+    act(() => {
+      recorder.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          key: "j",
+          code: "KeyJ",
+          altKey: true,
+        }),
+      );
+    });
+    expect(overrides()).toEqual({
+      "save-file": "Alt+KeyJ",
+      "zotero-quick-cite": "Alt+KeyJ",
+    });
+    useZoteroStore.setState({
+      updateConnectorSettings: async () => {
+        useZoteroStore.setState({ status: connectedStatus });
+        return connectedStatus;
+      },
+    });
+    const section = await openZoteroSettings();
+    await act(async () =>
+      section
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Enable Zotero extension"]',
+        )!
+        .click(),
+    );
+    expect(overrides()).toEqual({
+      "save-file": "Alt+KeyJ",
+      "zotero-quick-cite": null,
+    });
+    expect(info).toHaveBeenCalledWith(
+      expect.stringContaining("Zotero Quick Cite"),
+    );
+    info.mockRestore();
+  });
 
   async function openZoteroSettings() {
     const button = Array.from(
@@ -224,11 +376,13 @@ describe("SettingsWindow", () => {
       useZoteroStore.setState({ status });
       return status;
     });
-    useZoteroStore.setState({
-      status: connectedStatus,
-      refreshStatus: async () => connectedStatus,
-      updateConnectorSettings,
-    });
+    act(() =>
+      useZoteroStore.setState({
+        status: connectedStatus,
+        refreshStatus: async () => connectedStatus,
+        updateConnectorSettings,
+      }),
+    );
     const section = await openZoteroSettings();
     const row = section.querySelector(
       '[data-settings-row-id="zotero-extension-enabled"]',
@@ -276,7 +430,12 @@ describe("SettingsWindow", () => {
       localAvailable,
       bbtAvailable: false,
     };
-    useZoteroStore.setState({ status: next, refreshStatus: async () => next });
+    act(() =>
+      useZoteroStore.setState({
+        status: next,
+        refreshStatus: async () => next,
+      }),
+    );
     const section = await openZoteroSettings();
     const row = section.querySelector('[data-settings-row-id="zotero-bbt"]')!;
     const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
@@ -347,13 +506,15 @@ describe("SettingsWindow", () => {
       useZoteroStore.setState({ status: nextStatus });
       return nextStatus;
     });
-    useZoteroStore.setState({
-      status: connectedStatus,
-      refreshStatus,
-      clearWebApiKey,
-      updateConnectorSettings,
-      error: null,
-    });
+    act(() =>
+      useZoteroStore.setState({
+        status: connectedStatus,
+        refreshStatus,
+        clearWebApiKey,
+        updateConnectorSettings,
+        error: null,
+      }),
+    );
 
     // Search index includes Zotero row titles aligned with SettingsRow labels
     const searchInput = container.querySelector(

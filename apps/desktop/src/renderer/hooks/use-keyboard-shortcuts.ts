@@ -1,3 +1,9 @@
+import {
+  canRunExtensionAction,
+  runExtensionAction,
+} from "@/lib/extensions/actions";
+import { getBuiltinExtension } from "@/lib/extensions/registry";
+import { useHistoryWorkspaceStore } from "@/stores/history-workspace-store";
 import { saveFile } from "@/lib/save-file";
 import { useAppActions } from "./use-app-actions";
 import { useEffect } from "react";
@@ -10,6 +16,7 @@ import {
 } from "@/lib/app-zoom";
 import {
   getKeyboardShortcutActionForEvent,
+  type KeyboardShortcutAction,
   resolveKeyboardShortcut,
   matchesKeyboardShortcut,
 } from "@/lib/keyboard-shortcuts";
@@ -60,6 +67,24 @@ export function useAppZoomShortcuts() {
   }, [keyboardShortcutOverrides]);
 }
 
+function isActionEligible(action: KeyboardShortcutAction) {
+  if (action.roles) {
+    const { projectRoot, projectRole } = useDocumentStore.getState();
+    if (projectRoot === null || !action.roles.includes(projectRole))
+      return false;
+  }
+  if (!action.extensionId) return true;
+  const { loaded, enabled } = getBuiltinExtension(
+    action.extensionId,
+  ).getGlobalStatus();
+  return (
+    (!loaded || enabled) &&
+    canRunExtensionAction(action.id) &&
+    !useHistoryWorkspaceStore.getState().isOpen &&
+    !document.querySelector('[role="dialog"][data-state="open"]')
+  );
+}
+
 export function useKeyboardShortcuts(enableWorkspaceShortcuts = true) {
   useAppZoomShortcuts();
   const keyboardShortcutOverrides = useSettingsStore(
@@ -71,6 +96,7 @@ export function useKeyboardShortcuts(enableWorkspaceShortcuts = true) {
       const action = getKeyboardShortcutActionForEvent(
         e,
         keyboardShortcutOverrides,
+        isActionEligible,
       );
       if (!action) return;
 
@@ -93,12 +119,7 @@ export function useKeyboardShortcuts(enableWorkspaceShortcuts = true) {
       }
 
       if (action === "zotero-quick-cite") {
-        const docState = useDocumentStore.getState();
-        if (!docState.projectRoot || docState.projectRole === "reviewer") {
-          return;
-        }
-        e.preventDefault();
-        window.dispatchEvent(new CustomEvent("catalex-open-zotero-quick-cite"));
+        if (runExtensionAction(action)) e.preventDefault();
         return;
       }
 

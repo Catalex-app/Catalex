@@ -45,7 +45,18 @@ export {
 } from "./settings-dropdown";
 import { LatexInstallationControl } from "@/components/latex-installation";
 import { StorageSettings } from "./storage-settings";
-import { ZoteroSettings } from "./zotero-settings";
+import { toast } from "sonner";
+import type {
+  BuiltinExtensionId,
+  BuiltinExtensionMeta,
+} from "../../../builtin-extensions";
+import {
+  BUILTIN_EXTENSIONS,
+  ensureAllExtensionStatusesLoaded,
+  getBuiltinExtensionBySettingsSection,
+  isExtensionGloballyEnabled,
+  useEnabledExtensions,
+} from "@/lib/extensions/registry";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
 import { MarkdownThemeSwatch } from "@/components/workspace/preview/markdown-theme-swatch";
 import {
@@ -81,7 +92,6 @@ import {
   FolderOpenIcon,
   HardDriveIcon,
   KeyboardIcon,
-  LibraryIcon,
   type LucideIcon,
   MinusIcon,
   PlusIcon,
@@ -142,6 +152,7 @@ import {
   KEYBOARD_SHORTCUT_ACTIONS,
   KEYBOARD_SHORTCUT_GROUPS,
   type KeyboardShortcutActionId,
+  reconcileReenabledExtensionShortcuts,
   resolveKeyboardShortcut,
   validateKeyboardShortcut,
 } from "@/lib/keyboard-shortcuts";
@@ -173,7 +184,7 @@ type SettingsSection =
   | "appearance"
   | "cat"
   | "agent"
-  | "zotero"
+  | BuiltinExtensionMeta["settingsSectionId"]
   | "keyboard"
   | "spelling"
   | "rendering"
@@ -212,7 +223,11 @@ const SECTION_GROUPS: Array<{ title: string; sections: SettingsNavSection[] }> =
     },
     {
       title: "Extensions",
-      sections: [{ id: "zotero", label: "Zotero", icon: LibraryIcon }],
+      sections: BUILTIN_EXTENSIONS.map(({ settings, name, icon }) => ({
+        id: settings.sectionId,
+        label: name,
+        icon,
+      })),
     },
     {
       title: "System",
@@ -359,6 +374,7 @@ export const CAT_COUNTDOWN_OPTIONS: Array<{
 
 type SearchableSetting = {
   id: string;
+  scrollRowId?: string;
   section: SettingsSection;
   label: string;
   valueLabel?: string;
@@ -373,6 +389,7 @@ type SearchableOption = {
 
 type SearchMatch = {
   id: string;
+  scrollRowId?: string;
   section: SettingsSection;
   label: string;
   valueLabel?: string;
@@ -802,17 +819,52 @@ export function AppZoomControl() {
   );
 }
 
+function handleExtensionReenabled(id: BuiltinExtensionId) {
+  const { nextOverrides, unassignedActions } =
+    reconcileReenabledExtensionShortcuts(
+      useSettingsStore.getState().keyboardShortcutOverrides,
+      id,
+      (action) =>
+        !action.extensionId || isExtensionGloballyEnabled(action.extensionId),
+    );
+  if (!unassignedActions.length) return;
+  useSettingsStore.setState({ keyboardShortcutOverrides: nextOverrides });
+  broadcastSettingsChanged();
+  for (const action of unassignedActions) {
+    toast.info(
+      `${action.label} was unassigned because its shortcut is already in use.`,
+    );
+  }
+}
+
 export function SettingsWindow() {
   useAppZoomShortcuts();
+  const enabledExtensions = useEnabledExtensions();
+  const activeShortcuts = useMemo(
+    () =>
+      KEYBOARD_SHORTCUT_ACTIONS.filter(
+        (action) =>
+          !action.extensionId || enabledExtensions[action.extensionId],
+      ),
+    [enabledExtensions],
+  );
+  useEffect(() => {
+    void ensureAllExtensionStatusesLoaded();
+    const onFocus = () => void ensureAllExtensionStatusesLoaded(true);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
   const [activeSection, setActiveSection] = useState<SettingsSection>(() => {
     const section = new URLSearchParams(window.location.search).get("section");
     return section === "agent" ||
-      section === "zotero" ||
+      section === "keyboard" ||
       section === "storage" ||
       section === "about"
       ? section
-      : "appearance";
+      : (getBuiltinExtensionBySettingsSection(section)?.settings.sectionId ??
+          "appearance");
   });
+  const activeExtension = getBuiltinExtensionBySettingsSection(activeSection);
   const unskipUpdateVersion = useSettingsStore((s) => s.unskipUpdateVersion);
   const autoDownloadUpdates = useSettingsStore((s) => s.autoDownloadUpdates);
   const {
@@ -839,12 +891,12 @@ export function SettingsWindow() {
   };
   useEffect(() => {
     const unlisten = listen<string>("settings-navigate", ({ payload }) => {
-      if (
-        payload === "zotero" ||
-        payload === "storage" ||
-        payload === "about"
-      ) {
-        setActiveSection(payload);
+      const section =
+        payload === "storage" || payload === "about" || payload === "keyboard"
+          ? payload
+          : getBuiltinExtensionBySettingsSection(payload)?.settings.sectionId;
+      if (section) {
+        setActiveSection(section);
         setSearchQuery("");
         setPendingScrollRowId(null);
       }
@@ -1190,9 +1242,6 @@ export function SettingsWindow() {
   const setKeyboardShortcut = useSettingsStore((s) => s.setKeyboardShortcut);
   const resetKeyboardShortcut = useSettingsStore(
     (s) => s.resetKeyboardShortcut,
-  );
-  const resetKeyboardShortcuts = useSettingsStore(
-    (s) => s.resetKeyboardShortcuts,
   );
   const [recordingShortcut, setRecordingShortcut] =
     useState<KeyboardShortcutActionId | null>(null);
@@ -1808,7 +1857,7 @@ export function SettingsWindow() {
         ],
         searchOptions: getSearchOptions(COMPILER_ENGINE_OPTIONS),
       },
-      ...KEYBOARD_SHORTCUT_ACTIONS.map((action) => {
+      ...activeShortcuts.map((action) => {
         const binding = resolveKeyboardShortcut(
           keyboardShortcutOverrides,
           action.id,
@@ -1830,100 +1879,12 @@ export function SettingsWindow() {
           ],
         };
       }),
-      {
-        id: "zotero-extension-enabled",
-        section: "zotero",
-        label: "Zotero extension",
-        searchText: [
-          "Zotero extension",
-          "Enable Zotero",
-          "zotero",
-          "extension",
-          "enable",
-          "disable",
-          "sidebar",
-        ],
-      },
-      {
-        id: "zotero-status",
-        section: "zotero",
-        label: "Status",
-        searchText: [
-          "Zotero",
-          "Overview",
-          "Connection",
-          "Status",
-          "Refresh",
-          "Bibliography",
-          "Citations",
-        ],
-      },
-      {
-        id: "zotero-local-api",
-        section: "zotero",
-        label: "Local API",
-        searchText: [
-          "Zotero",
-          "Local",
-          "Local API",
-          "Zotero Local API",
-          "Zotero Desktop",
-          "127.0.0.1",
-          "Connector",
-        ],
-      },
-      {
-        id: "zotero-local-port",
-        section: "zotero",
-        label: "Local port",
-        searchText: [
-          "Zotero",
-          "Local port",
-          "Port",
-          "23119",
-          "127.0.0.1",
-          "Better BibTeX",
-        ],
-      },
-      {
-        id: "zotero-bbt",
-        section: "zotero",
-        label: "Better BibTeX",
-        searchText: [
-          "Zotero",
-          "Better BibTeX",
-          "BBT",
-          "Citekeys",
-          "JSON-RPC",
-          "Plugin",
-        ],
-      },
-      {
-        id: "zotero-web-api",
-        section: "zotero",
-        label: "Web API",
-        searchText: [
-          "Zotero",
-          "Web API",
-          "Zotero Web API",
-          "Cloud",
-          "Fallback",
-          "api.zotero.org",
-        ],
-      },
-      {
-        id: "zotero-web-api-key",
-        section: "zotero",
-        label: "API key",
-        searchText: [
-          "Zotero",
-          "API key",
-          "Web API key",
-          "Cloud",
-          "Fallback",
-          "Connection",
-        ],
-      },
+      ...BUILTIN_EXTENSIONS.flatMap(({ id, settings }) =>
+        settings.getSearchEntries(enabledExtensions[id]).map((entry) => ({
+          ...entry,
+          section: settings.sectionId,
+        })),
+      ),
       {
         id: "storage-projects",
         section: "storage",
@@ -2069,6 +2030,8 @@ export function SettingsWindow() {
     defaultAgentExecutionMode,
     globalAgentPrompt,
     keyboardShortcutOverrides,
+    activeShortcuts,
+    enabledExtensions,
     editorColorScheme,
     editorFontSize,
     spellCheck,
@@ -2115,6 +2078,7 @@ export function SettingsWindow() {
       const sectionMatches = matchesBySection.get(setting.section) ?? [];
       sectionMatches.push({
         id: setting.id,
+        scrollRowId: setting.scrollRowId,
         section: setting.section,
         label: setting.label,
         valueLabel: setting.valueLabel,
@@ -2228,7 +2192,7 @@ export function SettingsWindow() {
         setShortcutError(validationError);
         return;
       }
-      const conflictingAction = KEYBOARD_SHORTCUT_ACTIONS.find(
+      const conflictingAction = activeShortcuts.find(
         (action) =>
           action.id !== actionId &&
           resolveKeyboardShortcut(keyboardShortcutOverrides, action.id) ===
@@ -2252,7 +2216,10 @@ export function SettingsWindow() {
     broadcastSettingsChanged();
   };
   const handleShortcutResetAll = () => {
-    resetKeyboardShortcuts();
+    // Reset only the shortcuts shown here. Disabled extensions retain their bindings.
+    const remaining = { ...keyboardShortcutOverrides };
+    for (const action of activeShortcuts) delete remaining[action.id];
+    useSettingsStore.setState({ keyboardShortcutOverrides: remaining });
     setRecordingShortcut(null);
     setShortcutError(null);
     broadcastSettingsChanged();
@@ -2284,7 +2251,7 @@ export function SettingsWindow() {
     if (setting.id.startsWith("agent-codex-")) selectAgentProvider("codex");
     if (setting.id.startsWith("agent-pi-")) selectAgentProvider("pi");
     setActiveSection(setting.section);
-    setPendingScrollRowId(setting.id);
+    setPendingScrollRowId(setting.scrollRowId ?? setting.id);
   };
 
   return (
@@ -3205,7 +3172,9 @@ export function SettingsWindow() {
                         size="sm"
                         className="h-7 shrink-0 gap-1.5 rounded-lg px-2 text-xs"
                         disabled={
-                          Object.keys(keyboardShortcutOverrides).length === 0
+                          !activeShortcuts.some(
+                            ({ id }) => id in keyboardShortcutOverrides,
+                          )
                         }
                         onClick={handleShortcutResetAll}
                       >
@@ -3215,66 +3184,66 @@ export function SettingsWindow() {
                     </div>
                     {KEYBOARD_SHORTCUT_GROUPS.map((group) => (
                       <SettingsGroup key={group} title={group}>
-                        {KEYBOARD_SHORTCUT_ACTIONS.filter(
-                          (action) => action.group === group,
-                        ).map((action) => {
-                          const isCustomized =
-                            Object.prototype.hasOwnProperty.call(
-                              keyboardShortcutOverrides,
-                              action.id,
-                            );
-                          return (
-                            <SettingsRow
-                              id={`keyboard-${action.id}`}
-                              key={action.id}
-                              title={action.label}
-                              titleAction={
-                                isCustomized ? (
-                                  <Hint
-                                    content={`Reset to ${formatKeyboardShortcut(action.defaultBinding)}`}
-                                  >
-                                    <Button
-                                      type="button"
-                                      variant="ghost"
-                                      size="icon"
-                                      className="size-7 rounded-lg text-muted-foreground"
-                                      aria-label={`Reset ${action.label} shortcut`}
-                                      onClick={() =>
-                                        handleShortcutReset(action.id)
-                                      }
+                        {activeShortcuts
+                          .filter((action) => action.group === group)
+                          .map((action) => {
+                            const isCustomized =
+                              Object.prototype.hasOwnProperty.call(
+                                keyboardShortcutOverrides,
+                                action.id,
+                              );
+                            return (
+                              <SettingsRow
+                                id={`keyboard-${action.id}`}
+                                key={action.id}
+                                title={action.label}
+                                titleAction={
+                                  isCustomized ? (
+                                    <Hint
+                                      content={`Reset to ${formatKeyboardShortcut(action.defaultBinding)}`}
                                     >
-                                      <RotateCcwIcon className="size-3.5" />
-                                    </Button>
-                                  </Hint>
-                                ) : undefined
-                              }
-                            >
-                              <ShortcutRecorder
-                                actionId={action.id}
-                                binding={resolveKeyboardShortcut(
-                                  keyboardShortcutOverrides,
-                                  action.id,
-                                )}
-                                error={
-                                  recordingShortcut === action.id
-                                    ? shortcutError
-                                    : null
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon"
+                                        className="size-7 rounded-lg text-muted-foreground"
+                                        aria-label={`Reset ${action.label} shortcut`}
+                                        onClick={() =>
+                                          handleShortcutReset(action.id)
+                                        }
+                                      >
+                                        <RotateCcwIcon className="size-3.5" />
+                                      </Button>
+                                    </Hint>
+                                  ) : undefined
                                 }
-                                isRecording={recordingShortcut === action.id}
-                                label={action.label}
-                                onCancel={() => {
-                                  setRecordingShortcut(null);
-                                  setShortcutError(null);
-                                }}
-                                onCapture={handleShortcutCapture}
-                                onStart={(actionId) => {
-                                  setRecordingShortcut(actionId);
-                                  setShortcutError(null);
-                                }}
-                              />
-                            </SettingsRow>
-                          );
-                        })}
+                              >
+                                <ShortcutRecorder
+                                  actionId={action.id}
+                                  binding={resolveKeyboardShortcut(
+                                    keyboardShortcutOverrides,
+                                    action.id,
+                                  )}
+                                  error={
+                                    recordingShortcut === action.id
+                                      ? shortcutError
+                                      : null
+                                  }
+                                  isRecording={recordingShortcut === action.id}
+                                  label={action.label}
+                                  onCancel={() => {
+                                    setRecordingShortcut(null);
+                                    setShortcutError(null);
+                                  }}
+                                  onCapture={handleShortcutCapture}
+                                  onStart={(actionId) => {
+                                    setRecordingShortcut(actionId);
+                                    setShortcutError(null);
+                                  }}
+                                />
+                              </SettingsRow>
+                            );
+                          })}
                       </SettingsGroup>
                     ))}
                   </section>
@@ -3475,7 +3444,13 @@ export function SettingsWindow() {
                   </section>
                 )}
 
-                {activeSection === "zotero" && <ZoteroSettings />}
+                {activeExtension && (
+                  <activeExtension.settings.Component
+                    onReenabled={() =>
+                      handleExtensionReenabled(activeExtension.id)
+                    }
+                  />
+                )}
                 {activeSection === "storage" && <StorageSettings />}
                 {activeSection === "about" && (
                   <section className="space-y-4">

@@ -1,3 +1,7 @@
+import type {
+  BuiltinExtensionId,
+  BuiltinExtensionRole,
+} from "../../builtin-extensions";
 import { PRODUCT_NAME } from "../../branding";
 export type KeyboardShortcutActionId =
   | "save-file"
@@ -21,6 +25,8 @@ export interface KeyboardShortcutAction {
   description: string;
   group: KeyboardShortcutGroup;
   defaultBinding: string;
+  extensionId?: BuiltinExtensionId;
+  roles?: readonly BuiltinExtensionRole[];
 }
 
 export const KEYBOARD_SHORTCUT_ACTIONS: readonly KeyboardShortcutAction[] = [
@@ -48,6 +54,8 @@ export const KEYBOARD_SHORTCUT_ACTIONS: readonly KeyboardShortcutAction[] = [
   {
     id: "zotero-quick-cite",
     label: "Zotero Quick Cite",
+    extensionId: "zotero",
+    roles: ["author"],
     description: "Search and insert Zotero citations",
     group: "General",
     defaultBinding: "Mod+Shift+KeyK",
@@ -328,18 +336,53 @@ export function matchesKeyboardShortcut(
   );
 }
 
+// Keep presentation order independent of dispatch priority.
+const dispatchOrder = [
+  ...KEYBOARD_SHORTCUT_ACTIONS.filter((action) => !action.extensionId),
+  ...KEYBOARD_SHORTCUT_ACTIONS.filter((action) => action.extensionId),
+];
+
 export function getKeyboardShortcutActionForEvent(
   event: ShortcutEvent,
   overrides: KeyboardShortcutOverrides,
+  isActionEligible?: (action: KeyboardShortcutAction) => boolean,
 ): KeyboardShortcutActionId | null {
   return (
-    KEYBOARD_SHORTCUT_ACTIONS.find((action) =>
-      matchesKeyboardShortcut(
-        event,
-        resolveKeyboardShortcut(overrides, action.id),
-      ),
+    dispatchOrder.find(
+      (action) =>
+        (!isActionEligible || isActionEligible(action)) &&
+        matchesKeyboardShortcut(
+          event,
+          resolveKeyboardShortcut(overrides, action.id),
+        ),
     )?.id ?? null
   );
+}
+
+export function reconcileReenabledExtensionShortcuts(
+  overrides: KeyboardShortcutOverrides,
+  extensionId: BuiltinExtensionId,
+  isActionActive: (action: KeyboardShortcutAction) => boolean,
+) {
+  const nextOverrides = { ...overrides };
+  const unassignedActions: KeyboardShortcutAction[] = [];
+  for (const action of KEYBOARD_SHORTCUT_ACTIONS) {
+    if (action.extensionId !== extensionId) continue;
+    const binding = resolveKeyboardShortcut(nextOverrides, action.id);
+    if (
+      binding &&
+      KEYBOARD_SHORTCUT_ACTIONS.some(
+        (other) =>
+          other.id !== action.id &&
+          isActionActive(other) &&
+          resolveKeyboardShortcut(nextOverrides, other.id) === binding,
+      )
+    ) {
+      nextOverrides[action.id] = null;
+      unassignedActions.push(action);
+    }
+  }
+  return { nextOverrides, unassignedActions };
 }
 
 function keyCodeLabel(code: string): string {

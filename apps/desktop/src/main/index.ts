@@ -52,7 +52,12 @@ import {
 } from "./chat-checkpoints";
 import { WorkspaceStateStorage } from "./workspace-state-storage";
 import { PdfSnapshots } from "./pdf-snapshots";
-import { isAllowedExternalUrl, RENDERER_CSP } from "./security";
+import { BUILTIN_EXTENSION_SECTION_IDS } from "../builtin-extensions";
+import {
+  hasAllowedExternalUrlScheme,
+  isAllowedExternalUrl,
+  RENDERER_CSP,
+} from "./security";
 import {
   signedMacBuild,
   downloadMacUpdate,
@@ -422,7 +427,7 @@ function presentWindow(win: BrowserWindow, maximize = false) {
 
 async function openExternal(value: unknown) {
   if (typeof value !== "string") throw new Error("A URL or path is required.");
-  if (/^(https?:|mailto:|zotero:)/i.test(value)) {
+  if (hasAllowedExternalUrlScheme(value)) {
     if (!isAllowedExternalUrl(value)) throw new Error("Invalid external URL.");
     return shell.openExternal(value);
   }
@@ -967,9 +972,12 @@ async function hostCommand(
       )
         ? args.provider
         : "";
-      const section = ["agent", "zotero", "storage", "about"].includes(
-        args.section,
-      )
+      const section = [
+        "agent",
+        "storage",
+        "about",
+        ...BUILTIN_EXTENSION_SECTION_IDS,
+      ].includes(args.section)
         ? args.section
         : null;
       const query = new URLSearchParams({ settings: "1" });

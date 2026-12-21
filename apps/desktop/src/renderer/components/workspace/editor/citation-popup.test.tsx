@@ -13,7 +13,10 @@ import {
   useZoteroStore,
   type ZoteroBibMergeOutcome,
 } from "@/stores/zotero-store";
-import type { OpenZoteroQuickCiteDetail } from "../zotero-dialog";
+import {
+  useExtensionAction,
+  type OpenZoteroQuickCiteDetail,
+} from "@/lib/extensions/actions";
 import { LatexEditor } from "./latex-editor";
 
 vi.mock("sonner", () => ({
@@ -54,6 +57,12 @@ function file(
     isDirty: false,
   };
 }
+const open = vi.fn<(detail?: OpenZoteroQuickCiteDetail) => void>();
+function QuickCiteOwner() {
+  useExtensionAction("zotero-quick-cite", { enabled: true, run: open });
+  return null;
+}
+
 async function render(
   content = "",
   readOnly = false,
@@ -70,7 +79,14 @@ async function render(
     openFileIds: [id],
     isAgentWorkspaceReadOnly: readOnly,
   });
-  await act(async () => root.render(<LatexEditor suppressToolbar />));
+  await act(async () =>
+    root.render(
+      <>
+        <QuickCiteOwner />
+        <LatexEditor suppressToolbar />
+      </>,
+    ),
+  );
   view = EditorView.findFromDOM(
     host.querySelector<HTMLElement>(".cm-content")!,
   )!;
@@ -107,14 +123,10 @@ function targetButton() {
   );
 }
 function clickTarget() {
-  const open = vi.fn<(event: Event) => void>();
-  window.addEventListener("catalex-open-zotero-quick-cite", open, {
-    once: true,
-  });
+  open.mockClear();
   act(() => targetButton()!.click());
   expect(open).toHaveBeenCalledOnce();
-  return (open.mock.calls[0][0] as CustomEvent<OpenZoteroQuickCiteDetail>)
-    .detail;
+  return open.mock.calls[0][0]!;
 }
 async function advance(ms: number) {
   await act(async () => {

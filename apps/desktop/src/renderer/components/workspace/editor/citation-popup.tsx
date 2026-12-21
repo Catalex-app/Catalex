@@ -37,10 +37,8 @@ import {
   getWorkspaceMutationSnapshot,
 } from "@/stores/document-store";
 import { useZoteroStore } from "@/stores/zotero-store";
-import {
-  showZoteroBibMergeToast,
-  type OpenZoteroQuickCiteDetail,
-} from "../zotero-dialog";
+import { showZoteroBibMergeToast } from "../zotero-dialog";
+import { runExtensionAction } from "@/lib/extensions/actions";
 import { animateEditorPopup } from "./popup-animation";
 
 export interface CitationControls {
@@ -388,7 +386,6 @@ export function CitationPopup({
     const { activeFileId: originFileId, projectRoot: originProjectRoot } =
       useDocumentStore.getState();
     const initialQuery = completion?.query.trim() || undefined;
-    dismiss();
 
     function onClose() {
       if (reopenFrame.current !== null)
@@ -407,12 +404,15 @@ export function CitationPopup({
       });
     }
 
-    window.dispatchEvent(
-      new CustomEvent<OpenZoteroQuickCiteDetail>(
-        "catalex-open-zotero-quick-cite",
-        { detail: { initialQuery, openTargetBibPicker: true, onClose } },
-      ),
-    );
+    if (
+      runExtensionAction("zotero-quick-cite", {
+        initialQuery,
+        openTargetBibPicker: true,
+        onClose,
+      })
+    ) {
+      dismiss();
+    }
   }
 
   function accept(entry: Candidate) {

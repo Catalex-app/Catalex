@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { isAllowedExternalUrl, RENDERER_CSP } from "./security";
+import {
+  hasAllowedExternalUrlScheme,
+  isAllowedExternalUrl,
+  RENDERER_CSP,
+} from "./security";
 
 const directives = new Map(
   RENDERER_CSP.split(";").map((directive) => {
@@ -80,6 +84,11 @@ describe("external URL allowlist", () => {
   });
 
   it("rejects disallowed protocols and URLs containing whitespace or control characters", () => {
+    expect(hasAllowedExternalUrlScheme("ZOTERO://select/item")).toBe(true);
+    expect(hasAllowedExternalUrlScheme("zotero-other:open")).toBe(false);
+    expect(isAllowedExternalUrl("unknown://example.com")).toBe(false);
+    expect(isAllowedExternalUrl("https://example.com/\u0000")).toBe(false);
+    expect(isAllowedExternalUrl("mailto:user@host\u00a0")).toBe(false);
     expect(isAllowedExternalUrl("javascript:alert(1)")).toBe(false);
     expect(isAllowedExternalUrl("file:///etc/passwd")).toBe(false);
     expect(isAllowedExternalUrl("zotero://select/library/items/A B")).toBe(

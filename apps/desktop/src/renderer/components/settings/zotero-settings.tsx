@@ -66,7 +66,7 @@ function SettingsHelpTip({
   );
 }
 
-export function ZoteroSettings() {
+export function ZoteroSettings({ onReenabled }: { onReenabled?: () => void }) {
   const status = useZoteroStore((s) => s.status);
   const isLoadingStatus = useZoteroStore((s) => s.isLoadingStatus);
   const error = useZoteroStore((s) => s.error);
@@ -97,14 +97,11 @@ export function ZoteroSettings() {
   }, [extensionEnabled]);
 
   useEffect(() => {
-    void refreshStatus();
+    if (!useZoteroStore.getState().isLoadingStatus) void refreshStatus();
     const stop = listen("zotero:config-changed", () => {
       void refreshStatus();
     });
-    const onFocus = () => void refreshStatus();
-    window.addEventListener("focus", onFocus);
     return () => {
-      window.removeEventListener("focus", onFocus);
       void stop.then((unlisten) => unlisten());
     };
   }, [refreshStatus]);
@@ -147,9 +144,13 @@ export function ZoteroSettings() {
             <SettingsSwitch
               checked={extensionEnabled}
               label="Enable Zotero extension"
-              onCheckedChange={(next) =>
-                void updateConnectorSettings({ extensionEnabled: next })
-              }
+              onCheckedChange={async (next) => {
+                const updated = await updateConnectorSettings({
+                  extensionEnabled: next,
+                });
+                if (!extensionEnabled && next && updated?.extensionEnabled)
+                  onReenabled?.();
+              }}
             />
           </SettingsRow>
           {extensionEnabled && (
