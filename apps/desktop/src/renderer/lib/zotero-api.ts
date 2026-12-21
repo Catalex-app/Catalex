@@ -303,11 +303,12 @@ export function recordZoteroSync(params: {
   targetBibPath?: string | null;
   itemKeyMap: Record<string, string>;
   lastSyncedAt?: string | null;
+  expectedLastSyncedAt?: string | null;
+  expectedTargetBibPath?: string | null;
 }): Promise<ZoteroProjectConfig> {
   return invoke<ZoteroProjectConfig>("zotero_record_sync", {
-    projectRoot: params.projectRoot,
+    ...params,
     targetBibPath: params.targetBibPath ?? null,
-    itemKeyMap: params.itemKeyMap,
     lastSyncedAt: params.lastSyncedAt ?? null,
   });
 }

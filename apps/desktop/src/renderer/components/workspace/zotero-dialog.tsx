@@ -53,8 +53,12 @@ import { PopupHeader, PopupSeparator } from "@/components/ui/popup-surface";
 import { Hint } from "@/components/ui/tooltip";
 import { createZoteroContextBadge } from "@/lib/chat-context";
 import {
+  findReferencedBibSources,
+  projectBibPaths,
+  resolveTargetBibPath,
+} from "@/lib/bibliography";
+import {
   buildProjectCitationIndex,
-  findProjectCitationForZoteroItem,
   type ProjectCitationEntry,
 } from "@/lib/citation-index";
 import { open as openExternal } from "@/lib/desktop/shell";
@@ -65,6 +69,7 @@ import type {
   ZoteroItemSummary,
 } from "@/lib/zotero-api";
 import {
+  findProjectCitationForZoteroItem,
   formatAuthorsShort,
   formatZoteroScopeSummary,
   formatZoteroSourceLabel,
@@ -73,11 +78,10 @@ import {
   zoteroPdfAnnotationUrl,
 } from "@/lib/zotero-scope";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
+import { useWorkspaceOperationBlockers } from "@/lib/extensions/workspace-guard";
+import { useWorkspaceGitConflicts } from "./use-workspace-git-conflicts";
 import { useDocumentStore } from "@/stores/document-store";
 import {
-  findReferencedBibSources,
-  projectBibPaths,
-  resolveTargetBibPath,
   useZoteroStore,
   type ZoteroBibMergeOutcome,
 } from "@/stores/zotero-store";
@@ -122,6 +126,13 @@ async function runUndoBibMerge(
 
 export function showZoteroBibMergeToast(outcome: ZoteroBibMergeOutcome) {
   const { changed, created, undo, targetBibPath } = outcome;
+  if (outcome.metadataSyncError) {
+    toast.warning(
+      `${targetBibPath} was updated, but Zotero sync metadata could not be recorded.`,
+      { description: outcome.metadataSyncError },
+    );
+    return;
+  }
   const text = formatZoteroSyncToast(targetBibPath, outcome);
   if (changed && undo) {
     toast.success(text, {
@@ -256,6 +267,15 @@ export function ZoteroDialog({
     });
   }, [showBibMenu, files]);
   const resolvedExists = projectBibFiles.includes(resolvedBibPath);
+  const projectRoot = useDocumentStore((s) => s.projectRoot);
+  const { conflictPaths } = useWorkspaceGitConflicts(
+    showBibMenu ? projectRoot : null,
+    resolvedBibPath,
+  );
+  const [bibBlocker] = useWorkspaceOperationBlockers(
+    resolvedExists ? "project-file-write" : "project-file-create",
+    { projectRoot, targetRelativePath: resolvedBibPath, conflictPaths },
+  );
   const resolvedInTex = sourcesFor(resolvedBibPath);
   const bibPaths = resolvedExists
     ? projectBibFiles
@@ -1529,31 +1549,41 @@ export function ZoteroDialog({
                     <span>Attach to chat</span>
                   </Button>
                   <div className="flex min-w-0 items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="min-w-0"
-                      disabled={selectedItems.length === 0 || isSyncing}
-                      onClick={() => void handleAddToBib()}
-                    >
-                      {isSyncing && (
-                        <LoaderIcon
-                          className="animate-spin"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span className="inline-flex min-w-0 items-center">
-                        <span className="shrink-0 whitespace-pre">
-                          {bibActionPrefix}
+                    <Hint content={bibBlocker?.reason}>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className={cn(
+                          "min-w-0",
+                          bibBlocker && "disabled:pointer-events-auto",
+                        )}
+                        aria-description={bibBlocker?.reason}
+                        disabled={
+                          selectedItems.length === 0 ||
+                          isSyncing ||
+                          !!bibBlocker
+                        }
+                        onClick={() => void handleAddToBib()}
+                      >
+                        {isSyncing && (
+                          <LoaderIcon
+                            className="animate-spin"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="inline-flex min-w-0 items-center">
+                          <span className="shrink-0 whitespace-pre">
+                            {bibActionPrefix}
+                          </span>
+                          <span
+                            className="max-w-[160px] truncate"
+                            title={resolvedBibPath}
+                          >
+                            {bibBasename}
+                          </span>
                         </span>
-                        <span
-                          className="max-w-[160px] truncate"
-                          title={resolvedBibPath}
-                        >
-                          {bibBasename}
-                        </span>
-                      </span>
-                    </Button>
+                      </Button>
+                    </Hint>
                     <Popover open={bibMenuOpen} onOpenChange={setBibMenuOpen}>
                       <Hint
                         content={

@@ -601,8 +601,35 @@ let mutatingDocumentPath = false;
 let documentMutationQueue: Promise<unknown> = Promise.resolve();
 let workspaceGeneration = 0;
 
+export function getWorkspaceMutationSnapshot() {
+  return {
+    workspaceGeneration,
+    gitOperationGeneration,
+    mutatingDocumentPath,
+  } as const;
+}
+
+type MutationSnapshot = ReturnType<typeof getWorkspaceMutationSnapshot>;
+const mutationListeners = new Set<() => void>();
+
+export function subscribeWorkspaceMutations(listener: () => void) {
+  mutationListeners.add(listener);
+  return () => {
+    mutationListeners.delete(listener);
+  };
+}
+
+export function assertWorkspaceGeneration(expected: MutationSnapshot) {
+  if (
+    workspaceGeneration !== expected.workspaceGeneration ||
+    gitOperationGeneration !== expected.gitOperationGeneration
+  )
+    throw new Error("The workspace changed. Try the file operation again.");
+}
+
 function coordinateDocumentMutation<T>(
   operation: (assertWorkspace: () => void) => Promise<T>,
+  expected?: MutationSnapshot,
 ): Promise<T | undefined> {
   const initial = useDocumentStore.getState();
   const generation = workspaceGeneration;
@@ -630,10 +657,12 @@ function coordinateDocumentMutation<T>(
     .catch(() => {})
     .then(async () => {
       assertWorkspace();
+      if (expected) assertWorkspaceGeneration(expected);
       mutatingDocumentPath = true;
       gitOperationGeneration += 1;
       cancelAutoSave();
       try {
+        for (const notify of mutationListeners) notify();
         // Finish every write before a path can disappear; a failed write cancels
         // the mutation so its buffer remains available for recovery.
         const results = await Promise.allSettled([
@@ -646,6 +675,7 @@ function coordinateDocumentMutation<T>(
       } finally {
         mutatingDocumentPath = false;
         gitOperationGeneration += 1;
+        for (const notify of mutationListeners) notify();
         if (useDocumentStore.getState().files.some((file) => file.isDirty))
           scheduleAutoSave();
       }
@@ -657,12 +687,16 @@ let agentWorkspaceActivation = 0;
 
 // Queue writes to the same file so a slower older save cannot overwrite a newer
 // one. Only the buffer version actually written may be marked clean.
-function persistDocumentFile(file: ProjectFile): Promise<void> {
+function persistDocumentFile(
+  file: ProjectFile,
+  coordinated?: { check: () => void; content: string },
+): Promise<void> {
   const generation = workspaceGeneration;
   const previous = pendingFileSaves.get(file.absolutePath) ?? Promise.resolve();
   const saving = previous
     .catch(() => {})
     .then(async () => {
+      coordinated?.check();
       const state = storeRef?.getState();
       const current = state?.files.find(
         (item) => item.absolutePath === file.absolutePath,
@@ -676,8 +710,9 @@ function persistDocumentFile(file: ProjectFile): Promise<void> {
       ) {
         throw new Error("Resolve the file's disk changes before saving.");
       }
+      const content = coordinated?.content ?? file.content!;
       const diskText = encodeDocumentText(
-        file.content!,
+        content,
         current.diskContent ?? file.diskContent ?? "",
       );
       const result = await invoke<SaveResult>("save_file_if_unchanged", {
@@ -704,17 +739,25 @@ function persistDocumentFile(file: ProjectFile): Promise<void> {
           "This file changed on disk. Review the changes before saving.",
         );
       }
-      storeRef?.setState((state) => ({
-        files: state.files.map((current) =>
-          current.absolutePath === file.absolutePath
-            ? {
-                ...current,
-                diskContent: diskText,
-                isDirty: current.content !== file.content,
-              }
-            : current,
-        ),
-      }));
+      // A coordinated replacement is staged until the disk comparison succeeds.
+      // Never publish over a newer edit or leave a rejected merge for autosave.
+      storeRef?.setState((state) => {
+        const replace = coordinated && content !== file.content;
+        return {
+          files: state.files.map((item) => {
+            if (item.absolutePath !== file.absolutePath) return item;
+            const next =
+              replace && item.content === file.content ? content : item.content;
+            return {
+              ...item,
+              content: next,
+              diskContent: diskText,
+              isDirty: next !== content,
+            };
+          }),
+          contentGeneration: state.contentGeneration + (replace ? 1 : 0),
+        };
+      });
     });
   pendingFileSaves.set(file.absolutePath, saving);
   storeRef?.setState({ hasPendingFileSave: true });
@@ -937,6 +980,179 @@ async function prepareDeletion(
       "The workspace changed while creating the checkpoint. Try again.",
     );
   return current;
+}
+
+function publishDeletedFile(id: string) {
+  const state = useDocumentStore.getState();
+  const newFiles = state.files.filter((f) => f.id !== id);
+  const newActiveId =
+    state.activeFileId === id ? (newFiles[0]?.id ?? "") : state.activeFileId;
+  const compileErrorCache = new Map(state.compileErrorCache);
+  const compileDiagnosticsCache = new Map(state.compileDiagnosticsCache);
+  const lastCompiledGenerations = new Map(state.lastCompiledGenerations);
+  _pdfBytesCache.delete(id);
+  compileErrorCache.delete(id);
+  compileDiagnosticsCache.delete(id);
+  lastCompiledGenerations.delete(id);
+  // If the deleted file was active, show the new active file's cached PDF
+  const switchingActive = state.activeFileId === id;
+  const newRootId = switchingActive
+    ? resolveTexRoot(newActiveId, newFiles)
+    : undefined;
+  if (switchingActive && newRootId) {
+    _currentPdfRootId = _pdfBytesCache.has(newRootId) ? newRootId : null;
+  }
+  useDocumentStore.setState((s) => {
+    const filteredOpen = s.openFileIds.filter((fileId) => fileId !== id);
+    const nextOpen = filteredOpen.includes(newActiveId)
+      ? filteredOpen
+      : newActiveId
+        ? [...filteredOpen, newActiveId]
+        : filteredOpen;
+    return {
+      files: newFiles,
+      activeFileId: newActiveId,
+      openFileIds: nextOpen,
+      compileErrorCache,
+      compileDiagnosticsCache,
+      lastCompiledGenerations,
+      ...(switchingActive ? { pdfRevision: s.pdfRevision + 1 } : {}),
+      ...(switchingActive && newRootId
+        ? {
+            compileError: compileErrorCache.get(newRootId) ?? null,
+          }
+        : {}),
+    };
+  });
+}
+
+export interface ProjectFileMutation<T> {
+  projectRoot: string;
+  relativePath: string;
+  expected: MutationSnapshot;
+  file: ProjectFile | undefined;
+  content: string | null; // null deletes the expected file
+  beforeWrite?: (recheck: () => void) => Promise<void>;
+  afterWrite: (recheck: () => void) => Promise<T>;
+}
+
+/** Only short, local work belongs here. The guard supplies a live recheck
+ * for the queue owner so we never wait on our own public save/delete APIs. */
+export async function commitProjectFileMutation<T>(
+  mutation: ProjectFileMutation<T>,
+  assertAllowed: () => void,
+) {
+  const { projectRoot, relativePath, expected, file, content } = mutation;
+  const result = await coordinateDocumentMutation(async (assertWorkspace) => {
+    const owned = getWorkspaceMutationSnapshot();
+    const check = (
+      expectedFile: Pick<ProjectFile, "id" | "content"> | undefined,
+    ) => {
+      assertWorkspace();
+      assertWorkspaceGeneration(owned);
+      assertAllowed();
+      const doc = useDocumentStore.getState();
+      const current = doc.files.find(
+        (f) =>
+          f.relativePath
+            .replace(/\\/g, "/")
+            .replace(/^\.\//, "")
+            .replace(/\/{2,}/g, "/") === relativePath,
+      );
+      if (
+        doc.projectRoot !== projectRoot ||
+        doc.projectRole !== "author" ||
+        current?.id !== expectedFile?.id ||
+        current?.content !== expectedFile?.content ||
+        current?.externalChange ||
+        (current && current.content === undefined)
+      )
+        throw new Error("The target file changed. Try again.");
+      return current;
+    };
+    const flush = async (current: ProjectFile, text: string) => {
+      await persistDocumentFile(current, {
+        check: () => check(file),
+        content: text,
+      });
+      assertWorkspace();
+      await finishCommentSave(projectRoot);
+    };
+    const current = check(file);
+    if (content === null) {
+      if (
+        !current ||
+        current.isDirty ||
+        useDocumentStore.getState().files.length <= 1
+      )
+        throw new Error("Cannot safely remove this file.");
+      await prepareDeletion(projectRoot, relativePath, () => check(file));
+      check(file);
+      const disk = await readTexFileContent(current.absolutePath);
+      if (disk !== current.content || check(file)?.isDirty)
+        throw new Error("The target file changed before deletion.");
+      await deleteFileFromDisk(current.absolutePath);
+      assertWorkspace();
+      publishDeletedFile(current.id);
+    } else {
+      if (current?.isDirty) {
+        await flush(current, current.content!);
+        if (check(file)?.isDirty)
+          throw new Error("The target file changed while saving.");
+      }
+      if (mutation.beforeWrite) await mutation.beforeWrite(() => check(file));
+      const latest = check(file);
+      if (latest) {
+        if (latest.isDirty)
+          throw new Error("The target file changed before saving.");
+        if (latest.content !== content) await flush(latest, content);
+      } else {
+        const absolutePath = await createFileOnDisk(
+          projectRoot,
+          relativePath,
+          content,
+        );
+        assertWorkspace();
+        useDocumentStore.setState((state) => {
+          if (state.files.some((entry) => entry.id === relativePath))
+            return state;
+          return {
+            files: [
+              ...state.files,
+              {
+                id: relativePath,
+                name: relativePath.split("/").pop()!,
+                relativePath,
+                absolutePath,
+                type: getFileType(relativePath) ?? "tex",
+                content,
+                diskContent: content,
+                isDirty: false,
+              },
+            ],
+          };
+        });
+      }
+    }
+    const written =
+      content === null ? undefined : { id: file?.id ?? relativePath, content };
+    const recheck = () => {
+      if (check(written)?.isDirty)
+        throw new Error("The target file changed while saving.");
+    };
+    const value = await mutation.afterWrite(recheck);
+    // coordinateDocumentMutation advances once more when it releases this lock.
+    return {
+      value,
+      generation: {
+        ...owned,
+        mutatingDocumentPath: false,
+        gitOperationGeneration: owned.gitOperationGeneration + 1,
+      },
+    };
+  }, expected);
+  if (!result) throw new Error("The workspace changed. Try again.");
+  return result;
 }
 
 function scheduleAutoSave() {
@@ -1454,49 +1670,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         } catch {
           return;
         }
-        state = get();
-        const newFiles = state.files.filter((f) => f.id !== id);
-        const newActiveId =
-          state.activeFileId === id
-            ? (newFiles[0]?.id ?? "")
-            : state.activeFileId;
-        const compileErrorCache = new Map(state.compileErrorCache);
-        const compileDiagnosticsCache = new Map(state.compileDiagnosticsCache);
-        const lastCompiledGenerations = new Map(state.lastCompiledGenerations);
-        _pdfBytesCache.delete(id);
-        compileErrorCache.delete(id);
-        compileDiagnosticsCache.delete(id);
-        lastCompiledGenerations.delete(id);
-        // If the deleted file was active, show the new active file's cached PDF
-        const switchingActive = state.activeFileId === id;
-        const newRootId = switchingActive
-          ? resolveTexRoot(newActiveId, newFiles)
-          : undefined;
-        if (switchingActive && newRootId) {
-          _currentPdfRootId = _pdfBytesCache.has(newRootId) ? newRootId : null;
-        }
-        set((s) => {
-          const filteredOpen = s.openFileIds.filter((fileId) => fileId !== id);
-          const nextOpen = filteredOpen.includes(newActiveId)
-            ? filteredOpen
-            : newActiveId
-              ? [...filteredOpen, newActiveId]
-              : filteredOpen;
-          return {
-            files: newFiles,
-            activeFileId: newActiveId,
-            openFileIds: nextOpen,
-            compileErrorCache,
-            compileDiagnosticsCache,
-            lastCompiledGenerations,
-            ...(switchingActive ? { pdfRevision: s.pdfRevision + 1 } : {}),
-            ...(switchingActive && newRootId
-              ? {
-                  compileError: compileErrorCache.get(newRootId) ?? null,
-                }
-              : {}),
-          };
-        });
+        publishDeletedFile(id);
       });
     } catch (error) {
       log.error("File deletion canceled", { error: String(error) });

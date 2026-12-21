@@ -15,9 +15,9 @@ import {
   PopupSeparator,
   popupSurfaceClassName,
 } from "@/components/ui/popup-surface";
+import { projectBibPaths, resolveTargetBibPath } from "@/lib/bibliography";
 import {
   buildProjectCitationIndex,
-  findProjectCitationForZoteroItem,
   getCitationContextAtCursor,
   getCitationKeyAtPosition,
   matchCitationEntries,
@@ -27,13 +27,16 @@ import {
 } from "@/lib/citation-index";
 import { cn } from "@/lib/utils";
 import type { ZoteroItemSummary } from "@/lib/zotero-api";
-import { formatAuthorsShort } from "@/lib/zotero-scope";
-import { useDocumentStore } from "@/stores/document-store";
 import {
-  projectBibPaths,
-  resolveTargetBibPath,
-  useZoteroStore,
-} from "@/stores/zotero-store";
+  findProjectCitationForZoteroItem,
+  formatAuthorsShort,
+} from "@/lib/zotero-scope";
+import { checkWorkspaceOperation } from "@/lib/extensions/workspace-guard";
+import {
+  useDocumentStore,
+  getWorkspaceMutationSnapshot,
+} from "@/stores/document-store";
+import { useZoteroStore } from "@/stores/zotero-store";
 import {
   showZoteroBibMergeToast,
   type OpenZoteroQuickCiteDetail,
@@ -147,12 +150,35 @@ function useZoteroMatches(query: string | null) {
   return items;
 }
 
+function editorBlocked(view: EditorView) {
+  return (
+    checkWorkspaceOperation("editor-mutate", {
+      editorReadOnly: view.state.readOnly,
+      editorEditable: view.state.facet(EditorView.editable),
+    }).length > 0
+  );
+}
+
+function insertKey(view: EditorView, from: number, to: number, insert: string) {
+  view.dispatch({
+    changes: { from, to, insert },
+    selection: { anchor: from + insert.length },
+    scrollIntoView: true,
+    userEvent: "input.complete",
+  });
+}
+
 async function mergeCitation(
   view: EditorView,
   from: number,
+  to: number,
   item: ZoteroItemSummary,
 ) {
   const { activeFileId, projectRoot } = useDocumentStore.getState();
+  const { workspaceGeneration } = getWorkspaceMutationSnapshot();
+  const beforeText = view.state.sliceDoc(from, to);
+  const { doc, selection } = view.state;
+  const focused = view.hasFocus;
   const { libraryId, key, citekey } = item;
   let outcome;
   try {
@@ -170,20 +196,27 @@ async function mergeCitation(
     return;
   }
   showZoteroBibMergeToast(outcome);
-  const finalKey = outcome.itemKeyMap[`${libraryId}:${key}`];
+  const finalKey = outcome.itemKeyMap[`${libraryId}:${key}`] ?? citekey;
   const current = useDocumentStore.getState();
-  const to = from + citekey.length;
   if (
-    finalKey &&
-    finalKey !== citekey &&
-    view.dom.parentNode &&
-    !view.state.readOnly &&
+    view.dom.isConnected &&
+    (!focused || view.hasFocus) &&
+    !editorBlocked(view) &&
     current.activeFileId === activeFileId &&
     current.projectRoot === projectRoot &&
+    getWorkspaceMutationSnapshot().workspaceGeneration ===
+      workspaceGeneration &&
+    view.state.doc === doc &&
+    view.state.selection.eq(selection) &&
     to <= view.state.doc.length &&
-    view.state.sliceDoc(from, to) === citekey
+    view.state.sliceDoc(from, to) === beforeText
   ) {
-    view.dispatch({ changes: { from, to, insert: finalKey } });
+    insertKey(view, from, to, finalKey);
+  } else {
+    toast.info(`Added ${finalKey} to ${outcome.targetBibPath}`, {
+      description:
+        "The editor changed before insertion. Insert the citation again where you want it.",
+    });
   }
 }
 
@@ -218,6 +251,7 @@ export function CitationPopup({
   const [context, setContext] = useState<CitationContext | null>(null);
   const [hover, setHover] = useState<Hover | null>(null);
   const [active, setActive] = useState(0);
+  const merging = useRef(false);
   const dismissed = useRef<number | null>(null);
   const reopenFrame = useRef<number | null>(null);
   const openTimer = useRef<number | undefined>(undefined);
@@ -382,17 +416,18 @@ export function CitationPopup({
   }
 
   function accept(entry: Candidate) {
-    if (!completion || view.composing || view.state.readOnly) return;
+    if (!completion || merging.current || view.composing || editorBlocked(view))
+      return;
     const { from, to } = completion;
-    const insert = "citekey" in entry ? entry.citekey : entry.key;
     dismiss();
-    view.dispatch({
-      changes: { from, to, insert },
-      selection: { anchor: from + insert.length },
-      scrollIntoView: true,
-      userEvent: "input.complete",
-    });
-    if ("citekey" in entry) void mergeCitation(view, from, entry);
+    if ("citekey" in entry) {
+      merging.current = true;
+      void mergeCitation(view, from, to, entry).finally(() => {
+        merging.current = false;
+      });
+    } else {
+      insertKey(view, from, to, entry.key);
+    }
   }
 
   useLayoutEffect(() => {

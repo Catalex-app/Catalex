@@ -523,7 +523,8 @@ pub(crate) async fn dispatch(
                         &argument::<String>(&args, "projectRoot")?,
                         argument(&args, "targetBibPath")?,
                         argument(&args, "itemKeyMap")?,
-                        argument(&args, "lastSyncedAt")?,
+                        serde_json::from_value::<zotero::ZoteroSyncRevision>(args)
+                            .map_err(|e| json!(e.to_string()))?,
                     )
                     .await,
             )

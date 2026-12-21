@@ -1,3 +1,9 @@
+import { useAgentReviewQueueStore } from "./agent-review-queue-store";
+import {
+  findReferencedBibSources,
+  normalizeRelativeBibPath,
+  resolveTargetBibPath,
+} from "@/lib/bibliography";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@/lib/desktop/core";
 import {
@@ -5,12 +11,13 @@ import {
   deleteFileFromDisk,
   readTexFileContent,
 } from "@/lib/project-files";
-import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
 import {
-  findReferencedBibSources,
+  getWorkspaceMutationSnapshot,
+  useDocumentStore,
+  type ProjectFile,
+} from "@/stores/document-store";
+import {
   handleZoteroConfigChanged,
-  normalizeRelativeBibPath,
-  resolveTargetBibPath,
   useZoteroStore,
 } from "@/stores/zotero-store";
 import type {
@@ -224,19 +231,25 @@ describe("useZoteroStore", () => {
       itemKeyMap: { "user:ITEM1": "smith2024" },
     };
     const callOrder: string[] = [];
+    const lockStates: boolean[] = [];
 
     vi.mocked(createFileOnDisk).mockImplementation(async (root, rel) => {
       callOrder.push(`create:${rel}`);
+      lockStates.push(getWorkspaceMutationSnapshot().mutatingDocumentPath);
       return `${root}/${rel}`;
     });
     vi.mocked(invoke).mockImplementation(async (command) => {
       callOrder.push(command);
+      lockStates.push(getWorkspaceMutationSnapshot().mutatingDocumentPath);
       if (command === "history_init" || command === "history_snapshot")
         return null;
       if (command === "zotero_set_project_config") return DEFAULT_CONFIG;
       if (command === "save_file_if_unchanged") return { written: true };
       if (command === "zotero_prepare_bib_merge") return mergeResp;
-      if (command === "zotero_record_sync") {
+      if (
+        command === "zotero_get_project_config" ||
+        command === "zotero_record_sync"
+      ) {
         return {
           ...DEFAULT_CONFIG,
           targetBibPath: "references.bib",
@@ -257,12 +270,17 @@ describe("useZoteroStore", () => {
     });
     expect(callOrder).toEqual([
       "zotero_prepare_bib_merge",
+      "git_panel_conflicts",
       "history_init",
       "history_snapshot",
       "create:references.bib",
       "history_snapshot",
       "zotero_record_sync",
     ]);
+
+    // Preparation and Git lookup run outside the queue. Both snapshots,
+    // creation and the metadata write share one uninterrupted reservation.
+    expect(lockStates).toEqual([false, false, true, true, true, true, true]);
 
     const added = useDocumentStore
       .getState()
@@ -282,7 +300,7 @@ describe("useZoteroStore", () => {
     vi.mocked(readTexFileContent).mockResolvedValueOnce("external edit");
     expect(await result?.undo?.()).toBe(false);
     expect(deleteFileFromDisk).not.toHaveBeenCalled();
-    vi.mocked(readTexFileContent).mockResolvedValueOnce(mergeResp.mergedBibtex);
+    vi.mocked(readTexFileContent).mockResolvedValue(mergeResp.mergedBibtex);
     expect(await result?.undo?.()).toBe(true);
     expect(deleteFileFromDisk).toHaveBeenCalledWith("/proj/references.bib");
     expect(useDocumentStore.getState().files.map((f) => f.id)).toEqual([
@@ -303,6 +321,11 @@ describe("useZoteroStore", () => {
     "switched",
     "draft",
     "during checkpoint",
+    "other window",
+    "changed target",
+    "disabled",
+    "Git finished",
+    "reopened",
   ])("guards sync checkpoints and undo for an existing bibliography (%s)", async (scenario) => {
     const path = "references.bib";
     const previous = "% my edits\n";
@@ -346,11 +369,16 @@ describe("useZoteroStore", () => {
         case "save_file_if_unchanged":
           writes.push(String(args?.content));
           return { written: true };
+        case "zotero_get_project_config":
         case "zotero_record_sync":
           return {
             ...config,
             targetBibPath: path,
-            lastSyncedAt: "later",
+            lastSyncedAt:
+              scenario === "other window" &&
+              command === "zotero_get_project_config"
+                ? "newest"
+                : "later",
             itemKeyMap: { "user:X": "new" },
           };
         case "zotero_set_project_config":
@@ -369,7 +397,7 @@ describe("useZoteroStore", () => {
     }
     if (scenario === "unchanged" || scenario === "draft") {
       expect(checkpoints).toEqual([]);
-      expect(writes).toEqual([]);
+      expect(writes).toEqual(scenario === "draft" ? [] : [previous]);
       expect(invoke).not.toHaveBeenCalledWith(
         "history_init",
         expect.anything(),
@@ -380,7 +408,11 @@ describe("useZoteroStore", () => {
           changed: false,
           undo: null,
         });
-      expect(content()).toBe(merged);
+      if (scenario === "draft") {
+        expect(outcome).toBeNull();
+        expect(invoke).not.toHaveBeenCalled();
+      }
+      expect(content()).toBe(previous);
       return;
     }
     expect(outcome).toMatchObject({ changed: true, targetBibPath: path });
@@ -397,6 +429,31 @@ describe("useZoteroStore", () => {
       useDocumentStore.setState({ isAgentWorkspaceReadOnly: true });
     if (scenario === "switched")
       useDocumentStore.setState({ projectRoot: "/other" });
+    if (scenario === "disabled")
+      useZoteroStore.setState({
+        status: { ...LOCAL_STATUS, extensionEnabled: false },
+      });
+    if (scenario === "changed target")
+      useZoteroStore.setState({
+        projectConfig: {
+          ...config,
+          lastSyncedAt: "later",
+          targetBibPath: "other.bib",
+        },
+      });
+    if (scenario === "reopened") {
+      useDocumentStore.setState({ projectRoot: null });
+      useDocumentStore.setState({ projectRoot: "/proj" });
+    }
+    if (scenario === "Git finished") {
+      const { refreshFiles, runGitOperation } = useDocumentStore.getState();
+      useDocumentStore.setState({ refreshFiles: async () => {} });
+      try {
+        await runGitOperation("/proj", {}, async () => {});
+      } finally {
+        useDocumentStore.setState({ refreshFiles });
+      }
+    }
     if (scenario !== "restore") {
       expect(await outcome?.undo?.()).toBe(false);
       expect(content()).toBe(scenario === "edited" ? "newer" : merged);
@@ -417,6 +474,240 @@ describe("useZoteroStore", () => {
     expect(useZoteroStore.getState().projectConfig).toEqual(config);
     expect(checkpoints[checkpoints.length - 1]).toBe(
       "[zotero] Undid Zotero sync",
+    );
+  });
+
+  it.each([
+    "checking",
+    "applying",
+    "deleted",
+    "external",
+    "create race",
+    "disabled",
+    "project disabled",
+    "reopened",
+    "conflict",
+    "target",
+    "revision",
+    "checkpoint",
+  ])("aborts a stale preparation without touching disk or metadata (%s)", async (scenario) => {
+    const bib = makeFile({ relativePath: "references.bib", content: "old" });
+    const main = makeFile({ relativePath: "main.tex" });
+    useDocumentStore.setState({
+      files: scenario === "create race" ? [main] : [main, bib],
+    });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "git_panel_conflicts")
+        return {
+          files:
+            scenario === "conflict"
+              ? [
+                  {
+                    path: "paper/references.bib",
+                    document_path: "references.bib",
+                  },
+                ]
+              : [],
+        };
+      if (command === "history_snapshot" && scenario === "checkpoint")
+        useZoteroStore.setState({
+          status: { ...LOCAL_STATUS, extensionEnabled: false },
+        });
+      if (command === "zotero_prepare_bib_merge") {
+        if (scenario === "checking" || scenario === "applying")
+          useAgentReviewQueueStore.setState({
+            entries: [
+              {
+                session: {
+                  version: 1,
+                  projectRoot: "/proj",
+                  sessionId: "1",
+                  tabId: "tab",
+                  mode: "edit",
+                  status: "review",
+                  createdAt: 0,
+                  updatedAt: 0,
+                  candidateRoot: "/draft",
+                  warnings: [],
+                },
+                phase: scenario,
+                conflicts: [],
+              },
+            ],
+          });
+        if (scenario === "reopened") {
+          useDocumentStore.setState({ projectRoot: null });
+          useDocumentStore.setState({ projectRoot: "/proj" });
+        }
+        if (scenario === "deleted")
+          useDocumentStore.setState({ files: [main] });
+        if (scenario === "external")
+          useDocumentStore.setState({
+            files: [
+              main,
+              { ...bib, externalChange: { id: "x", base: "old", disk: null } },
+            ],
+          });
+        if (scenario === "create race")
+          useDocumentStore.setState({ files: [main, bib] });
+        if (scenario === "disabled")
+          useZoteroStore.setState({
+            status: { ...LOCAL_STATUS, extensionEnabled: false },
+          });
+        if (scenario === "project disabled")
+          useZoteroStore.setState({
+            projectConfig: { ...DEFAULT_CONFIG, enabled: false },
+          });
+        if (scenario === "target")
+          useZoteroStore.setState({
+            projectConfig: { ...DEFAULT_CONFIG, targetBibPath: "new.bib" },
+          });
+        if (scenario === "revision")
+          useZoteroStore.setState({
+            projectConfig: { ...DEFAULT_CONFIG, lastSyncedAt: "newer" },
+          });
+        return {
+          mergedBibtex: "new",
+          addedCount: 1,
+          updatedCount: 0,
+          itemKeyMap: {},
+        };
+      }
+      return null;
+    });
+    try {
+      expect(await useZoteroStore.getState().syncScopeToBib()).toBeNull();
+      expect(useZoteroStore.getState().error).toBeTruthy();
+      expect(createFileOnDisk).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalledWith(
+        "save_file_if_unchanged",
+        expect.anything(),
+      );
+      expect(invoke).not.toHaveBeenCalledWith(
+        "zotero_record_sync",
+        expect.anything(),
+      );
+      expect(
+        useDocumentStore.getState().files.some((f) => f.content === "new"),
+      ).toBe(false);
+    } finally {
+      useAgentReviewQueueStore.setState({ entries: [] });
+    }
+  });
+
+  it.each([
+    true,
+    false,
+  ])("keeps a successful disk change visible when recording metadata fails (create %s)", async (create) => {
+    const file = makeFile({
+      relativePath: "references.bib",
+      content: "original",
+    });
+    if (!create) useDocumentStore.setState({ files: [file] });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "zotero_prepare_bib_merge")
+        return {
+          mergedBibtex: "merged",
+          addedCount: 1,
+          updatedCount: 0,
+          itemKeyMap: { "user:A": "new" },
+        };
+      if (command === "save_file_if_unchanged") return { written: true };
+      if (command === "zotero_record_sync") throw new Error("Newer sync");
+      return null;
+    });
+    const result = await useZoteroStore.getState().syncScopeToBib();
+    expect(result).toMatchObject({
+      changed: true,
+      created: create,
+      metadataSyncError: "Newer sync",
+      undo: null,
+    });
+    expect(
+      useDocumentStore.getState().files.find((f) => f.type === "bib"),
+    ).toMatchObject({ content: "merged", isDirty: false });
+    expect(useZoteroStore.getState().error).toMatch(/updated.*metadata/);
+    expect(invoke).toHaveBeenCalledWith(
+      "zotero_record_sync",
+      expect.objectContaining({
+        expectedLastSyncedAt: null,
+        expectedTargetBibPath: null,
+      }),
+    );
+  });
+
+  it("prepares again against a dirty edit, flushes it before the checkpoint and refuses stale undo", async () => {
+    const path = "references.bib";
+    useDocumentStore.setState({
+      files: [makeFile({ relativePath: path, content: "initial" })],
+    });
+    const inputs: string[] = [];
+    const writes: string[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "zotero_prepare_bib_merge") {
+        inputs.push(String(args?.existingContent));
+        if (inputs.length === 1)
+          useDocumentStore.getState().updateFileContent(path, "edit");
+        return {
+          mergedBibtex: "edit + new",
+          addedCount: 1,
+          updatedCount: 0,
+          itemKeyMap: {},
+        };
+      }
+      if (command === "save_file_if_unchanged") {
+        writes.push(String(args?.content));
+        return { written: true };
+      }
+      if (command === "zotero_record_sync")
+        return {
+          ...DEFAULT_CONFIG,
+          targetBibPath: path,
+          lastSyncedAt: "current",
+        };
+      return null;
+    });
+    const result = await useZoteroStore.getState().syncScopeToBib();
+    expect(inputs).toEqual(["initial", "edit"]);
+    expect(writes).toEqual(["edit", "edit + new"]);
+    useZoteroStore.setState({
+      projectConfig: {
+        ...DEFAULT_CONFIG,
+        targetBibPath: path,
+        lastSyncedAt: "newer",
+      },
+    });
+    expect(await result?.undo?.()).toBe(false);
+    expect(writes).toEqual(["edit", "edit + new"]);
+  });
+
+  it("does not publish or autosave a rejected replacement when the file disappears on disk", async () => {
+    useDocumentStore.setState({
+      files: [
+        makeFile({ relativePath: "references.bib", content: "original" }),
+      ],
+    });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "zotero_prepare_bib_merge")
+        return {
+          mergedBibtex: "new",
+          addedCount: 1,
+          updatedCount: 0,
+          itemKeyMap: {},
+        };
+      if (command === "save_file_if_unchanged")
+        return { written: false, current: null };
+      return null;
+    });
+    expect(await useZoteroStore.getState().syncScopeToBib()).toBeNull();
+    expect(useDocumentStore.getState().files[0]).toMatchObject({
+      content: "original",
+      isDirty: false,
+      externalChange: { disk: null },
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "zotero_record_sync",
+      expect.anything(),
     );
   });
 

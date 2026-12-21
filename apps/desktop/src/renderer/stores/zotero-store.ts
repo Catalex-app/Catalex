@@ -1,3 +1,7 @@
+import {
+  normalizeRelativeBibPath,
+  resolveTargetBibPath,
+} from "@/lib/bibliography";
 import { create } from "zustand";
 import {
   browseZotero,
@@ -30,145 +34,24 @@ import {
   type ZoteroStatus,
   type ZoteroTag,
 } from "@/lib/zotero-api";
-import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
+import {
+  useDocumentStore,
+  getWorkspaceMutationSnapshot,
+  assertWorkspaceGeneration,
+} from "@/stores/document-store";
 import { useHistoryStore } from "./history-store";
-import { createFileOnDisk, readTexFileContent } from "@/lib/project-files";
+import {
+  assertWorkspaceOperation,
+  checkTargetGitConflict,
+  commitWorkspaceFile,
+} from "@/lib/extensions/workspace-guard";
+import { readTexFileContent } from "@/lib/project-files";
+import { normalizeDocumentText } from "@/lib/document-text";
 import { createLogger } from "@/lib/debug/logger";
 
 const log = createLogger("zotero");
 
 const LEGACY_STORAGE_KEY = "catalex-zotero";
-
-export function normalizeRelativeBibPath(raw: string): string | null {
-  const cleaned = raw
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^\.\/+/, "")
-    .replace(/^\/+/, "");
-  if (!cleaned) return null;
-  const parts = cleaned.split("/").filter(Boolean);
-  if (
-    parts.length === 0 ||
-    parts.some((part) => part === "." || part === "..")
-  ) {
-    return null;
-  }
-  if (parts.length === 1 && parts[0] === ".bib") {
-    return "references.bib";
-  }
-  return parts.join("/");
-}
-
-function stripLatexLineComment(line: string): string {
-  let backslashes = 0;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === "\\") {
-      backslashes += 1;
-      continue;
-    }
-    if (ch === "%" && backslashes % 2 === 0) {
-      return line.slice(0, i);
-    }
-    backslashes = 0;
-  }
-  return line;
-}
-
-export function extractLatexBibCandidates(texContent: string): string[] {
-  const uncommented = texContent
-    .split(/\r?\n/)
-    .map(stripLatexLineComment)
-    .join("\n");
-
-  const candidates: string[] = [];
-  const pattern =
-    /\\(?:bibliography|addbibresource)(?:\s*\[[^\]]*\])?\s*\{([^}]+)\}/g;
-
-  for (const match of uncommented.matchAll(pattern)) {
-    const body = match[1] ?? "";
-    for (const rawEntry of body.split(",")) {
-      const trimmed = rawEntry.trim();
-      if (!trimmed || /^https?:\/\//i.test(trimmed)) continue;
-      const withExt = trimmed.toLowerCase().endsWith(".bib")
-        ? trimmed
-        : `${trimmed}.bib`;
-      const normalized = normalizeRelativeBibPath(withExt);
-      if (normalized) candidates.push(normalized);
-    }
-  }
-  return candidates;
-}
-
-// Use the same lowercase key for existing bibliographies and paths yet to be created.
-export function findReferencedBibSources(
-  files: Pick<ProjectFile, "relativePath" | "type" | "content">[],
-): Map<string, string[]> {
-  const sources = new Map<string, string[]>();
-  for (const { type, relativePath, content } of files) {
-    if (
-      typeof content !== "string" ||
-      (type !== "tex" && !relativePath.toLowerCase().endsWith(".tex"))
-    ) {
-      continue;
-    }
-    for (const candidate of extractLatexBibCandidates(content)) {
-      const key = candidate.toLowerCase();
-      const paths = sources.get(key);
-      if (!paths) sources.set(key, [relativePath]);
-      else if (!paths.includes(relativePath)) paths.push(relativePath);
-    }
-  }
-  return sources;
-}
-
-export function projectBibPaths(
-  files: Pick<ProjectFile, "relativePath" | "type">[],
-): string[] {
-  return files
-    .filter(
-      (file) =>
-        file.type === "bib" || file.relativePath.toLowerCase().endsWith(".bib"),
-    )
-    .map((file) => normalizeRelativeBibPath(file.relativePath))
-    .filter((rel): rel is string => rel !== null);
-}
-
-export function resolveTargetBibPath(
-  configuredPath: string | null | undefined,
-  files: Pick<ProjectFile, "relativePath" | "type">[],
-  activeFileContent?: string | null,
-): string {
-  if (configuredPath) {
-    const normalized = normalizeRelativeBibPath(configuredPath);
-    if (normalized) return normalized;
-  }
-
-  const bibFiles = projectBibPaths(files);
-
-  if (activeFileContent) {
-    const candidates = extractLatexBibCandidates(activeFileContent);
-    for (const candidate of candidates) {
-      const exact = bibFiles.find((rel) => rel === candidate);
-      if (exact) return exact;
-      const lower = candidate.toLowerCase();
-      const caseMatch = bibFiles.find((rel) => rel.toLowerCase() === lower);
-      if (caseMatch) return caseMatch;
-    }
-  }
-
-  const rootReferences = bibFiles.find(
-    (rel) => rel.toLowerCase() === "references.bib",
-  );
-  if (rootReferences) return rootReferences;
-
-  const firstRootBib = bibFiles.find((rel) => !rel.includes("/"));
-  if (firstRootBib) return firstRootBib;
-
-  if (bibFiles.length > 0) return bibFiles[0];
-
-  return "references.bib";
-}
 
 function errorMessage(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message) return err.message;
@@ -254,6 +137,7 @@ export interface ZoteroBibMergeOutcome extends ZoteroBibMergeResponse {
   targetBibPath: string;
   created: boolean;
   changed: boolean;
+  metadataSyncError?: string;
   undo: (() => Promise<boolean>) | null;
 }
 
@@ -328,297 +212,280 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
     items?: ZoteroItemRef[];
   }): Promise<ZoteroBibMergeOutcome | null> {
     if (get().isSyncing) return null;
-    const docStore = useDocumentStore.getState();
-    const projectRoot = docStore.projectRoot;
-    if (!projectRoot) {
-      set({ error: "Open a project before updating bibliography files." });
-      return null;
-    }
-
-    if (docStore.isAgentWorkspaceReadOnly) {
-      set({
-        error:
-          "Cannot update .bib while viewing a read-only agent draft workspace.",
-      });
-      return null;
-    }
-
-    if (docStore.isGitOperationRunning) {
-      set({
-        error: "Cannot update .bib while a Git operation is running.",
-      });
-      return null;
-    }
-
-    if (activeScopeFlush) {
-      while (activeScopeFlush) {
-        await activeScopeFlush;
-      }
-      const postFlushDoc = useDocumentStore.getState();
-      if (
-        postFlushDoc.projectRoot !== projectRoot ||
-        postFlushDoc.isAgentWorkspaceReadOnly ||
-        postFlushDoc.isGitOperationRunning
-      ) {
-        set({
-          error: "Workspace state changed before Zotero sync; canceled.",
-        });
-        return null;
-      }
-    }
-
-    let projectConfig =
-      get().activeProjectRoot === projectRoot ? get().projectConfig : null;
-    if (!projectConfig) {
-      try {
-        projectConfig = await getZoteroProjectConfig(projectRoot);
-      } catch (err) {
-        set({
-          error: errorMessage(err, "Failed to load Zotero project config."),
-        });
-        return null;
-      }
-      const afterConfigDoc = useDocumentStore.getState();
-      if (
-        afterConfigDoc.projectRoot !== projectRoot ||
-        afterConfigDoc.isAgentWorkspaceReadOnly ||
-        afterConfigDoc.isGitOperationRunning
-      ) {
-        set({
-          error: "Workspace state changed before Zotero sync; canceled.",
-        });
-        return null;
-      }
-      if (get().activeProjectRoot === projectRoot || !get().activeProjectRoot) {
-        set({ activeProjectRoot: projectRoot, projectConfig });
-      }
-    }
-
-    const activeDoc = useDocumentStore.getState();
-    const activeFile = activeDoc.files.find(
-      (file) => file.id === activeDoc.activeFileId,
-    );
-    const activeTexContent =
-      activeFile &&
-      (activeFile.type === "tex" ||
-        activeFile.relativePath.toLowerCase().endsWith(".tex"))
-        ? activeFile.content
-        : undefined;
-    const targetBibPath = resolveTargetBibPath(
-      projectConfig.targetBibPath,
-      activeDoc.files,
-      activeTexContent,
-    );
-
-    function writableDocument() {
-      const doc = useDocumentStore.getState();
-      if (
-        doc.projectRoot !== projectRoot ||
-        doc.agentWorkspaceRoot !== docStore.agentWorkspaceRoot ||
-        doc.projectRole !== docStore.projectRole ||
-        doc.isAgentWorkspaceReadOnly ||
-        doc.isApplyingAgentDraft ||
-        doc.isGitOperationRunning
-      ) {
-        throw new Error("Workspace changed or became busy during Zotero sync.");
-      }
-      return doc;
-    }
-
-    function currentTarget() {
-      const doc = writableDocument();
-      const file = doc.files.find(
-        (entry) =>
-          normalizeRelativeBibPath(entry.relativePath) === targetBibPath,
-      );
-      if (file && (file.content === undefined || file.externalChange)) {
-        throw new Error(
-          "Target .bib file is not loaded or changed on disk; cannot safely merge.",
-        );
-      }
-      if (!file && doc.agentWorkspaceRoot) {
-        throw new Error(
-          "Cannot create a new .bib file while an agent draft workspace is active.",
-        );
-      }
-      return file;
-    }
-
-    if (get().isSyncing) return null;
+    const { projectRoot, projectRole } = useDocumentStore.getState();
+    const expected = getWorkspaceMutationSnapshot();
     set({ isSyncing: true, error: null });
     try {
-      const initial = currentTarget();
+      if (!projectRoot) throw new Error("Open a project first.");
+      const checkProject = () => {
+        assertWorkspaceGeneration(expected);
+        assertWorkspaceOperation("project-file-write", { projectRoot });
+        const { status, activeProjectRoot, projectConfig } = get();
+        if (
+          !status?.extensionEnabled ||
+          (activeProjectRoot === projectRoot &&
+            projectConfig &&
+            !projectConfig.enabled)
+        )
+          throw new Error("Enable Zotero for this project first.");
+        if (activeProjectRoot && activeProjectRoot !== projectRoot)
+          throw new Error("The Zotero project changed. Try again.");
+      };
+      checkProject();
+      while (activeScopeFlush) {
+        await activeScopeFlush;
+        checkProject();
+      }
+      let config =
+        get().activeProjectRoot === projectRoot ? get().projectConfig : null;
+      if (!config) {
+        const loaded = await getZoteroProjectConfig(projectRoot);
+        checkProject();
+        config =
+          get().activeProjectRoot === projectRoot
+            ? (get().projectConfig ?? loaded)
+            : loaded;
+        set({ activeProjectRoot: projectRoot, projectConfig: config });
+      }
+      const doc = useDocumentStore.getState();
+      const active = doc.files.find((f) => f.id === doc.activeFileId);
+      const targetBibPath = resolveTargetBibPath(
+        config.targetBibPath,
+        doc.files,
+        active && (active.type === "tex" || /\.tex$/i.test(active.relativePath))
+          ? active.content
+          : undefined,
+      );
+      const target = { projectRoot, targetRelativePath: targetBibPath };
+      const findTarget = () =>
+        useDocumentStore
+          .getState()
+          .files.find(
+            (f) => normalizeRelativeBibPath(f.relativePath) === targetBibPath,
+          );
+      const initial = findTarget();
+      const op = initial ? "project-file-write" : "project-file-create";
+      const policy = (revision: ZoteroProjectConfig) => () => {
+        const { status, projectConfig, activeProjectRoot } = get();
+        if (!status?.extensionEnabled || !projectConfig?.enabled)
+          return [
+            {
+              code: "zotero-disabled",
+              reason: "Enable Zotero for this project first.",
+            },
+          ];
+        if (
+          activeProjectRoot !== projectRoot ||
+          useDocumentStore.getState().projectRole !== projectRole ||
+          projectConfig.lastSyncedAt !== revision.lastSyncedAt ||
+          projectConfig.targetBibPath !== revision.targetBibPath
+        )
+          return [
+            {
+              code: "zotero-changed",
+              reason: "Zotero sync settings changed. Try again.",
+            },
+          ];
+        return [];
+      };
+      const check = () => {
+        assertWorkspaceGeneration(expected);
+        assertWorkspaceOperation(op, target, policy(config));
+        const file = findTarget();
+        if (file?.id !== initial?.id)
+          throw new Error("The target .bib file changed. Try again.");
+        return file;
+      };
       const prepare = (existingContent: string) =>
         prepareZoteroBibMerge({ projectRoot, existingContent, ...params });
-      let mergeResult = await prepare(initial?.content ?? "");
-      const latestExisting = currentTarget();
-      if (initial && !latestExisting) {
-        throw new Error("Target .bib file disappeared during Zotero sync.");
+      check();
+      let result = await prepare(initial?.content ?? "");
+      const file = check();
+      if (file?.content !== initial?.content) {
+        result = await prepare(file?.content ?? "");
+        check();
       }
-      const previousContent = latestExisting?.content ?? null;
-      if (previousContent !== (initial?.content ?? null)) {
-        mergeResult = await prepare(previousContent ?? "");
-      }
-      const { mergedBibtex, addedCount, updatedCount } = mergeResult;
+      const conflict = await checkTargetGitConflict(projectRoot, targetBibPath);
+      if (check()?.content !== file?.content)
+        throw new Error("The target .bib file changed. Try again.");
+      if (conflict) throw new Error(conflict.reason);
+
+      const { addedCount, updatedCount } = result;
+      const mergedBibtex = normalizeDocumentText(result.mergedBibtex);
       const changed =
-        !latestExisting ||
+        !file ||
         addedCount > 0 ||
         updatedCount > 0 ||
-        mergedBibtex !== previousContent;
-      const latestDoc = writableDocument();
-      const rewind =
-        latestDoc.projectRole === "author" && !latestDoc.agentWorkspaceRoot;
-      const snapshot = async (label: string) => {
-        if (rewind) {
-          await useHistoryStore
-            .getState()
-            .createSnapshot(projectRoot, `[zotero] ${label}`)
-            .catch(() => {});
-        }
-      };
-
-      const assertUnchanged = () => {
-        const file = currentTarget();
-        if (
-          file?.id !== latestExisting?.id ||
-          (file?.content ?? null) !== previousContent
-        ) {
-          throw new Error("Target .bib changed during Zotero sync. Try again.");
-        }
-      };
-      assertUnchanged();
-      const config =
-        get().activeProjectRoot === projectRoot
-          ? (get().projectConfig ?? projectConfig)
-          : projectConfig;
-      const previousSync = changed
-        ? {
-            targetBibPath: config.targetBibPath ?? null,
-            itemKeyMap: { ...config.itemKeyMap },
-            lastSyncedAt: config.lastSyncedAt ?? null,
-          }
-        : null;
-      const flushTarget = async (id: string) => {
-        await writableDocument()
-          .saveFile(id)
-          .catch(() => {});
-        // A skipped or failed save must not advance sync metadata.
-        const file = currentTarget();
-        if (!file || (!latestDoc.agentWorkspaceRoot && file.isDirty)) {
-          throw new Error(
-            "Could not save the target .bib file. Check for changes and try again.",
-          );
-        }
-      };
-      if (changed && rewind) {
-        if (latestExisting?.isDirty) await flushTarget(latestExisting.id);
-        await useHistoryStore
-          .getState()
-          .init(projectRoot)
-          .catch(() => {});
-        await snapshot("Before Zotero sync");
-        assertUnchanged();
-      }
-
-      if (changed && latestExisting) {
-        latestDoc.updateFileContent(latestExisting.id, mergedBibtex);
-        await flushTarget(latestExisting.id);
-      } else if (!latestExisting) {
-        const fullPath = await createFileOnDisk(
-          projectRoot,
-          targetBibPath,
-          mergeResult.mergedBibtex,
-        );
-        const afterCreateDoc = writableDocument();
-        const prevActiveFileId = afterCreateDoc.activeFileId;
-        const fileName = targetBibPath.split("/").pop() ?? targetBibPath;
-        afterCreateDoc.addFile({
-          name: fileName,
-          relativePath: targetBibPath,
-          absolutePath: fullPath,
-          type: "bib",
-          content: mergeResult.mergedBibtex,
-        });
-        if (prevActiveFileId && prevActiveFileId !== targetBibPath) {
-          useDocumentStore.setState((state) =>
-            state.activeFileId === targetBibPath &&
-            state.files.some((file) => file.id === prevActiveFileId)
-              ? { activeFileId: prevActiveFileId }
-              : state,
-          );
-        }
-      }
-
-      if (changed) {
-        const counts = `+${addedCount}${updatedCount ? `, ~${updatedCount}` : ""}`;
-        await snapshot(
-          `${latestExisting ? "Synced" : "Created"} ${targetBibPath} (${counts})`,
-        );
-      }
-      const updatedConfig = await recordZoteroSync({
-        projectRoot,
+        mergedBibtex !== file.content;
+      const outcome = {
+        ...result,
+        mergedBibtex,
         targetBibPath,
-        itemKeyMap: mergeResult.itemKeyMap,
-      });
-      const publishConfig = (config: ZoteroProjectConfig) => {
-        if (get().activeProjectRoot === projectRoot) {
-          set({ projectConfig: mergePendingScope(projectRoot, config) });
-        }
+        created: !file,
+        changed,
       };
-      publishConfig(updatedConfig);
-      set({ isSyncing: false });
+      const snapshot = (label: string) =>
+        useHistoryStore
+          .getState()
+          .createSnapshot(projectRoot, `[zotero] ${label}`)
+          .catch(() => {});
+      const publishConfig = (updated: ZoteroProjectConfig) => {
+        if (get().activeProjectRoot === projectRoot)
+          set({ projectConfig: mergePendingScope(projectRoot, updated) });
+      };
+      const { generation: committed, value: record } =
+        await commitWorkspaceFile(
+          {
+            projectRoot,
+            relativePath: targetBibPath,
+            expected,
+            file,
+            content: mergedBibtex,
+            beforeWrite: changed
+              ? async (recheck) => {
+                  await useHistoryStore
+                    .getState()
+                    .init(projectRoot)
+                    .catch(() => {});
+                  recheck();
+                  await snapshot("Before Zotero sync");
+                }
+              : undefined,
+            afterWrite: async (recheck) => {
+              try {
+                recheck();
+                if (changed) {
+                  const counts = `+${addedCount}${updatedCount ? `, ~${updatedCount}` : ""}`;
+                  await snapshot(
+                    `${file ? "Synced" : "Created"} ${targetBibPath} (${counts})`,
+                  );
+                  recheck();
+                }
+                const updated = await recordZoteroSync({
+                  projectRoot,
+                  targetBibPath,
+                  itemKeyMap: result.itemKeyMap,
+                  expectedLastSyncedAt: config.lastSyncedAt ?? null,
+                  expectedTargetBibPath: config.targetBibPath ?? null,
+                });
+                return { updated };
+              } catch (error) {
+                return {
+                  metadataSyncError: errorMessage(
+                    error,
+                    "Could not record Zotero sync metadata.",
+                  ),
+                };
+              }
+            },
+          },
+          policy(config),
+        );
+      const verifyCommitted = (revision: ZoteroProjectConfig) => {
+        assertWorkspaceGeneration(committed);
+        assertWorkspaceOperation(
+          "project-file-write",
+          target,
+          policy(revision),
+        );
+        const current = findTarget();
+        if (
+          !current ||
+          current.id !== (file?.id ?? targetBibPath) ||
+          current.content !== mergedBibtex ||
+          current.isDirty
+        )
+          throw new Error("The target .bib file changed after sync.");
+        return current;
+      };
+      if (!record.updated) {
+        const { metadataSyncError } = record;
+        set({
+          error: `${targetBibPath} was updated, but sync metadata could not be recorded. ${metadataSyncError}`,
+        });
+        return { ...outcome, metadataSyncError, undo: null };
+      }
+      const { updated } = record;
+      try {
+        // A config broadcast may already have delivered our own revision.
+        verifyCommitted(policy(updated)().length ? config : updated);
+        publishConfig(updated);
+      } catch {
+        // Metadata is durable, but the workspace moved on. Do not publish
+        // a stale config or offer Undo against a different workspace.
+        return { ...outcome, undo: null };
+      }
 
-      const undo = async (): Promise<boolean> => {
-        if (!previousSync || get().isSyncing) return false;
+      const undo = async () => {
+        if (get().isSyncing) return false;
         set({ isSyncing: true });
         try {
-          const file = currentTarget();
-          if (!file || file.content !== mergedBibtex) return false;
-          // Refuse an older toast after a later sync has replaced the key map.
+          const current = verifyCommitted(updated);
+          // Another window can commit before its config broadcast arrives.
+          const saved = await getZoteroProjectConfig(projectRoot);
+          verifyCommitted(updated);
           if (
-            get().activeProjectRoot !== projectRoot ||
-            get().projectConfig?.lastSyncedAt !== updatedConfig.lastSyncedAt
+            !saved.enabled ||
+            saved.lastSyncedAt !== updated.lastSyncedAt ||
+            saved.targetBibPath !== updated.targetBibPath
           )
             return false;
-
-          if (previousContent === null) {
-            // Deletion has no compare-and-write check, unlike saveFile.
-            if (
-              (await readTexFileContent(file.absolutePath)) !== mergedBibtex ||
-              currentTarget()?.content !== mergedBibtex
-            )
-              return false;
-            await writableDocument().deleteFile(file.id);
-            if (currentTarget()) return false;
-          } else {
-            writableDocument().updateFileContent(file.id, previousContent);
-            await flushTarget(file.id);
-          }
-          publishConfig(
-            await setZoteroProjectConfig(projectRoot, previousSync),
+          const conflict = await checkTargetGitConflict(
+            projectRoot,
+            targetBibPath,
           );
-          await snapshot("Undid Zotero sync");
+          verifyCommitted(updated);
+          if (conflict) return false;
+          // Reject stale toasts before reserving a deletion. The final disk
+          // check runs inside the queue, after the deletion checkpoint.
+          if (
+            !file &&
+            (await readTexFileContent(current.absolutePath)) !== mergedBibtex
+          )
+            return false;
+          verifyCommitted(updated);
+          const { generation: reverted, value: restored } =
+            await commitWorkspaceFile(
+              {
+                projectRoot,
+                relativePath: targetBibPath,
+                expected: committed,
+                file: current,
+                content: file?.content ?? null,
+                afterWrite: async (recheck) => {
+                  recheck();
+                  await snapshot("Undid Zotero sync");
+                  recheck();
+                  return setZoteroProjectConfig(projectRoot, {
+                    targetBibPath: config.targetBibPath ?? null,
+                    lastSyncedAt: config.lastSyncedAt ?? null,
+                    itemKeyMap: config.itemKeyMap,
+                  });
+                },
+              },
+              policy(updated),
+            );
+          assertWorkspaceGeneration(reverted);
+          assertWorkspaceOperation(
+            "project-file-write",
+            target,
+            policy(restored)().length ? policy(updated) : policy(restored),
+          );
+          publishConfig(restored);
           return true;
-        } catch (err) {
-          log.warn("Could not undo Zotero sync", { error: String(err) });
+        } catch (error) {
+          log.warn("Could not undo Zotero sync", { error: String(error) });
           return false;
         } finally {
           set({ isSyncing: false });
         }
       };
-      return {
-        ...mergeResult,
-        targetBibPath,
-        created: !latestExisting,
-        changed,
-        undo: changed ? undo : null,
-      };
-    } catch (err) {
-      set({
-        error: errorMessage(err, "Zotero sync failed."),
-        isSyncing: false,
-      });
+      return { ...outcome, undo: changed ? undo : null };
+    } catch (error) {
+      set({ error: errorMessage(error, "Zotero sync failed.") });
       return null;
+    } finally {
+      set({ isSyncing: false });
     }
   }
 
@@ -639,7 +506,9 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
       set({
         activeProjectRoot: projectRoot,
         error: null,
-        ...(projectRoot ? {} : { projectConfig: null }),
+        ...(projectRoot && get().activeProjectRoot === projectRoot
+          ? {}
+          : { projectConfig: null }),
       });
 
       try {

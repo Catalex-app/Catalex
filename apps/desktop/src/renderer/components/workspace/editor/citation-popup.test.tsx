@@ -16,7 +16,9 @@ import {
 import type { OpenZoteroQuickCiteDetail } from "../zotero-dialog";
 import { LatexEditor } from "./latex-editor";
 
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
+}));
 // Hover timers also advance spelling checks, but jsdom has no Worker.
 vi.mock("@/lib/spelling/extension", () => ({ spellCheckExtension: () => [] }));
 // jsdom cannot evaluate the merge theme's nested :has selector on remount.
@@ -180,6 +182,7 @@ beforeEach(() => {
     }),
   );
   host = document.createElement("div");
+  document.body.appendChild(host);
   root = createRoot(host);
 });
 afterEach(() => {
@@ -262,8 +265,8 @@ it("follows the visible source groups through duplicate filenames and into Zoter
   expect(press("ArrowUp")).toBe(true);
   expect(surface.querySelector("button.bg-accent")).toBe(rows[6]);
   expect(press("Enter")).toBe(true);
-  expect(view.state.doc.toString()).toBe("\\cite{zeta");
   await advance(0);
+  expect(view.state.doc.toString()).toBe("\\cite{zeta");
   expect(mergeItemsIntoBib).toHaveBeenCalledWith([
     { libraryId: "user", key: "remote" },
   ]);
@@ -488,7 +491,7 @@ it("disambiguates the active TeX bibliography and honors a configured override",
   expect(targetButton()?.textContent).toBe("→ archive/PAPERS.bib");
 });
 
-it("deduplicates both Zotero key forms, inserts immediately and reconciles the final key with Undo", async () => {
+it("deduplicates both Zotero key forms, waits for the final key and offers Undo", async () => {
   connect();
   searchItems.mockResolvedValue(
     results(
@@ -521,7 +524,7 @@ it("deduplicates both Zotero key forms, inserts immediately and reconciles the f
   press("ArrowUp");
   expect(popup()?.textContent).not.toContain("+ .bib");
   press("Enter");
-  expect(view.state.doc.toString()).toBe("\\cite{new2026");
+  expect(view.state.doc.toString()).toBe("\\cite{");
   expect(popup()).toBeNull();
   expect(mergeItemsIntoBib).toHaveBeenCalledWith([
     { libraryId: "user", key: "new" },
@@ -564,7 +567,7 @@ it("ignores late searches and reports a failed merge", async () => {
   await act(async () => {
     candidateRows()[0].click();
   });
-  expect(view.state.doc.toString()).toBe("\\cite{new2026");
+  expect(view.state.doc.toString()).toBe("\\cite{new");
   expect(toast.error).toHaveBeenCalled();
 });
 
@@ -643,7 +646,13 @@ it("shows an unknown key and closes on scroll", async () => {
   expect(popup()).toBeNull();
 });
 
-it("leaves edited text intact when a merge finishes later", async () => {
+it.each([
+  "edit",
+  "read-only",
+  "switch",
+  "disconnect",
+  "selection",
+])("does not insert if the editor changes during a merge (%s)", async (scenario) => {
   connect();
   searchItems.mockResolvedValue(results(paper("new", "new2026")));
   let finish!: (result: ZoteroBibMergeOutcome) => void;
@@ -657,9 +666,25 @@ it("leaves edited text intact when a merge finishes later", async () => {
   insert("\\cite{new");
   await advance(180);
   press("Tab");
-  act(() => view.dispatch({ changes: { from: 6, to: 13, insert: "mine" } }));
+  act(() => {
+    if (scenario === "edit")
+      view.dispatch({ changes: { from: 6, to: 9, insert: "mine" } });
+    if (scenario === "read-only")
+      useDocumentStore.setState({ isAgentWorkspaceReadOnly: true });
+    if (scenario === "switch")
+      useDocumentStore.setState({ activeFileId: "refs/papers.bib" });
+    if (scenario === "disconnect") host.remove();
+    if (scenario === "selection") view.dispatch({ selection: { anchor: 0 } });
+  });
   await act(async () => finish(outcome));
-  expect(view.state.doc.toString()).toBe("\\cite{mine");
+  expect(toast.info).toHaveBeenCalledWith(
+    "Added new2026a to papers.bib",
+    expect.anything(),
+  );
+  if (scenario !== "switch")
+    expect(view.state.doc.toString()).toBe(
+      scenario === "edit" ? "\\cite{mine" : "\\cite{new",
+    );
 });
 
 it("clamps to the right edge, flips above and keeps focus on mouse down", async () => {
@@ -707,4 +732,36 @@ it("uses absolute completion and hover positions beyond the first text window", 
   await hover(prefix.length + 7);
   expect(popup()?.textContent).toContain("First paper");
   expect(view.coordsAtPos).toHaveBeenCalledWith(prefix.length + 6);
+});
+
+it("inserts the final key once and warns without Undo when only metadata fails", async () => {
+  connect();
+  searchItems.mockResolvedValue(results(paper("new", "new2026")));
+  let finish!: (result: ZoteroBibMergeOutcome) => void;
+  mergeItemsIntoBib.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await render();
+  insert("\\cite{new");
+  await advance(180);
+  const row = candidateRows()[0];
+  act(() => {
+    row.click();
+    row.click();
+  });
+  expect(mergeItemsIntoBib).toHaveBeenCalledOnce();
+  expect(view.state.doc.toString()).toBe("\\cite{new");
+  await act(async () =>
+    finish({ ...outcome, undo: null, metadataSyncError: "Sync state changed" }),
+  );
+  expect(view.state.doc.toString()).toBe("\\cite{new2026a");
+  expect(view.state.selection.main.head).toBe(view.state.doc.length);
+  expect(toast.warning).toHaveBeenCalledWith(
+    expect.stringContaining("papers.bib was updated"),
+    { description: "Sync state changed" },
+  );
+  expect(toast.success).not.toHaveBeenCalled();
 });

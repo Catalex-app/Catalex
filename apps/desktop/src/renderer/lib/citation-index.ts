@@ -2,7 +2,7 @@ import type { ProjectFile } from "@/stores/document-store";
 import {
   findReferencedBibSources,
   normalizeRelativeBibPath,
-} from "@/stores/zotero-store";
+} from "./bibliography";
 
 export interface ProjectCitationEntry {
   key: string;
@@ -206,21 +206,6 @@ export function buildProjectCitationIndex(
 }
 
 export type ProjectCitationIndex = ReturnType<typeof buildProjectCitationIndex>;
-
-export function findProjectCitationForZoteroItem(
-  index: ProjectCitationIndex | null,
-  itemKeyMap: Record<string, string> | null | undefined,
-  item: { libraryId: string; key: string; citekey?: string | null },
-): ProjectCitationEntry | undefined {
-  if (!index) return undefined;
-  const mapped = itemKeyMap?.[`${item.libraryId}:${item.key}`];
-  if (mapped) {
-    const byMapped = index.byKeyLower.get(mapped.toLowerCase());
-    if (byMapped) return byMapped;
-  }
-  const citekey = item.citekey?.trim();
-  return citekey ? index.byKeyLower.get(citekey.toLowerCase()) : undefined;
-}
 
 export interface CitationContext {
   from: number;

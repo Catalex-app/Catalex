@@ -52,6 +52,7 @@ vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
     info: vi.fn(),
+    warning: vi.fn(),
     error: vi.fn(),
   },
 }));
@@ -1630,6 +1631,30 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     });
     expect(mergeItemsIntoBib).not.toHaveBeenCalled();
     await act(async () => checkA.click());
+    await act(async () =>
+      useDocumentStore.setState({ agentWorkspaceRoot: "/draft" }),
+    );
+    const blocked = footerButton("Add to references.bib");
+    expect(blocked.disabled).toBe(true);
+    expect(blocked.dataset.hintContent).toMatch(/draft workspace/);
+    expect(footerButton("Attach to chat").disabled).toBe(false);
+    await act(async () =>
+      useDocumentStore.setState({ agentWorkspaceRoot: null }),
+    );
+    vi.mocked(invoke).mockResolvedValueOnce({
+      files: [
+        { path: "paper/references.bib", document_path: "references.bib" },
+      ],
+    });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("catalex:git-stats-refresh"));
+    });
+    expect(blocked.disabled).toBe(true);
+    expect(blocked.dataset.hintContent).toMatch(/Git conflict/);
+    vi.mocked(invoke).mockResolvedValueOnce({ files: [] });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("catalex:git-stats-refresh"));
+    });
     expectActions("Add to references.bib", "enabled");
     await act(async () => checkA.click());
     expectActions("Add to references.bib", "disabled");
@@ -1875,6 +1900,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
           itemKeyMap: {},
         };
       if (
+        command === "zotero_get_project_config" ||
         command === "zotero_record_sync" ||
         command === "zotero_set_project_config"
       )

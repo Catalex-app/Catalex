@@ -1,3 +1,7 @@
+import type {
+  ProjectCitationIndex,
+  ProjectCitationEntry,
+} from "./citation-index";
 import { zoteroItemSelectUrl } from "@/lib/chat-context";
 import type {
   ZoteroBibMergeResponse,
@@ -687,4 +691,19 @@ export function clearTagScope(
     },
     libraries,
   );
+}
+
+export function findProjectCitationForZoteroItem(
+  index: ProjectCitationIndex | null,
+  itemKeyMap: Record<string, string> | null | undefined,
+  item: { libraryId: string; key: string; citekey?: string | null },
+): ProjectCitationEntry | undefined {
+  if (!index) return undefined;
+  const mapped = itemKeyMap?.[`${item.libraryId}:${item.key}`];
+  if (mapped) {
+    const byMapped = index.byKeyLower.get(mapped.toLowerCase());
+    if (byMapped) return byMapped;
+  }
+  const citekey = item.citekey?.trim();
+  return citekey ? index.byKeyLower.get(citekey.toLowerCase()) : undefined;
 }

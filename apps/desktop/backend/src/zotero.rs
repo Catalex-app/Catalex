@@ -183,6 +183,24 @@ where
     Ok(Some(Option::<T>::deserialize(deserializer)?))
 }
 
+// Omitted expectations preserve older clients. Explicit null means the value
+// must still be unset, in particular on the first sync.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZoteroSyncRevision {
+    last_synced_at: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    expected_last_synced_at: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    expected_target_bib_path: Option<Option<String>>,
+}
+
+impl From<Option<String>> for ZoteroSyncRevision {
+    fn from(last_synced_at: Option<String>) -> Self {
+        Self { last_synced_at, ..Self::default() }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ZoteroProjectConfigPatch {
@@ -834,11 +852,35 @@ impl ZoteroService {
         project_root: &str,
         patch: ZoteroProjectConfigPatch,
     ) -> Result<ZoteroProjectConfig, String> {
+        self.commit_project_config(service, project_root, patch, None).await
+    }
+
+    async fn commit_project_config(
+        &self,
+        service: &ServiceContext,
+        project_root: &str,
+        patch: ZoteroProjectConfigPatch,
+        sync: Option<ZoteroSyncRevision>,
+    ) -> Result<ZoteroProjectConfig, String> {
         let _guard = self.config_lock.lock().await;
         let path = Self::project_config_path(service, project_root)?;
-        let mut current = match fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-            Err(_) => ZoteroProjectConfig::default(),
+        let mut current = if let Some(sync) = sync {
+            // Never replace unreadable sync state with defaults.
+            let current = self.get_project_config(service, project_root)?;
+            if !self.read_global_config().extension_enabled || !current.enabled {
+                return Err("Zotero was disabled before sync metadata could be recorded.".into());
+            }
+            if sync.expected_last_synced_at.is_some_and(|value| value != current.last_synced_at)
+                || sync.expected_target_bib_path.is_some_and(|value| value != current.target_bib_path)
+            {
+                return Err("Zotero sync state changed during merge; metadata was not overwritten.".into());
+            }
+            current
+        } else {
+            match fs::read_to_string(&path) {
+                Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+                Err(_) => ZoteroProjectConfig::default(),
+            }
         };
 
         if let Some(enabled) = patch.enabled {
@@ -877,9 +919,10 @@ impl ZoteroService {
         project_root: &str,
         target_bib_path: Option<String>,
         item_key_map: HashMap<String, String>,
-        last_synced_at: Option<String>,
+        revision: impl Into<ZoteroSyncRevision>,
     ) -> Result<ZoteroProjectConfig, String> {
-        let timestamp = last_synced_at.unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+        let mut revision = revision.into();
+        let timestamp = revision.last_synced_at.take().unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
         let patch = ZoteroProjectConfigPatch {
             enabled: None,
             scope: None,
@@ -888,7 +931,7 @@ impl ZoteroService {
             last_synced_at: Some(Some(timestamp)),
             item_key_map: Some(item_key_map),
         };
-        self.set_project_config(service, project_root, patch).await
+        self.commit_project_config(service, project_root, patch, Some(revision)).await
     }
 
     pub async fn migrate_legacy(

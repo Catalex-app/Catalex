@@ -2413,6 +2413,54 @@ async fn reviewer_rounds_exclude_zotero_from_prompts_tools_and_rpc() -> TestResu
 }
 
 #[tokio::test]
+async fn record_sync_checks_enablement_and_nullable_expectations_under_lock() -> TestResult {
+    let temp = TempDir::new()?;
+    let service = make_test_service(&temp, String::new(), String::new(), String::new());
+    let project = temp.path().join("paper");
+    fs::create_dir_all(&project)?;
+    let root = project.to_string_lossy();
+    let zotero = &service.zotero;
+    for (global, enabled, expected) in [
+        (false, true, json!({})),
+        (true, false, json!({})),
+        (true, true, json!({"expectedLastSyncedAt": "old"})),
+        (true, true, json!({"expectedLastSyncedAt": null})),
+        (true, true, json!({"expectedTargetBibPath": "old.bib"})),
+        (true, true, json!({"expectedTargetBibPath": null})),
+    ] {
+        let mut settings = zotero.read_global_config();
+        settings.extension_enabled = global;
+        zotero.write_global_config(&settings)?;
+        let patch = serde_json::from_value(json!({
+            "enabled": enabled, "lastSyncedAt": "new", "targetBibPath": "new.bib",
+            "itemKeyMap": {"user:A": "new"}
+        }))?;
+        let before = zotero.set_project_config(&service, &root, patch).await?;
+        let mut args = json!({"projectRoot": root, "targetBibPath": "other.bib", "itemKeyMap": {}});
+        args.as_object_mut().unwrap().extend(expected.as_object().unwrap().clone());
+        let error = crate::service::dispatch(service.clone(), "main".into(), "zotero_record_sync", args)
+            .await.unwrap_err();
+        assert!(error.as_str().unwrap().contains(if global && enabled { "changed" } else { "disabled" }), "{error}");
+        assert_eq!(zotero.get_project_config(&service, &root)?, before);
+    }
+    // Legacy requests omit both expectations. New requests may check both.
+    for mut args in [
+        json!({}),
+        json!({"expectedLastSyncedAt": "saved", "expectedTargetBibPath": "other.bib"}),
+    ] {
+        args["projectRoot"] = json!(root);
+        args["targetBibPath"] = json!("other.bib");
+        args["lastSyncedAt"] = json!("saved");
+        args["itemKeyMap"] = json!({});
+        let saved = crate::service::dispatch(service.clone(), "main".into(), "zotero_record_sync", args)
+            .await.unwrap();
+        assert_eq!(saved["lastSyncedAt"], "saved");
+        assert_eq!(saved["targetBibPath"], "other.bib");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn duplicate_behavior_defaults_to_skip_and_persists_across_sync() -> TestResult {
     let legacy: ZoteroProjectConfig = serde_json::from_str(r#"{"enabled":true}"#)?;
     assert_eq!(legacy.duplicate_behavior, ZoteroDuplicateBehavior::Skip);
@@ -2422,7 +2470,7 @@ async fn duplicate_behavior_defaults_to_skip_and_persists_across_sync() -> TestR
     let project = temp.path().join("paper");
     fs::create_dir_all(&project)?;
     let root = project.to_string_lossy();
-    let patch = serde_json::from_value(json!({ "duplicateBehavior": "update" }))?;
+    let patch = serde_json::from_value(json!({ "enabled": true, "duplicateBehavior": "update" }))?;
     service
         .zotero
         .set_project_config(&service, &root, patch)

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
+import { findProjectCitationForZoteroItem } from "@/lib/zotero-scope";
 import {
   buildProjectCitationIndex,
-  findProjectCitationForZoteroItem,
   getCitationContextAtCursor,
   getCitationKeyAtPosition,
   matchCitationEntries,
