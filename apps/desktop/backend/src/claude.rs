@@ -836,8 +836,8 @@ struct ClaudeAgentTurnRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     permission_mode: Option<&'static str>,
     system_prompt: String,
-    /// The app's MCP tools, which the bridge allows without a permission prompt.
     tools: Vec<&'static str>,
+    preapproved_tools: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resume_session_id: Option<String>,
     continue_session: bool,
@@ -1034,6 +1034,7 @@ async fn send_claude_agent_turn(
     if processes.get(&process_key).is_some_and(|process| process.active_turn) {
         return Err("A Claude turn is already running".to_string());
     }
+    let plan = crate::workspace_mcp::WorkspaceCapabilities::resolve(&window.service, &source_project_path);
     let existing_mcp = processes.get(&process_key).filter(|process| {
         process.runtime_session_key == runtime_session_key
             && process.mcp.matches(&project_path, verification_context.as_ref())
@@ -1042,12 +1043,11 @@ async fn send_claude_agent_turn(
         Some(mcp) => mcp,
         None => crate::workspace_mcp::WorkspaceMcp::start(
             window.clone(), tab_id.clone(),
-            source_project_path.clone(),
+            source_project_path.clone(), &plan,
             crate::comments::AgentOrigin { provider: "claude".into(), session_id: runtime_session_key.clone(), model: None, thinking_effort: None },
         ).await?,
     };
     let mcp_turn = mcp.begin_turn_with_model(project_path.clone(), verification_context, model.clone(), effort.clone())?;
-    let zotero_enabled = mcp.zotero_enabled();
     let request = ClaudeAgentTurnRequest {
         message_type: "start_turn",
         request_id: uuid::Uuid::new_v4().to_string(),
@@ -1062,12 +1062,9 @@ async fn send_claude_agent_turn(
         model,
         effort,
         permission_mode: permission.unwrap_or_default().sdk_mode(),
-        system_prompt: crate::agent_prompt::system_prompt_with_zotero(
-            crate::agent_prompt::Provider::Claude,
-            mcp.role,
-            zotero_enabled,
-        ),
-        tools: crate::workspace_mcp::tool_names_for_role(mcp.role, zotero_enabled),
+        system_prompt: plan.session_prompt(crate::agent_prompt::Provider::Claude),
+        tools: plan.tool_names().to_vec(),
+        preapproved_tools: plan.preapproved_tool_names().to_vec(),
         resume_session_id,
         continue_session,
     };
@@ -2346,7 +2343,8 @@ mod tests {
             effort: Some("medium".to_string()),
             permission_mode: ClaudePermission::Cli.sdk_mode(),
             system_prompt: claude_system_prompt().to_string(),
-            tools: crate::workspace_mcp::tool_names(),
+            tools: vec!["read_pdf", "ask_user"],
+            preapproved_tools: vec!["read_pdf"],
             resume_session_id: Some("session-1".to_string()),
             continue_session: false,
         };
@@ -2354,6 +2352,8 @@ mod tests {
 
         assert_eq!(value["type"], "start_turn");
         assert_eq!(value["conversationKey"], "conversation-1");
+        assert_eq!(value["tools"], serde_json::json!(["read_pdf", "ask_user"]));
+        assert_eq!(value["preapprovedTools"], serde_json::json!(["read_pdf"]));
         assert_eq!(value["claudeCliPath"], "/usr/bin/claude");
         assert_eq!(value["sourceRoot"], "/tmp/source");
         assert_eq!(value["pluginRoot"], "/Applications/Catalex.app/Contents/Resources/catalex");
@@ -2378,32 +2378,23 @@ mod tests {
         assert!(prompt.contains("LaTeX"));
     }
 
-    #[test]
-    fn claude_turn_tools_and_prompt_include_zotero_only_when_enabled() {
-        use crate::project_storage::ProjectRole;
-
-        let off_tools = crate::workspace_mcp::tool_names_for_role(ProjectRole::Author, false);
-        assert_eq!(off_tools.len(), 12);
-        assert!(!off_tools.contains(&"zotero_search"));
-        let off_prompt = crate::agent_prompt::system_prompt_with_zotero(
-            crate::agent_prompt::Provider::Claude,
-            ProjectRole::Author,
-            false,
+    #[tokio::test]
+    async fn claude_turn_uses_the_resolved_catalog_and_prompt() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = crate::host::ServiceState::with_storage(
+            temp.path().join("data"),
+            temp.path().join("cache"),
+            temp.path().into(),
         );
-        assert_eq!(off_prompt, claude_system_prompt());
-
-        let on_tools = crate::workspace_mcp::tool_names_for_role(ProjectRole::Author, true);
-        assert_eq!(on_tools.len(), 15);
-        for name in ["zotero_browse", "zotero_search", "zotero_get_item"] {
-            assert!(on_tools.contains(&name));
-        }
-        let on_prompt = crate::agent_prompt::system_prompt_with_zotero(
-            crate::agent_prompt::Provider::Claude,
-            ProjectRole::Author,
-            true,
-        );
-        assert!(on_prompt.starts_with(claude_system_prompt()));
-        assert!(on_prompt.contains("zotero_search"));
+        let root = temp.path().to_str().unwrap();
+        let base = crate::workspace_mcp::WorkspaceCapabilities::resolve(&service, root);
+        let provider = crate::agent_prompt::Provider::Claude;
+        assert_eq!(base.session_prompt(provider), claude_system_prompt());
+        crate::workspace_mcp::tests::set_extension_enabled(&service, root, true).await;
+        let plan = crate::workspace_mcp::WorkspaceCapabilities::resolve(&service, root);
+        assert!(plan.tool_names().len() > base.tool_names().len());
+        assert!(plan.session_prompt(provider).starts_with(claude_system_prompt()));
+        assert_ne!(plan.session_prompt(provider), base.session_prompt(provider));
     }
 
     // --- clean_user_message_title edge cases ---

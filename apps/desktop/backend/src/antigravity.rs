@@ -1,10 +1,9 @@
 use crate::{
-    agent_prompt::{system_prompt_with_zotero, Provider},
+    agent_prompt::Provider,
     agent_questions,
     host::WindowContext,
-    project_storage::ProjectRole,
     verification::VerificationContext,
-    workspace_mcp::{self, WorkspaceMcp},
+    workspace_mcp::{WorkspaceCapabilities, WorkspaceMcp},
 };
 use serde_json::{json, Value};
 use std::{
@@ -76,11 +75,18 @@ fn binary(custom_path: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| "Install Antigravity CLI in your terminal, then check again.".into())
 }
 
+fn operation_prompt(plan: &WorkspaceCapabilities, operation: &Operation) -> String {
+    match operation {
+        Operation::Compact => plan.base_prompt(Provider::Antigravity).to_owned(),
+        Operation::Prompt(_) => plan.session_prompt(Provider::Antigravity),
+    }
+}
+
 // Give agy a workspace root for Catalex's instructions and packaged skills.
 // The generated resources stay outside the draft and live for this turn.
 fn stage_customizations(
     window: &WindowContext,
-    zotero_enabled: bool,
+    prompt: &str,
 ) -> Result<tempfile::TempDir, String> {
     fn copy_directory(source: &Path, target: &Path) -> io::Result<()> {
         fs::create_dir_all(target)?;
@@ -105,14 +111,7 @@ fn stage_customizations(
         .and_then(|_| {
             fs::write(
                 rules.join("catalex.md"),
-                format!(
-                    "---\ntrigger: always_on\n---\n{}\n",
-                    system_prompt_with_zotero(
-                        Provider::Antigravity,
-                        window.service.agent_project_role(),
-                        zotero_enabled,
-                    )
-                ),
+                format!("---\ntrigger: always_on\n---\n{prompt}\n"),
             )
         })
         .map_err(|_| "Could not prepare the Catalex workspace rules for Antigravity.")?;
@@ -485,8 +484,8 @@ fn reply(row: &Value, selection: Option<&Value>) -> Value {
 fn workspace_mcp_allow_once<'a>(
     params: &'a Value,
     server: Option<&str>,
-    role: ProjectRole,
-    zotero_enabled: bool,
+    plan: &WorkspaceCapabilities,
+    connection: Option<&WorkspaceMcp>,
 ) -> Option<&'a Value> {
     let tool = &params["toolCall"];
     let server = server?;
@@ -501,7 +500,7 @@ fn workspace_mcp_allow_once<'a>(
         ("other", name) => name.strip_prefix(&format!("mcp_{server}_"))?,
         _ => return None,
     };
-    if !workspace_mcp::tools_for_role(role, zotero_enabled).any(|tool| tool.name == name) {
+    if !connection?.allows_live_auto_approval(plan, name) {
         return None;
     }
     let options = params["options"].as_array()?;
@@ -525,19 +524,12 @@ async fn permission(
     args: &TurnRequest,
     row: &Value,
     auto_approval_server: Option<&str>,
+    plan: &WorkspaceCapabilities,
+    connection: Option<&WorkspaceMcp>,
 ) -> Value {
     let params = &row["params"];
     let eligible_server = auto_approval_server.filter(|_| !turn.cancel.is_cancelled());
-    let zotero_enabled = window
-        .service
-        .zotero
-        .is_project_enabled(&window.service, &args.source_project_path);
-    if let Some(id) = workspace_mcp_allow_once(
-        params,
-        eligible_server,
-        window.service.agent_project_role(),
-        zotero_enabled,
-    ) {
+    if let Some(id) = workspace_mcp_allow_once(params, eligible_server, plan, connection) {
         return reply(row, Some(id));
     }
     let tool = &params["toolCall"];
@@ -636,6 +628,7 @@ async fn run_turn(
     turn: &Turn,
     args: &TurnRequest,
     operation: &Operation,
+    plan: &WorkspaceCapabilities,
     connection: Option<&WorkspaceMcp>,
     session: &mut Option<String>,
 ) -> Result<bool, String> {
@@ -736,7 +729,7 @@ async fn run_turn(
             }
             Some("session/request_permission") if row["params"]["sessionId"] == session => {
                 acp.pending_permission = Some(row["id"].clone());
-                let answer = permission(window, turn, args, &row, auto_approval_server).await;
+                let answer = permission(window, turn, args, &row, auto_approval_server, plan, connection).await;
                 acp.send(answer).await?;
                 acp.pending_permission = None;
             }
@@ -777,11 +770,8 @@ pub async fn start_turn(
     {
         return Err("This Antigravity conversation already has an active turn.".into());
     }
-    let zotero_enabled = window
-        .service
-        .zotero
-        .is_project_enabled(&window.service, &args.source_project_path);
-    let customizations = stage_customizations(&window, zotero_enabled)?;
+    let plan = WorkspaceCapabilities::resolve(&window.service, &args.source_project_path);
+    let customizations = stage_customizations(&window, &operation_prompt(&plan, &operation))?;
     let mut acp = Acp::spawn(
         &executable,
         Path::new(&args.project_path),
@@ -794,6 +784,7 @@ pub async fn start_turn(
             window.clone(),
             args.tab_id.clone(),
             args.source_project_path.clone(),
+            &plan,
             crate::comments::AgentOrigin {
                 provider: "antigravity".into(),
                 session_id: args.runtime_session_key.clone(),
@@ -823,7 +814,7 @@ pub async fn start_turn(
         let result = tokio::select! {
             biased;
             _ = turn.cancel.cancelled() => Ok(false),
-            result = run_turn(&mut acp, &window, &turn, &args, &operation, connection, &mut session) => result,
+            result = run_turn(&mut acp, &window, &turn, &args, &operation, &plan, connection, &mut session) => result,
         };
         drop(workspace);
         if turn.cancel.is_cancelled() {
@@ -1071,7 +1062,7 @@ done
         assert_eq!(binary(root.join("missing-agy").to_str().unwrap()), binary(""));
         assert_eq!(status["models"], json!([{"value":"fixture-medium","label":"Fixture Model"}]));
 
-        let customizations = stage_customizations(&window, false).unwrap();
+        let customizations = stage_customizations(&window, system_prompt(Provider::Antigravity)).unwrap();
         let staged = customizations.path().to_path_buf();
         assert_eq!(
             fs::read_to_string(staged.join(".agents/rules/catalex.md")).unwrap(),
@@ -1139,6 +1130,7 @@ done
                 done: CancellationToken::new(),
             };
             let connection = crate::workspace_mcp::tests::fixture().await;
+            let plan = connection.live_capabilities();
             let _access = connection
                 .begin_turn(args.project_path.clone(), None)
                 .unwrap();
@@ -1185,7 +1177,7 @@ done
             };
             let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
                 tokio::join!(
-                    run_turn(&mut acp, &window, &turn, &args, &operation, Some(&connection), &mut session),
+                    run_turn(&mut acp, &window, &turn, &args, &operation, &plan, Some(&connection), &mut session),
                     answer
                 )
             })
@@ -1210,30 +1202,33 @@ done
         );
     }
 
-    #[test]
-    fn zotero_tools_and_rules_follow_project_toggle_in_antigravity() -> Result<(), Box<dyn std::error::Error>> {
-        let root = tempfile::tempdir()?;
+    #[tokio::test]
+    async fn compact_omits_session_rules_and_approval_requires_uninterrupted_access() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::workspace_mcp::tests::set_extension_enabled;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().to_str().unwrap();
         let service = crate::host::ServiceState::with_storage(
-            root.path().join("data"),
-            root.path().join("cache"),
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources"),
+            temp.path().join("data"), temp.path().join("cache"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources"),
         );
-        let window = WindowContext {
-            service,
-            id: "test".into(),
-        };
-
-        let off_rules = stage_customizations(&window, false)?;
-        let off_text = fs::read_to_string(off_rules.path().join(".agents/rules/catalex.md"))?;
-        assert!(!off_text.contains("zotero_search"));
-
-        let on_rules = stage_customizations(&window, true)?;
-        let on_text = fs::read_to_string(on_rules.path().join(".agents/rules/catalex.md"))?;
-        assert!(on_text.contains("zotero_search"));
-        assert!(on_text.contains("zotero_get_item"));
-
+        let window = WindowContext { service: service.clone(), id: "test".into() };
+        let off = WorkspaceCapabilities::resolve(&service, root);
+        set_extension_enabled(&service, root, true).await;
+        let plan = WorkspaceCapabilities::resolve(&service, root);
+        let compact = operation_prompt(&plan, &Operation::Compact);
+        let normal = operation_prompt(&plan, &Operation::Prompt("hello".into()));
+        assert_eq!(compact, off.session_prompt(Provider::Antigravity));
+        assert_ne!(compact, normal);
+        for prompt in [compact, normal] {
+            let staged = stage_customizations(&window, &prompt)?;
+            assert_eq!(fs::read_to_string(staged.path().join(".agents/rules/catalex.md"))?,
+                format!("---\ntrigger: always_on\n---\n{prompt}\n"));
+        }
+        let mcp = crate::workspace_mcp::tests::policy_fixture(&service, root);
+        let _turn = mcp.begin_turn(root.into(), None)?;
         let server = crate::branding::NAMESPACE;
-        for tool_name in ["zotero_browse", "zotero_search", "zotero_get_item"] {
+        let mut requests = Vec::new();
+        for &tool_name in plan.tool_names().iter().filter(|name| !off.tool_names().contains(name)) {
             let legacy = json!({
                 "toolCall": {
                     "toolCallId": "call-1",
@@ -1257,19 +1252,20 @@ done
                     { "optionId": "deny-1", "kind": "reject_once", "name": "Deny" }
                 ]
             });
-            for role in [ProjectRole::Author, ProjectRole::Reviewer] {
-                assert_eq!(workspace_mcp_allow_once(&legacy, Some(server), role, false), None);
-                assert_eq!(workspace_mcp_allow_once(&lazy, Some(server), role, false), None);
-                assert_eq!(
-                    workspace_mcp_allow_once(&legacy, Some(server), role, true),
-                    Some(&json!("allow-1"))
-                );
-                assert_eq!(
-                    workspace_mcp_allow_once(&lazy, Some(server), role, true),
-                    Some(&json!("allow-1"))
-                );
-            }
+            requests.extend([legacy, lazy]);
         }
+        assert!(!requests.is_empty());
+        for request in &requests {
+            assert_eq!(workspace_mcp_allow_once(request, Some(server), &off, Some(&mcp)), None);
+            assert_eq!(workspace_mcp_allow_once(request, Some(server), &plan, Some(&mcp)), Some(&json!("allow-1")));
+        }
+        set_extension_enabled(&service, root, false).await;
+        set_extension_enabled(&service, root, true).await;
+        assert_eq!(mcp.live_capabilities().tool_names(), plan.tool_names());
+        for request in &requests {
+            assert_eq!(workspace_mcp_allow_once(request, Some(server), &plan, Some(&mcp)), None);
+        }
+        assert!(mcp.allows_live_auto_approval(&plan, "read_pdf"));
         Ok(())
     }
 }

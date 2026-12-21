@@ -8,6 +8,7 @@ mod claude;
 mod codex;
 mod comments;
 mod compile_diagnostics;
+mod extensions;
 mod git_conflicts;
 mod git_credentials;
 mod history;

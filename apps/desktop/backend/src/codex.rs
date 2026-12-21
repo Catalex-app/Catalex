@@ -1,5 +1,5 @@
 use crate::branding::PRODUCT_NAME;
-use crate::project_storage::ProjectRole;
+use crate::workspace_mcp::WorkspaceCapabilities;
 use crate::verification::VerificationContext;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -74,7 +74,7 @@ struct CodexAppServerHandle {
     mcp: Mutex<Option<Arc<crate::workspace_mcp::WorkspaceMcp>>>,
     runtime_scope: Mutex<Option<(String, String)>>,
     permission: Mutex<CodexPermission>,
-    zotero_enabled: Mutex<Option<bool>>,
+    capabilities_fingerprint: Mutex<Option<String>>,
     catalex_skills_root: PathBuf,
 }
 
@@ -93,7 +93,7 @@ impl CodexAppServerHandle {
             mcp: Mutex::new(None),
             runtime_scope: Mutex::new(None),
             permission: Mutex::new(CodexPermission::default()),
-            zotero_enabled: Mutex::new(None),
+            capabilities_fingerprint: Mutex::new(None),
             catalex_skills_root,
         }
     }
@@ -1065,10 +1065,9 @@ fn retired_dynamic_tool_response() -> Value {
     })
 }
 
-fn codex_mcp_config_for_role(
+pub(crate) fn codex_mcp_config(
     settings: &crate::workspace_mcp::ConnectionSettings,
-    role: ProjectRole,
-    zotero_enabled: bool,
+    plan: &WorkspaceCapabilities,
 ) -> Value {
     json!({
         "catalex": {
@@ -1078,17 +1077,12 @@ fn codex_mcp_config_for_role(
             "required": true,
             // Only the app's existing draft-scoped operations are pre-authorized.
             // Do not change the global approval policy or trust future tools implicitly.
-            "tools": crate::workspace_mcp::tool_names_for_role(role, zotero_enabled)
-                .into_iter()
+            "tools": plan.preapproved_tool_names()
+                .iter()
                 .map(|name| (name.to_string(), json!({ "approval_mode": "approve" })))
                 .collect::<serde_json::Map<_, _>>()
         }
     })
-}
-
-#[cfg(test)]
-pub(crate) fn codex_mcp_config(settings: &crate::workspace_mcp::ConnectionSettings) -> Value {
-    codex_mcp_config_for_role(settings, ProjectRole::Author, false)
 }
 
 fn codex_thread_start_params(
@@ -1227,6 +1221,7 @@ fn turn_id_from_result(result: &Value) -> Option<String> {
 
 async fn ensure_codex_thread(
     handle: &CodexAppServerHandle,
+    plan: &WorkspaceCapabilities,
     project_path: &str,
     session_id: Option<String>,
     model: &str,
@@ -1253,13 +1248,8 @@ async fn ensure_codex_thread(
 
     let mcp = handle.mcp.lock().await.clone()
         .ok_or(concat!(env!("APP_BRAND_NAME"), " MCP connection is unavailable"))?;
-    let zotero_enabled = mcp.zotero_enabled();
-    let instructions = crate::agent_prompt::system_prompt_with_zotero(
-        crate::agent_prompt::Provider::Codex,
-        mcp.role,
-        zotero_enabled,
-    );
-    let config = json!({ "mcp_servers": codex_mcp_config_for_role(&mcp.settings, mcp.role, zotero_enabled) });
+    let instructions = plan.session_prompt(crate::agent_prompt::Provider::Codex);
+    let config = json!({ "mcp_servers": codex_mcp_config(&mcp.settings, plan) });
     let configure = |mut params: Value| {
         if let (Some(existing), Some(overrides)) = (params["config"].as_object_mut(), config.as_object()) {
             existing.extend(overrides.clone());
@@ -1299,11 +1289,13 @@ async fn ensure_codex_thread(
         let mut current_thread_id = handle.thread_id.lock().await;
         *current_thread_id = Some(thread_id.clone());
     }
+    *handle.capabilities_fingerprint.lock().await = Some(plan.fingerprint().to_owned());
     Ok(thread_id)
 }
 
 async fn prepare_codex_turn(
     handle: &CodexAppServerHandle,
+    plan: &WorkspaceCapabilities,
     project_path: &str,
     session_id: Option<String>,
     model: &str,
@@ -1318,7 +1310,7 @@ async fn prepare_codex_turn(
     let access = handle.mcp.lock().await.as_ref()
         .ok_or(concat!(env!("APP_BRAND_NAME"), " MCP connection is unavailable"))?
         .begin_turn_with_model(project_path.to_string(), compile_context, Some(model.to_string()), Some(reasoning_effort.to_string()))?;
-    let id = ensure_codex_thread(handle, project_path, session_id, model, reasoning_effort, permission).await?;
+    let id = ensure_codex_thread(handle, plan, project_path, session_id, model, reasoning_effort, permission).await?;
     Ok((id, access))
 }
 
@@ -1366,6 +1358,69 @@ async fn wait_for_turn_end(active: &Mutex<Option<String>>, turn_id: &str, timeou
     }).await.is_ok()
 }
 
+fn capabilities_changed(applied: Option<&str>, plan: &WorkspaceCapabilities) -> bool {
+    applied.is_some_and(|fingerprint| fingerprint != plan.fingerprint())
+}
+
+// Both a normal turn and an ownership reconnect must discard stale app-server
+// configuration before reusing a loaded thread. The caller holds admission.
+async fn configure_idle_runtime(
+    window: &WindowContext,
+    tab_id: &str,
+    mut handle: Arc<CodexAppServerHandle>,
+    scope: (String, String),
+    permission: CodexPermission,
+    plan: &WorkspaceCapabilities,
+) -> Result<Arc<CodexAppServerHandle>, String> {
+    if handle.active_turn_id.lock().await.is_some() {
+        return Err("A Codex turn is already running".into());
+    }
+    let new_runtime = handle
+        .runtime_scope
+        .lock()
+        .await
+        .as_ref()
+        .is_some_and(|current| current != &scope);
+    let current_permission = *handle.permission.lock().await;
+    let stale = capabilities_changed(handle.capabilities_fingerprint.lock().await.as_deref(), plan);
+    if new_runtime
+        || stale
+        || (current_permission == CodexPermission::Cli) != (permission == CodexPermission::Cli)
+    {
+        let key = format!("{}:{}", window.label(), tab_id);
+        remove_app_server_handle_if_current(
+            &mut *window.service.codex.app_servers.lock().await,
+            &key,
+            &handle,
+        );
+        kill_app_server_handle(handle).await?;
+        handle = ensure_codex_app_server(window, &scope.0, tab_id, permission).await?;
+    }
+    *handle.runtime_scope.lock().await = Some(scope.clone());
+    *handle.permission.lock().await = permission;
+    {
+        let mut slot = handle.mcp.lock().await;
+        if slot.is_none() {
+            *slot = Some(
+                crate::workspace_mcp::WorkspaceMcp::start(
+                    window.clone(),
+                    tab_id.into(),
+                    scope.0,
+                    plan,
+                    crate::comments::AgentOrigin {
+                        provider: "codex".into(),
+                        session_id: scope.1,
+                        model: None,
+                        thinking_effort: None,
+                    },
+                )
+                .await?,
+            );
+        }
+    }
+    Ok(handle)
+}
+
 async fn start_codex_app_server_turn(
     window: WindowContext,
     project_path: String,
@@ -1386,58 +1441,18 @@ async fn start_codex_app_server_turn(
     // The OS working directory must outlive settled-draft cleanup. Codex can
     // consult getcwd even when turn/start supplies a different absolute cwd.
     let permission = permission.unwrap_or_default();
-    let mut handle = ensure_codex_app_server(&window, &source_project_path, &tab_id, permission).await?;
-    if handle.active_turn_id.lock().await.is_some() {
-        return Err("A Codex turn is already running".into());
-    }
-    let runtime_scope = (source_project_path.clone(), runtime_session_key.clone());
-    let new_runtime = handle.runtime_scope.lock().await.as_ref()
-        .is_some_and(|current| current != &runtime_scope);
-    let current_permission = *handle.permission.lock().await;
-    let zotero_enabled = window
-        .service
-        .zotero
-        .is_project_enabled(&window.service, &source_project_path);
-    let zotero_changed = handle
-        .zotero_enabled
-        .lock()
-        .await
-        .is_some_and(|current| current != zotero_enabled);
-    if new_runtime
-        || zotero_changed
-        || (current_permission == CodexPermission::Cli) != (permission == CodexPermission::Cli)
-    {
-        // An omitted CLI policy or Zotero toggle change should not inherit the
-        // old in-memory override or cached tool catalog. Resume using the same
-        // runtime replacement path as a chat switch.
-        let key = format!("{}:{}", window.label(), tab_id);
-        remove_app_server_handle_if_current(
-            &mut *window.service.codex.app_servers.lock().await,
-            &key,
-            &handle,
-        );
-        kill_app_server_handle(handle).await?;
-        handle = ensure_codex_app_server(&window, &source_project_path, &tab_id, permission).await?;
-    }
-    *handle.runtime_scope.lock().await = Some(runtime_scope);
-    *handle.permission.lock().await = permission;
-    *handle.zotero_enabled.lock().await = Some(zotero_enabled);
-    {
-        let mut slot = handle.mcp.lock().await;
-        if slot.is_none() {
-            *slot = Some(crate::workspace_mcp::WorkspaceMcp::start(
-                window.clone(), tab_id.clone(),
-                source_project_path.clone(),
-                crate::comments::AgentOrigin { provider: "codex".into(), session_id: runtime_session_key.clone(), model: None, thinking_effort: None },
-            ).await?);
-        }
-    }
+    let plan = WorkspaceCapabilities::resolve(&window.service, &source_project_path);
+    let handle = ensure_codex_app_server(&window, &source_project_path, &tab_id, permission).await?;
+    let handle = configure_idle_runtime(
+        &window, &tab_id, handle, (source_project_path.clone(), runtime_session_key.clone()), permission, &plan,
+    ).await?;
     let model = model.unwrap_or_else(|| "gpt-5.4".to_string());
     let reasoning_effort = reasoning_effort.unwrap_or_else(|| "medium".to_string());
     let notifications = handle.notifications.subscribe();
     let is_resume = session_id.is_some();
     let (thread_id, mcp_turn) = prepare_codex_turn(
         &handle,
+        &plan,
         &project_path,
         session_id,
         &model,
@@ -2361,7 +2376,9 @@ pub async fn reconnect_codex_session(
     if handle.active_turn_id.lock().await.is_some() { return Err("This agent is already working".into()); }
     let scope = handle.runtime_scope.lock().await.clone().ok_or("Codex runtime scope is unavailable")?;
     let permission = *handle.permission.lock().await;
-    ensure_codex_thread(&handle, &scope.0, Some(session_id), &model, &reasoning_effort, permission).await?;
+    let plan = WorkspaceCapabilities::resolve(&window.service, &scope.0);
+    let handle = configure_idle_runtime(&window, &tab_id, handle, scope.clone(), permission, &plan).await?;
+    ensure_codex_thread(&handle, &plan, &scope.0, Some(session_id), &model, &reasoning_effort, permission).await?;
     Ok(())
 }
 
@@ -2516,23 +2533,9 @@ mod tests {
     async fn installed_codex_takeover_reconnects_exact_managed_owner() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().to_str().unwrap().to_string();
-        let service = Arc::new(crate::host::ServiceState {
-            reviewer_chat_storage: None,
-            bound_project_storage: None,
-            data_dir: directory.path().into(),
-            cache_dir: directory.path().into(),
-            resource_dir: directory.path().into(),
-            claude: Default::default(),
-            codex: Default::default(),
-            pi: Default::default(),
-            antigravity: Default::default(),
-            latex: Default::default(),
-            verification: Default::default(),
-            comments: Default::default(),
-            project_files: Default::default(),
-            questions: Default::default(),
-            zotero: Default::default(),
-        });
+        let service = crate::host::ServiceState::with_storage(
+            directory.path().into(), directory.path().into(), directory.path().into(),
+        );
         let owner = installed_codex_server_in(&root).await;
         let requester = installed_codex_server_in(&root).await;
         let started = app_server_request(
@@ -2589,23 +2592,9 @@ mod tests {
     #[tokio::test]
     async fn takeover_requires_exact_owner_and_preserves_unrelated_processes() {
         let directory = tempfile::tempdir().unwrap();
-        let service = Arc::new(crate::host::ServiceState {
-            reviewer_chat_storage: None,
-            bound_project_storage: None,
-            data_dir: directory.path().into(),
-            cache_dir: directory.path().into(),
-            resource_dir: directory.path().into(),
-            claude: Default::default(),
-            codex: Default::default(),
-            pi: Default::default(),
-            antigravity: Default::default(),
-            latex: Default::default(),
-            verification: Default::default(),
-            comments: Default::default(),
-            project_files: Default::default(),
-            questions: Default::default(),
-            zotero: Default::default(),
-        });
+        let service = crate::host::ServiceState::with_storage(
+            directory.path().into(), directory.path().into(), directory.path().into(),
+        );
         let window = WindowContext {
             service: service.clone(),
             id: "requester".into(),
@@ -2618,7 +2607,13 @@ mod tests {
             handle
         }
         let requester = process("session").await;
+        let root = directory.path().to_str().unwrap();
+        crate::workspace_mcp::tests::set_extension_enabled(&service, root, true).await;
+        *requester.runtime_scope.lock().await = Some((root.into(), "chat".into()));
+        *requester.mcp.lock().await = Some(crate::workspace_mcp::tests::policy_fixture(&service, root));
+        *requester.thread_id.lock().await = None;
         let owner = process("session").await;
+        *owner.runtime_scope.lock().await = Some((root.into(), "chat".into()));
         let unrelated = process("other-session").await;
         service.codex.app_servers.lock().await.extend([
             ("requester:tab".into(), requester.clone()), ("other:tab".into(), owner.clone()), ("unrelated:tab".into(), unrelated.clone()),
@@ -2628,7 +2623,24 @@ mod tests {
             assert!(reconnect_codex_session(window.clone(), "tab".into(), "session".into(), confirmation, "model".into(), "medium".into()).await.is_err());
             assert!(owner.child.lock().await.as_mut().unwrap().try_wait().unwrap().is_none());
         }
-        reconnect_codex_session(window.clone(), "tab".into(), "session".into(), Some(token), "model".into(), "medium".into()).await.unwrap();
+        let mut lines = BufReader::new(requester.child.lock().await.as_mut().unwrap().stdout.take().unwrap()).lines();
+        let expected = WorkspaceCapabilities::resolve(&service, root);
+        let respond = async {
+            let line = lines.next_line().await.unwrap().unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], "thread/resume");
+            assert_eq!(request["params"]["config"]["mcp_servers"]["catalex"]["tools"].as_object().unwrap().len(),
+                expected.preapproved_tool_names().len());
+            assert!(requester.capabilities_fingerprint.lock().await.is_none());
+            let waiter = requester.response_waiters.lock().await.remove(&request["id"].as_i64().unwrap()).unwrap();
+            waiter.send(json!({"result":{"thread":{"id":"session"}}})).unwrap();
+        };
+        let reconnect = reconnect_codex_session(window.clone(), "tab".into(), "session".into(), Some(token), "model".into(), "medium".into());
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(reconnect, respond)
+        }).await.unwrap();
+        result.unwrap();
+        assert_eq!(requester.capabilities_fingerprint.lock().await.as_deref(), Some(expected.fingerprint()));
         assert!(owner.child.lock().await.is_none());
         assert!(unrelated.child.lock().await.as_mut().unwrap().try_wait().unwrap().is_none());
         assert!(check_codex_session_owner(window.clone(), "tab".into(), "session".into()).await.unwrap().is_none());
@@ -2663,23 +2675,9 @@ mod tests {
     #[tokio::test]
     async fn subscription_usage_reads_account_without_starting_a_turn() {
         let directory = tempfile::tempdir().unwrap();
-        let service = Arc::new(crate::host::ServiceState {
-            reviewer_chat_storage: None,
-            bound_project_storage: None,
-            data_dir: directory.path().into(),
-            cache_dir: directory.path().into(),
-            resource_dir: directory.path().into(),
-            claude: Default::default(),
-            codex: Default::default(),
-            pi: Default::default(),
-            antigravity: Default::default(),
-            latex: Default::default(),
-            verification: Default::default(),
-            comments: Default::default(),
-            project_files: Default::default(),
-            questions: Default::default(),
-            zotero: Default::default(),
-        });
+        let service = crate::host::ServiceState::with_storage(
+            directory.path().into(), directory.path().into(), directory.path().into(),
+        );
         let window = WindowContext {
             service: service.clone(),
             id: "usage-test".into(),
@@ -2806,17 +2804,17 @@ mod tests {
         let requests_before = handle.next_request_id.load(Ordering::SeqCst);
         for draft in ["/draft-a", "/draft-b"] {
             let (id, access) = prepare_codex_turn(
-                &handle, draft, Some("loaded-thread".into()), "model", "low", None, CodexPermission::Never,
+                &handle, &connection.live_capabilities(), draft, Some("loaded-thread".into()), "model", "low", None, CodexPermission::Never,
             ).await.unwrap();
             assert_eq!(id, "loaded-thread");
             assert!(connection.matches(draft, None));
-            assert!(prepare_codex_turn(&handle, "/overlap", None, "model", "low", None, CodexPermission::Never).await.is_err());
+            assert!(prepare_codex_turn(&handle, &connection.live_capabilities(), "/overlap", None, "model", "low", None, CodexPermission::Never).await.is_err());
             *handle.active_turn_id.lock().await = Some(draft.into());
             finish_codex_turn(&handle, draft, access).await;
             assert!(handle.active_turn_id.lock().await.is_none());
         }
-        assert!(prepare_codex_turn(&handle, "/wrong", Some("other-thread".into()), "model", "low", None, CodexPermission::Never).await.is_err());
-        let (_, access) = prepare_codex_turn(&handle, "/valid", None, "model", "low", None, CodexPermission::Never).await.unwrap();
+        assert!(prepare_codex_turn(&handle, &connection.live_capabilities(), "/wrong", Some("other-thread".into()), "model", "low", None, CodexPermission::Never).await.is_err());
+        let (_, access) = prepare_codex_turn(&handle, &connection.live_capabilities(), "/valid", None, "model", "low", None, CodexPermission::Never).await.unwrap();
         drop(access);
         assert_eq!(handle.next_request_id.load(Ordering::SeqCst), requests_before);
         kill_app_server_handle(handle).await.unwrap();
@@ -2919,7 +2917,7 @@ mod tests {
                 let mut events = handle.notifications.subscribe();
                 let requests_before = handle.next_request_id.load(Ordering::SeqCst);
                 let (thread_id, access) = prepare_codex_turn(
-                    &handle, path, session.clone(), "gpt-5.6-luna", "low", Some(context), CodexPermission::Never,
+                    &handle, &connection.live_capabilities(), path, session.clone(), "gpt-5.6-luna", "low", Some(context), CodexPermission::Never,
                 ).await.unwrap();
                 if let Some(previous) = &session {
                     assert_eq!(&thread_id, previous);
@@ -2933,7 +2931,7 @@ mod tests {
                     "Call the Catalex MCP workspace_state tool exactly once with {}. Also run `cat marker.txt` once using the shell tool in the CURRENT working directory (no explicit cwd override). Do not read other files, edit anything, or invoke skills. Briefly report the two results.",
                     "gpt-5.6-luna", "low", false, CodexPermission::Never,
                 ).await.unwrap();
-                assert!(prepare_codex_turn(&handle, "/other", session.clone(), "gpt-5.6-luna", "low", None, CodexPermission::Never).await.is_err());
+                assert!(prepare_codex_turn(&handle, &connection.live_capabilities(), "/other", session.clone(), "gpt-5.6-luna", "low", None, CodexPermission::Never).await.is_err());
                 let mut items = Vec::new();
                 let completed = tokio::time::timeout(Duration::from_secs(90), async {
                     loop {
@@ -3154,31 +3152,35 @@ mod tests {
         assert!(codex_system_prompt().contains(CATALEX_VERIFY_SKILL_MARKER));
     }
 
-    #[test]
-    fn codex_mcp_config_approves_zotero_tools_only_when_enabled() {
-        let settings = crate::workspace_mcp::ConnectionSettings {
-            url: "http://127.0.0.1:1234/mcp".into(),
-            headers: std::collections::HashMap::from([("Authorization".into(), "Bearer scope".into())]),
-        };
-
-        let author_off = codex_mcp_config_for_role(&settings, ProjectRole::Author, false);
-        assert_eq!(author_off["catalex"]["tools"].as_object().map(|m| m.len()), Some(12));
-        assert!(author_off["catalex"]["tools"].get("zotero_search").is_none());
-
-        let author_on = codex_mcp_config_for_role(&settings, ProjectRole::Author, true);
-        assert_eq!(author_on["catalex"]["tools"].as_object().map(|m| m.len()), Some(15));
-        for tool in ["zotero_browse", "zotero_search", "zotero_get_item"] {
-            assert_eq!(author_on["catalex"]["tools"][tool]["approval_mode"], "approve");
-        }
-
-        let reviewer_off = codex_mcp_config_for_role(&settings, ProjectRole::Reviewer, false);
-        assert_eq!(reviewer_off["catalex"]["tools"].as_object().map(|m| m.len()), Some(3));
-        assert!(reviewer_off["catalex"]["tools"].get("zotero_search").is_none());
-
-        let reviewer_on = codex_mcp_config_for_role(&settings, ProjectRole::Reviewer, true);
-        assert_eq!(reviewer_on["catalex"]["tools"].as_object().map(|m| m.len()), Some(6));
-        for tool in ["zotero_browse", "zotero_search", "zotero_get_item"] {
-            assert_eq!(reviewer_on["catalex"]["tools"][tool]["approval_mode"], "approve");
+    #[tokio::test]
+    async fn changed_capabilities_require_replacement_and_config_uses_only_preapproved_tools() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = crate::host::ServiceState::with_storage(
+            temp.path().join("data"),
+            temp.path().join("cache"),
+            temp.path().into(),
+        );
+        let root = temp.path().to_str().unwrap();
+        let before = WorkspaceCapabilities::resolve(&service, root);
+        crate::workspace_mcp::tests::set_extension_enabled(&service, root, true).await;
+        let after = WorkspaceCapabilities::resolve(&service, root);
+        assert!(!capabilities_changed(None, &after));
+        assert!(!capabilities_changed(Some(after.fingerprint()), &after));
+        assert!(capabilities_changed(Some(before.fingerprint()), &after));
+        let settings = crate::workspace_mcp::tests::policy_fixture(&service, root)
+            .settings
+            .clone();
+        for plan in [
+            before,
+            after,
+            WorkspaceCapabilities::baseline(crate::project_storage::ProjectRole::Reviewer),
+        ] {
+            let config = codex_mcp_config(&settings, &plan);
+            let tools = config["catalex"]["tools"].as_object().unwrap();
+            assert_eq!(tools.len(), plan.preapproved_tool_names().len());
+            for &name in plan.preapproved_tool_names() {
+                assert_eq!(tools[name]["approval_mode"], "approve");
+            }
         }
     }
 
@@ -3188,7 +3190,7 @@ mod tests {
             url: "http://127.0.0.1:1234/mcp".into(),
             headers: std::collections::HashMap::from([("Authorization".into(), "Bearer scope".into())]),
         };
-        let config = codex_mcp_config(&settings);
+        let config = codex_mcp_config(&settings, &WorkspaceCapabilities::baseline(crate::project_storage::ProjectRole::Author));
         assert_eq!(config["catalex"]["url"], settings.url);
         assert_eq!(config["catalex"]["http_headers"]["Authorization"], "Bearer scope");
         assert_eq!(config["catalex"]["required"], true);

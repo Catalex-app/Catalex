@@ -1,6 +1,10 @@
 //! Installed Pi RPC adapter. Each turn owns its process, MCP credential and cwd;
 //! the native session file preserves conversation state across turns and restarts.
-use crate::{host::WindowContext, verification::VerificationContext, workspace_mcp::WorkspaceMcp};
+use crate::{
+    host::WindowContext,
+    verification::VerificationContext,
+    workspace_mcp::{WorkspaceCapabilities, WorkspaceMcp},
+};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -665,14 +669,8 @@ fn update_session_cwd(path: &Path, cwd: &str) -> Result<(), String> {
 fn pi_session_prompt(
     working_directory: &Path,
     source_project_path: &str,
-    role: crate::project_storage::ProjectRole,
-    zotero_enabled: bool,
+    session: &str,
 ) -> String {
-    let session = crate::agent_prompt::system_prompt_with_zotero(
-        crate::agent_prompt::Provider::Pi,
-        role,
-        zotero_enabled,
-    );
     format!(
         "{session}\n\nYour current working directory is {}. It is the draft: make every edit there. Do not modify the original project at {} directly.",
         working_directory.display(),
@@ -720,10 +718,12 @@ pub async fn start_pi_turn(
     {
         return Err("This Pi session is already running in another chat".into());
     }
+    let plan = WorkspaceCapabilities::resolve(&window.service, &source_project_path);
     let mcp = WorkspaceMcp::start(
         window.clone(),
         tab_id.clone(),
         source_project_path.clone(),
+        &plan,
         crate::comments::AgentOrigin {
             provider: "pi".into(),
             session_id: runtime_session_key,
@@ -776,8 +776,7 @@ pub async fn start_pi_turn(
     cmd.arg("--append-system-prompt").arg(pi_session_prompt(
         &working_directory,
         &source_project_path,
-        mcp.role,
-        mcp.zotero_enabled(),
+        &plan.session_prompt(crate::agent_prompt::Provider::Pi),
     ));
     let mut rpc = Rpc::spawn(cmd)?;
     rpc.events = Some((window.clone(), tab_id.clone()));
@@ -1301,23 +1300,9 @@ mod tests {
     fn window(temp: &tempfile::TempDir) -> WindowContext {
         WindowContext {
             id: "pi-test".into(),
-            service: Arc::new(crate::host::ServiceState {
-                reviewer_chat_storage: None,
-                bound_project_storage: None,
-                data_dir: temp.path().join("data"),
-                cache_dir: temp.path().join("cache"),
-                resource_dir: temp.path().join("resources"),
-                claude: Default::default(),
-                codex: Default::default(),
-                pi: Default::default(),
-                antigravity: Default::default(),
-                latex: Default::default(),
-                verification: Default::default(),
-                comments: Default::default(),
-                project_files: Default::default(),
-                questions: Default::default(),
-                zotero: Default::default(),
-            }),
+            service: crate::host::ServiceState::with_storage(
+                temp.path().join("data"), temp.path().join("cache"), temp.path().join("resources"),
+            ),
         }
     }
 
@@ -1408,16 +1393,10 @@ cat >/dev/null
     }
 
     #[test]
-    fn pi_session_prompt_appends_zotero_rule_only_when_enabled() {
-        use crate::project_storage::ProjectRole;
-
-        for role in [ProjectRole::Author, ProjectRole::Reviewer] {
-            let off = pi_session_prompt(Path::new("/draft"), "/source", role, false);
-            assert!(!off.contains("zotero_search"));
-            let on = pi_session_prompt(Path::new("/draft"), "/source", role, true);
-            assert!(on.contains("zotero_search"));
-            assert!(on.contains("zotero_browse"));
-            assert!(on.contains("zotero_get_item"));
-        }
+    fn pi_session_prompt_preserves_session_rules_and_draft_paths() {
+        let prompt = pi_session_prompt(Path::new("/draft"), "/source", "Base\nSession rule");
+        assert!(prompt.starts_with("Base\nSession rule\n\n"));
+        assert!(prompt.contains("current working directory is /draft"));
+        assert!(prompt.contains("original project at /source"));
     }
 }

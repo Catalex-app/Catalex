@@ -5,6 +5,11 @@ use crate::project_storage::ProjectRole;
 use std::sync::{Arc, Mutex};
 use std::{future::Future, pin::Pin};
 
+use crate::host::{ServiceContext, WindowContext};
+use crate::{
+    agent_prompt::{self, Provider},
+    extensions::{self, BuiltinExtension},
+};
 use axum::{extract::State, http::StatusCode, middleware, response::IntoResponse, Router};
 use rmcp::{
     model::*,
@@ -15,24 +20,22 @@ use rmcp::{
     ErrorData, RoleServer, ServerHandler,
 };
 use serde_json::{json, Value};
-use crate::host::WindowContext;
+use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
-use crate::verification::{VerificationContext, VerificationToolResult};
 #[cfg(test)]
 use crate::verification::MAX_RENDER_PAGES;
+use crate::verification::{VerificationContext, VerificationToolResult};
 
 type Executor = Arc<
     dyn Fn(
             Arc<TurnScope>,
-            String,
+            &'static ToolDef,
             Value,
         ) -> Pin<Box<dyn Future<Output = VerificationToolResult> + Send>>
         + Send
         + Sync,
 >;
-
-pub(crate) type ZoteroEnabledCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
 #[derive(Clone, serde::Serialize)]
 pub struct ConnectionSettings {
@@ -42,8 +45,7 @@ pub struct ConnectionSettings {
 
 pub struct WorkspaceMcp {
     pub settings: ConnectionSettings,
-    pub(crate) role: ProjectRole,
-    zotero_enabled: ZoteroEnabledCheck,
+    live: Arc<LiveCapabilities>,
     active: Arc<Mutex<Option<Arc<TurnScope>>>>,
     shutdown: CancellationToken,
 }
@@ -52,6 +54,7 @@ pub struct WorkspaceMcp {
 pub struct TurnAccess(CancellationToken);
 
 pub(crate) struct TurnScope {
+    initial: WorkspaceCapabilities,
     pub(crate) model: Option<String>,
     pub(crate) thinking_effort: Option<String>,
     pub(crate) review_choice: tokio::sync::Mutex<Option<crate::comments::ReviewChoice>>,
@@ -88,7 +91,7 @@ pub(crate) struct ToolDef {
     pub(crate) run: fn(ToolCall) -> ToolFuture,
 }
 
-fn baseline_tools() -> impl Iterator<Item = &'static ToolDef> {
+pub(crate) fn baseline_tools() -> impl Iterator<Item = &'static ToolDef> {
     [
         crate::verification::TOOLS,
         crate::comments::pdf::TOOLS,
@@ -99,38 +102,175 @@ fn baseline_tools() -> impl Iterator<Item = &'static ToolDef> {
     .flatten()
 }
 
-fn tools(zotero_enabled: bool) -> impl Iterator<Item = &'static ToolDef> {
-    baseline_tools().chain(if zotero_enabled {
-        crate::zotero::TOOLS.iter()
-    } else {
-        [].iter()
-    })
-}
-
-pub(crate) fn tools_for_role(
-    role: ProjectRole,
-    zotero_enabled: bool,
-) -> impl Iterator<Item = &'static ToolDef> {
-    tools(zotero_enabled).filter_map(move |tool| match (role, tool.name) {
-        (ProjectRole::Author, _)
-        | (
-            ProjectRole::Reviewer,
-            "ask_user" | "view_pdf" | "zotero_browse" | "zotero_search" | "zotero_get_item",
-        ) => Some(tool),
+fn core_tools(role: ProjectRole) -> impl Iterator<Item = &'static ToolDef> {
+    baseline_tools().filter_map(move |tool| match (role, tool.name) {
+        (ProjectRole::Author, _) | (ProjectRole::Reviewer, "ask_user" | "view_pdf") => Some(tool),
         (ProjectRole::Reviewer, "read_pdf") => Some(&crate::comments::pdf::REVIEWER_READ_PDF),
         _ => None,
     })
 }
 
-pub(crate) fn tool_names_for_role(role: ProjectRole, zotero_enabled: bool) -> Vec<&'static str> {
-    tools_for_role(role, zotero_enabled)
-        .map(|tool| tool.name)
-        .collect()
+/// Immutable provider configuration. Revocation tokens are shared by snapshots
+/// of the same enabled project, but never enter the provider fingerprint.
+#[derive(Clone)]
+pub(crate) struct WorkspaceCapabilities {
+    role: ProjectRole,
+    enabled_extensions: Vec<&'static str>,
+    tools: Vec<&'static ToolDef>,
+    tool_names: Vec<&'static str>,
+    preapproved_tool_names: Vec<&'static str>,
+    prompt_rules: Vec<&'static str>,
+    fingerprint: String,
+    generation: u64,
+    revocations: Vec<(&'static BuiltinExtension, CancellationToken)>,
 }
 
-#[cfg(test)]
-pub(crate) fn tool_names() -> Vec<&'static str> {
-    tool_names_for_role(ProjectRole::Author, false)
+impl WorkspaceCapabilities {
+    pub(crate) fn resolve(service: &ServiceContext, source_root: &str) -> Self {
+        loop {
+            let generation = extensions::generation(service);
+            let enabled = extensions::enabled_extensions(service, source_root).collect::<Vec<_>>();
+            let mut grants = Vec::new();
+            if !enabled.is_empty() {
+                // Key revocations by registered storage, including for path aliases.
+                if let Ok(paths) = crate::project_storage::resolve_project_storage(service, source_root) {
+                    for ext in enabled {
+                        grants.push((ext, ext.revocation(service, paths.data_dir.clone())));
+                    }
+                }
+            }
+            // Retry if a commit raced the settings reads or token acquisition.
+            if generation == extensions::generation(service) {
+                return Self::build(service.agent_project_role(), generation, grants);
+            }
+        }
+    }
+
+    fn build(
+        role: ProjectRole,
+        generation: u64,
+        revocations: Vec<(&'static BuiltinExtension, CancellationToken)>,
+    ) -> Self {
+        let mut tools: Vec<_> = core_tools(role).collect();
+        // Keep approval opt-in for new core tools as well as extension tools.
+        let mut preapproved_tool_names: Vec<_> = tools
+            .iter()
+            .map(|tool| tool.name)
+            .filter(|name| {
+                matches!(
+                    *name,
+                    "compile"
+                        | "diagnostics"
+                        | "workspace_state"
+                        | "render_page"
+                        | "read_pdf"
+                        | "view_pdf"
+                        | "ask_user"
+                        | "list_comments"
+                        | "edit_comment"
+                        | "resolve_comment"
+                        | "delete_comment"
+                        | "create_comment"
+                )
+            })
+            .collect();
+        let mut prompt_rules = Vec::new();
+        let mut enabled_extensions = Vec::new();
+        for (ext, _) in &revocations {
+            enabled_extensions.push(ext.id);
+            prompt_rules.extend((ext.prompt_rule)(role));
+            for tool in ext.tools {
+                tools.push(tool);
+                if (ext.auto_approve_tool)(tool.name, role) {
+                    preapproved_tool_names.push(tool.name);
+                }
+            }
+        }
+        let mut plan = Self {
+            role,
+            enabled_extensions,
+            tool_names: tools.iter().map(|tool| tool.name).collect(),
+            tools,
+            preapproved_tool_names,
+            prompt_rules,
+            generation,
+            revocations,
+            fingerprint: String::new(),
+        };
+        plan.fingerprint = plan.compute_fingerprint();
+        plan
+    }
+
+    fn compute_fingerprint(&self) -> String {
+        let catalog: Vec<_> = self
+            .tools
+            .iter()
+            .map(|tool| (tool.name, tool.description, (tool.input)(), tool.waits_on_app))
+            .collect();
+        let bytes = serde_json::to_vec(&(
+            self.role,
+            &self.enabled_extensions,
+            catalog,
+            &self.preapproved_tool_names,
+            &self.prompt_rules,
+            crate::builtin_skills::NAMES,
+        ))
+        .expect("workspace capabilities are JSON values");
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    pub(crate) fn session_prompt(&self, provider: Provider) -> String {
+        agent_prompt::session_prompt(provider, self.role, &self.prompt_rules)
+    }
+
+    pub(crate) fn base_prompt(&self, provider: Provider) -> &'static str {
+        agent_prompt::system_prompt(provider, self.role)
+    }
+
+    pub(crate) fn tool_names(&self) -> &[&'static str] {
+        &self.tool_names
+    }
+
+    pub(crate) fn preapproved_tool_names(&self) -> &[&'static str] {
+        &self.preapproved_tool_names
+    }
+
+    pub(crate) fn allows_auto_approval(&self, name: &str) -> bool {
+        self.preapproved_tool_names.contains(&name)
+    }
+
+    pub(crate) fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    fn revocation(&self, name: &str) -> Option<&CancellationToken> {
+        self.revocations
+            .iter()
+            .find(|(ext, _)| ext.tools.iter().any(|tool| tool.name == name))
+            .map(|(_, token)| token)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn baseline(role: ProjectRole) -> Self {
+        Self::build(role, 0, vec![])
+    }
+}
+
+struct LiveCapabilities {
+    source: Option<(ServiceContext, String)>,
+    cached: Mutex<WorkspaceCapabilities>,
+}
+
+impl LiveCapabilities {
+    fn get(&self) -> WorkspaceCapabilities {
+        let mut cached = self.cached.lock().unwrap();
+        if let Some((service, root)) = &self.source {
+            if cached.generation != extensions::generation(service) {
+                *cached = WorkspaceCapabilities::resolve(service, root);
+            }
+        }
+        cached.clone()
+    }
 }
 
 pub(crate) fn no_input() -> Value {
@@ -172,29 +312,18 @@ impl Drop for WorkspaceMcp {
 }
 
 impl WorkspaceMcp {
-    pub async fn start(
+    pub(crate) async fn start(
         window: WindowContext,
         tab_id: String,
         source_root: String,
+        plan: &WorkspaceCapabilities,
         origin: crate::comments::AgentOrigin,
     ) -> Result<Arc<Self>, String> {
-        let role = window.service.agent_project_role();
-        let zotero_window = window.clone();
-        let zotero_root = source_root.clone();
-        let zotero_enabled: ZoteroEnabledCheck = Arc::new(move || {
-            zotero_window
-                .service
-                .zotero
-                .is_project_enabled(&zotero_window.service, &zotero_root)
-        });
-        let execute_zotero = zotero_enabled.clone();
-        let execute: Executor = Arc::new(move |scope, tool, arguments| {
-            let Some(def) = tools_for_role(role, (execute_zotero)()).find(|def| def.name == tool)
-            else {
-                return Box::pin(async move {
-                    tool_result(Err(format!("unknown_tool: {PRODUCT_NAME} Workspace does not provide `{tool}`")))
-                });
-            };
+        if plan.role != window.service.agent_project_role() {
+            return Err("Workspace capabilities do not match the window role".into());
+        }
+        let source = (window.service.clone(), source_root.clone());
+        let execute: Executor = Arc::new(move |scope, def, arguments| {
             let mut origin = origin.clone();
             origin.model = scope.model.clone();
             origin.thinking_effort = scope.thinking_effort.clone();
@@ -208,11 +337,26 @@ impl WorkspaceMcp {
                 arguments,
             })
         });
-        Self::serve_for_role_with_zotero(execute, role, zotero_enabled).await
+        Self::serve_with_plan(execute, Some(source), plan.clone()).await
     }
 
-    pub(crate) fn zotero_enabled(&self) -> bool {
-        (self.zotero_enabled)()
+    pub(crate) fn live_capabilities(&self) -> WorkspaceCapabilities {
+        self.live.get()
+    }
+
+    pub(crate) fn allows_live_auto_approval(&self, plan: &WorkspaceCapabilities, name: &str) -> bool {
+        let live = self.live_capabilities();
+        self.active.lock().unwrap().as_ref().is_some_and(|scope| {
+            !scope.cancelled.is_cancelled()
+                && plan.allows_auto_approval(name)
+                && live.allows_auto_approval(name)
+                && scope.initial.allows_auto_approval(name)
+                && !scope
+                    .initial
+                    .revocation(name)
+                    .is_some_and(CancellationToken::is_cancelled)
+                && !plan.revocation(name).is_some_and(CancellationToken::is_cancelled)
+        })
     }
 
     #[cfg(test)]
@@ -222,14 +366,18 @@ impl WorkspaceMcp {
 
     #[cfg(test)]
     async fn serve_for_role(execute: Executor, role: ProjectRole) -> Result<Arc<Self>, String> {
-        Self::serve_for_role_with_zotero(execute, role, Arc::new(|| false)).await
+        Self::serve_with_plan(execute, None, WorkspaceCapabilities::baseline(role)).await
     }
 
-    async fn serve_for_role_with_zotero(
+    async fn serve_with_plan(
         execute: Executor,
-        role: ProjectRole,
-        zotero_enabled: ZoteroEnabledCheck,
+        source: Option<(ServiceContext, String)>,
+        plan: WorkspaceCapabilities,
     ) -> Result<Arc<Self>, String> {
+        let live = Arc::new(LiveCapabilities {
+            source,
+            cached: Mutex::new(plan),
+        });
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .map_err(|error| format!("Could not start {PRODUCT_NAME} MCP: {error}"))?;
@@ -239,8 +387,7 @@ impl WorkspaceMcp {
         let bearer = format!("Bearer {}", uuid::Uuid::new_v4());
         let handler = WorkspaceHandler {
             execute,
-            role,
-            zotero_enabled: zotero_enabled.clone(),
+            live: live.clone(),
             pending: Arc::new(tokio::sync::Semaphore::new(8)),
         };
         let config = StreamableHttpServerConfig::default()
@@ -255,13 +402,12 @@ impl WorkspaceMcp {
             Arc::new(LocalSessionManager::default()),
             config,
         );
-        let router =
-            Router::new()
-                .nest_service("/mcp", service)
-                .layer(middleware::from_fn_with_state(
-                    (bearer.clone(), active.clone()),
-                    authenticate,
-                ));
+        let router = Router::new()
+            .nest_service("/mcp", service)
+            .layer(middleware::from_fn_with_state(
+                (bearer.clone(), active.clone()),
+                authenticate,
+            ));
         let stopped = shutdown.clone();
         tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, router)
@@ -276,8 +422,7 @@ impl WorkspaceMcp {
                 url: format!("http://{address}/mcp"),
                 headers: std::collections::HashMap::from([("Authorization".into(), bearer)]),
             },
-            role,
-            zotero_enabled,
+            live,
             active,
             shutdown,
         }))
@@ -315,6 +460,7 @@ impl WorkspaceMcp {
         }
         let token = CancellationToken::new();
         *active = Some(Arc::new(TurnScope {
+            initial: self.live_capabilities(),
             model,
             thinking_effort,
             review_choice: tokio::sync::Mutex::new(None),
@@ -352,13 +498,12 @@ async fn authenticate(
 #[derive(Clone)]
 struct WorkspaceHandler {
     execute: Executor,
-    role: ProjectRole,
-    zotero_enabled: ZoteroEnabledCheck,
+    live: Arc<LiveCapabilities>,
     pending: Arc<tokio::sync::Semaphore>,
 }
 
-fn tool_catalog_for_role(role: ProjectRole, zotero_enabled: bool) -> Vec<Tool> {
-    tools_for_role(role, zotero_enabled)
+fn catalog(plan: &WorkspaceCapabilities) -> Vec<Tool> {
+    plan.tools.iter()
         .map(|tool| {
             Tool::new(
                 tool.name,
@@ -371,7 +516,7 @@ fn tool_catalog_for_role(role: ProjectRole, zotero_enabled: bool) -> Vec<Tool> {
 
 #[cfg(test)]
 fn tool_catalog() -> Vec<Tool> {
-    tool_catalog_for_role(ProjectRole::Author, false)
+    catalog(&WorkspaceCapabilities::baseline(ProjectRole::Author))
 }
 
 fn mcp_result(result: VerificationToolResult) -> CallToolResult {
@@ -404,7 +549,7 @@ impl ServerHandler for WorkspaceHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let mut result = ListToolsResult {
-            tools: tool_catalog_for_role(self.role, (self.zotero_enabled)()),
+            tools: catalog(&self.live.get()),
             ..Default::default()
         };
         // New-protocol clients validate these required cache fields. Leave the
@@ -435,47 +580,76 @@ impl ServerHandler for WorkspaceHandler {
             )])
             .into());
         };
+        Ok(self.dispatch(scope, request, context.ct).await.into())
+    }
+}
+
+impl WorkspaceHandler {
+    async fn dispatch(
+        &self,
+        scope: Arc<TurnScope>,
+        request: CallToolRequestParams,
+        client: CancellationToken,
+    ) -> CallToolResult {
         let Ok(permit) = self.pending.clone().try_acquire_owned() else {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                concat!(env!("APP_BRAND_NAME"), " MCP is busy; try again after pending calls finish"),
-            )])
-            .into());
+            return CallToolResult::error(vec![ContentBlock::text(concat!(
+                env!("APP_BRAND_NAME"),
+                " MCP is busy; try again after pending calls finish"
+            ))]);
         };
         let arguments = Value::Object(request.arguments.unwrap_or_default());
         let execute = self.execute.clone();
         let token = scope.cancelled.clone();
-        let Some(tool) =
-            tools_for_role(self.role, (self.zotero_enabled)()).find(|tool| tool.name == request.name)
-        else {
-            let error = format!("unknown_tool: {PRODUCT_NAME} Workspace does not provide `{}`", request.name);
-            return Ok(mcp_result(tool_result(Err(error))).into());
+        let live = self.live.get();
+        let Some(&tool) = live.tools.iter().find(|tool| tool.name == request.name) else {
+            let error = format!(
+                "unknown_tool: {PRODUCT_NAME} Workspace does not provide `{}`",
+                request.name
+            );
+            return mcp_result(tool_result(Err(error)));
         };
-        if tool.waits_on_app {
-            // Renderer requests and questions can drop their wait on client cancellation.
-            let result = tokio::select! {
+        let revocation = live.revocation(tool.name);
+        let disabled = || {
+            mcp_result(tool_result(Err(format!(
+                "unknown_tool: {} was disabled",
+                tool.name
+            ))))
+        };
+        let result = if tool.waits_on_app {
+            let revoked = async {
+                match revocation {
+                    Some(token) => token.cancelled().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
                 biased;
                 _ = token.cancelled() => CallToolResult::error(vec![ContentBlock::text("Tool cancelled with its agent turn")]),
-                _ = context.ct.cancelled() => CallToolResult::error(vec![ContentBlock::text("Tool cancelled by client")]),
-                result = execute(scope, request.name.into_owned(), arguments) => mcp_result(result),
-            };
-            drop(permit);
-            return Ok(result.into());
-        }
-        // Keep the backend future alive after client cancellation: its compile
-        // lock must remain held until the blocking compiler actually finishes.
-        let operation = tokio::spawn(async move {
-            let _permit = permit;
-            execute(scope, request.name.into_owned(), arguments).await
-        });
-        let result = tokio::select! {
-            biased;
-            _ = token.cancelled() => CallToolResult::error(vec![ContentBlock::text(concat!(env!("APP_BRAND_NAME"), " agent turn cancelled"))]),
-            result = operation => match result {
-                Ok(result) => mcp_result(result),
-                Err(_) => CallToolResult::error(vec![ContentBlock::text(concat!(env!("APP_BRAND_NAME"), " verification failed unexpectedly"))]),
-            },
+                _ = client.cancelled() => CallToolResult::error(vec![ContentBlock::text("Tool cancelled by client")]),
+                _ = revoked => return disabled(),
+                result = execute(scope, tool, arguments) => mcp_result(result),
+            }
+        } else {
+            // Keep the compile lock until the compiler exits, even after cancellation.
+            let operation = tokio::spawn(async move {
+                let _permit = permit;
+                execute(scope, tool, arguments).await
+            });
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => CallToolResult::error(vec![ContentBlock::text(concat!(env!("APP_BRAND_NAME"), " agent turn cancelled"))]),
+                result = operation => match result {
+                    Ok(result) => mcp_result(result),
+                    Err(_) => CallToolResult::error(vec![ContentBlock::text(concat!(env!("APP_BRAND_NAME"), " verification failed unexpectedly"))]),
+                },
+            }
         };
-        Ok(result.into())
+        if let Some(revoked) = revocation {
+            if !self.live.get().tool_names().contains(&tool.name) || revoked.is_cancelled() {
+                return disabled();
+            }
+        }
+        result
     }
 }
 
@@ -485,7 +659,7 @@ pub(crate) mod tests {
 
     #[test]
     fn every_tool_is_defined_once_and_the_catalog_stays_small() {
-        let names = tool_names();
+        let names = WorkspaceCapabilities::baseline(ProjectRole::Author).tool_names;
         assert_eq!(
             names,
             ["compile", "diagnostics", "workspace_state", "render_page", "read_pdf", "view_pdf", "ask_user", "list_comments", "edit_comment", "resolve_comment", "delete_comment", "create_comment"]
@@ -494,11 +668,13 @@ pub(crate) mod tests {
         // Sent with every turn. Rules for using a tool go in the session text
         // or a skill; a description says what the tool does.
         assert!(catalog.len() < 7_500, "{}", catalog.len());
-        for tool in tools(true) {
+        let plan = WorkspaceCapabilities::build(ProjectRole::Author, 0,
+            vec![(extensions::find_extension("zotero").unwrap(), CancellationToken::new())]);
+        for tool in &plan.tools {
             assert!(tool.description.len() < 600, "{}: {}", tool.name, tool.description.len());
         }
         let catalog_with_zotero =
-            serde_json::to_string(&tool_catalog_for_role(ProjectRole::Author, true))
+            serde_json::to_string(&super::catalog(&plan))
                 .unwrap_or_default();
         eprintln!(
             "catalog bytes: {} (with Zotero: {}); session text bytes: {:?}",
@@ -521,20 +697,11 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn reviewer_workspace_lists_and_dispatches_only_its_tools() {
         let names = ["read_pdf", "view_pdf", "ask_user"];
-        assert_eq!(tool_names_for_role(ProjectRole::Reviewer, false), names);
-        assert_eq!(
-            tool_names_for_role(ProjectRole::Reviewer, true),
-            [
-                "read_pdf",
-                "view_pdf",
-                "ask_user",
-                "zotero_browse",
-                "zotero_search",
-                "zotero_get_item",
-            ]
-        );
+        let plan = WorkspaceCapabilities::baseline(ProjectRole::Reviewer);
+        assert_eq!(plan.tool_names(), names);
+        assert_eq!(plan.preapproved_tool_names(), names);
         let connection = WorkspaceMcp::serve_for_role(Arc::new(|_, tool, _| {
-            Box::pin(async move { tool_result(Ok(json!(tool))) })
+            Box::pin(async move { tool_result(Ok(json!(tool.name))) })
         }), ProjectRole::Reviewer).await.unwrap();
         let _turn = connection.begin_turn("/draft".into(), None).unwrap();
         let listed = rpc(&connection, "tools/list", json!({})).await;
@@ -544,7 +711,7 @@ pub(crate) mod tests {
         let schema = &listed["result"]["tools"][0]["inputSchema"];
         assert_eq!(schema["properties"]["passage"]["type"], "string");
         assert_eq!(schema["required"], json!(["filePath", "pages"]));
-        let author_read = tools_for_role(ProjectRole::Author, false).find(|tool| tool.name == "read_pdf").unwrap();
+        let author_read = core_tools(ProjectRole::Author).find(|tool| tool.name == "read_pdf").unwrap();
         assert!((author_read.input)()["properties"].get("passage").is_none());
         for name in names {
             let reply = rpc(&connection, "tools/call", json!({"name":name})).await;
@@ -583,14 +750,173 @@ pub(crate) mod tests {
         assert_eq!(active.thinking_effort.as_deref(), Some("high"));
     }
 
+    pub(crate) async fn set_extension_enabled(service: &ServiceContext, root: &str, enabled: bool) {
+        service
+            .zotero
+            .set_project_config(
+                service,
+                root,
+                crate::zotero::ZoteroProjectConfigPatch {
+                    enabled: Some(enabled),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    // For permission and dispatch tests that do not exercise the HTTP server.
+    pub(crate) fn policy_fixture(service: &ServiceContext, root: &str) -> Arc<WorkspaceMcp> {
+        Arc::new(WorkspaceMcp {
+            settings: ConnectionSettings {
+                url: format!("http://localhost/{}", uuid::Uuid::new_v4()),
+                headers: std::collections::HashMap::from([(
+                    "Authorization".into(),
+                    format!("Bearer {}", uuid::Uuid::new_v4()),
+                )]),
+            },
+            live: Arc::new(LiveCapabilities {
+                source: Some((service.clone(), root.into())),
+                cached: Mutex::new(WorkspaceCapabilities::resolve(service, root)),
+            }),
+            active: Default::default(),
+            shutdown: CancellationToken::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn reviewer_dispatch_rejects_extension_calls_before_execution() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = crate::host::ServiceState::with_storage(
+            temp.path().join("data"),
+            temp.path().join("cache"),
+            temp.path().into(),
+        );
+        let root = temp.path().to_str().unwrap();
+        let reviewer = crate::reviewer_project::reviewer_context(base.clone(), root.into())
+            .unwrap()
+            .bind(&base, false);
+        let mcp = policy_fixture(&reviewer, root);
+        let _turn = mcp.begin_turn(root.into(), None).unwrap();
+        let scope = mcp.active.lock().unwrap().clone().unwrap();
+        let handler = WorkspaceHandler {
+            live: mcp.live.clone(),
+            pending: Arc::new(tokio::sync::Semaphore::new(1)),
+            execute: Arc::new(|_, _, _| panic!("Reviewer dispatched an extension tool")),
+        };
+        for tool in crate::zotero::TOOLS {
+            let result = handler
+                .dispatch(
+                    scope.clone(),
+                    CallToolRequestParams::new(tool.name),
+                    CancellationToken::new(),
+                )
+                .await;
+            assert_eq!(result.is_error, Some(true));
+            assert!(serde_json::to_string(&result).unwrap().contains("unknown_tool"));
+        }
+    }
+
+    #[tokio::test]
+    async fn disabling_drops_pending_extension_waits_and_suppresses_completed_results() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = crate::host::ServiceState::with_storage(
+            temp.path().join("data"),
+            temp.path().join("cache"),
+            temp.path().into(),
+        );
+        let root = temp.path().to_str().unwrap();
+        set_extension_enabled(&service, root, true).await;
+        let mcp = policy_fixture(&service, root);
+        let turn = mcp.begin_turn(root.into(), None).unwrap();
+        let scope = mcp.active.lock().unwrap().clone().unwrap();
+        let request = || CallToolRequestParams::new("zotero_search");
+        let (started, wait) = tokio::sync::oneshot::channel();
+        let started = Mutex::new(Some(started));
+        let mut handler = WorkspaceHandler {
+            live: mcp.live.clone(),
+            pending: Arc::new(tokio::sync::Semaphore::new(1)),
+            execute: Arc::new(move |_, _, _| {
+                let started = started.lock().unwrap().take().unwrap();
+                Box::pin(async move {
+                    started.send(()).unwrap();
+                    std::future::pending().await
+                })
+            }),
+        };
+        let disable = async {
+            wait.await.unwrap();
+            set_extension_enabled(&service, root, false).await;
+            set_extension_enabled(&service, root, true).await;
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(
+                handler.dispatch(scope.clone(), request(), CancellationToken::new()),
+                disable
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(result.is_error, Some(true));
+        let fresh = mcp.live_capabilities();
+        assert!(fresh.allows_auto_approval("zotero_search"));
+        assert!(!mcp.allows_live_auto_approval(&fresh, "zotero_search"));
+        drop(turn);
+        let _next = mcp.begin_turn(root.into(), None).unwrap();
+        assert!(mcp.allows_live_auto_approval(&fresh, "zotero_search"));
+
+        // Disable and return data in the same poll. The post-call check must win.
+        let writer = service.clone();
+        let project = root.to_owned();
+        handler.execute = Arc::new(move |_, _, _| {
+            let writer = writer.clone();
+            let project = project.clone();
+            Box::pin(async move {
+                set_extension_enabled(&writer, &project, false).await;
+                tool_result(Ok(json!("private result")))
+            })
+        });
+        let scope = mcp.active.lock().unwrap().clone().unwrap();
+        let result = handler.dispatch(scope, request(), CancellationToken::new()).await;
+        assert_eq!(result.is_error, Some(true));
+        assert!(!serde_json::to_string(&result).unwrap().contains("private result"));
+        assert!(!mcp.live_capabilities().tool_names().contains(&"zotero_search"));
+    }
+
+    #[test]
+    fn fingerprint_tracks_tools_policy_and_rules_but_ignores_transport() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = crate::host::ServiceState::with_storage(
+            temp.path().join("data"),
+            temp.path().join("cache"),
+            temp.path().into(),
+        );
+        let root = temp.path().to_str().unwrap();
+        let first = policy_fixture(&service, root);
+        let second = policy_fixture(&service, root);
+        assert_ne!(first.settings.url, second.settings.url);
+        assert_ne!(first.settings.headers, second.settings.headers);
+        let plan = first.live_capabilities();
+        assert_eq!(plan.fingerprint(), second.live_capabilities().fingerprint());
+        let mut changed = plan.clone();
+        changed.tools.pop();
+        assert_ne!(changed.compute_fingerprint(), plan.fingerprint());
+        let mut changed = plan.clone();
+        changed.preapproved_tool_names.pop();
+        assert_ne!(changed.compute_fingerprint(), plan.fingerprint());
+        let mut changed = plan.clone();
+        changed.prompt_rules.push("Extra instructions");
+        assert_ne!(changed.compute_fingerprint(), plan.fingerprint());
+    }
+
     pub(crate) async fn fixture() -> Arc<WorkspaceMcp> {
         WorkspaceMcp::serve(
             Arc::new(move |scope, tool, arguments| {
                 Box::pin(async move {
                     VerificationToolResult {
-                        success: tool != "unknown",
-                        payload: json!({"scope":scope.project_path, "context":scope.context, "tool":tool, "arguments":arguments}),
-                        images: if matches!(tool.as_str(), "render_page" | "view_pdf") {
+                        success: tool.name != "unknown",
+                        payload: json!({"scope":scope.project_path, "context":scope.context, "tool":tool.name, "arguments":arguments}),
+                        images: if matches!(tool.name, "render_page" | "view_pdf") {
                             vec!["data:image/png;base64,iVBORw0KGgo=".into()]
                         } else {
                             vec![]
@@ -907,7 +1233,7 @@ pub(crate) mod tests {
             let started = started.clone();
             let finished = finished.clone();
             Box::pin(async move {
-                if tool == "compile" {
+                if tool.name == "compile" {
                     started.send(()).unwrap();
                     release.notified().await;
                     finished.send(scope.project_path.clone()).unwrap();
@@ -953,7 +1279,7 @@ pub(crate) mod tests {
             let started = started.clone();
             let finished = finished.clone();
             Box::pin(async move {
-                if tool == "compile" {
+                if tool.name == "compile" {
                     started.send(()).unwrap();
                     release.notified().await;
                     finished.send(()).unwrap();
@@ -999,15 +1325,13 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn zotero_toggle_dynamically_gates_list_and_call() -> Result<(), Box<dyn std::error::Error>> {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let enabled = Arc::new(AtomicBool::new(false));
-        let flag = enabled.clone();
-        let connection = WorkspaceMcp::serve_for_role_with_zotero(
-            Arc::new(|_, tool, _| Box::pin(async move { tool_result(Ok(json!({ "tool": tool }))) })),
-            ProjectRole::Author,
-            Arc::new(move || flag.load(Ordering::SeqCst)),
-        )
-        .await?;
+        let temp = tempfile::tempdir()?;
+        let service = crate::host::ServiceState::with_storage(temp.path().join("data"), temp.path().join("cache"), temp.path().into());
+        let root = temp.path().to_str().unwrap();
+        let connection = WorkspaceMcp::serve_with_plan(
+            Arc::new(|_, tool, _| Box::pin(async move { tool_result(Ok(json!({ "tool": tool.name }))) })),
+            Some((service.clone(), root.into())), WorkspaceCapabilities::resolve(&service, root),
+        ).await?;
         let _turn = connection.begin_turn("/draft".into(), None)?;
 
         let off_list = rpc_json(&connection, "tools/list", json!({})).await?;
@@ -1025,7 +1349,7 @@ pub(crate) mod tests {
             .as_str()
             .is_some_and(|text| text.contains("unknown_tool")));
 
-        enabled.store(true, Ordering::SeqCst);
+        set_extension_enabled(&service, root, true).await;
         let on_list = rpc_json(&connection, "tools/list", json!({})).await?;
         let on_names: Vec<&str> = on_list["result"]["tools"]
             .as_array()
@@ -1040,7 +1364,7 @@ pub(crate) mod tests {
             assert_eq!(reply["result"]["isError"], false, "{name}: {reply}");
         }
 
-        enabled.store(false, Ordering::SeqCst);
+        set_extension_enabled(&service, root, false).await;
         let off_again = rpc_json(&connection, "tools/call", json!({"name": "zotero_browse"})).await?;
         assert_eq!(off_again["result"]["isError"], true);
         Ok(())
@@ -1067,7 +1391,7 @@ pub(crate) mod tests {
             let started = started.clone();
             let dropped = dropped.clone();
             Box::pin(async move {
-                if tool == question_tool {
+                if tool.name == question_tool {
                     let _guard = Guard(dropped);
                     started.send(()).unwrap();
                     std::future::pending::<()>().await;
@@ -1147,7 +1471,7 @@ pub(crate) mod tests {
             .write_all(
                 &serde_json::to_vec(&json!({
                     "connection": connection.settings,
-                    "codexConfig": crate::codex::codex_mcp_config(&connection.settings),
+                    "codexConfig": crate::codex::codex_mcp_config(&connection.settings, &connection.live_capabilities()),
                     "pluginRoot": crate::builtin_skills::resolve_root_from_resource_dir(
                         std::env::current_exe().unwrap().parent().unwrap()
                     ).unwrap()

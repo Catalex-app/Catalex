@@ -7,6 +7,7 @@ import type {
 import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { APP_NAMESPACE } from "./branding.js";
 import { reviewSkillName } from "./catalex-skills.js";
 import { createProtocol } from "./protocol.js";
 
@@ -168,6 +169,9 @@ test("malformed start_turn commands leave the live query reusable", async () => 
     { cwd: undefined },
     { tools: "Read" },
     { tools: ["Read", null] },
+    { preapprovedTools: "Read" },
+    { preapprovedTools: [null] },
+    { preapprovedTools: ["unlisted"] },
   ]) {
     const before = messages.length;
     await command({ ...start, ...invalid });
@@ -396,6 +400,65 @@ test("does not complete twice if interrupt fails after the final result", async 
       subtype: "success",
     },
   ]);
+});
+
+const scoped = {
+  ...start,
+  tools: ["read_pdf", "ask_user"],
+  preapprovedTools: ["read_pdf"],
+  mcp: { ...start.mcp, headers: { Authorization: "first", Scope: "test" } },
+};
+
+test.each([
+  ["tools", { tools: [...scoped.tools, "view_pdf"] }],
+  ["preapprovedTools", { preapprovedTools: [] }],
+  [
+    "headers",
+    {
+      mcp: {
+        ...scoped.mcp,
+        headers: { ...scoped.mcp.headers, Authorization: "second" },
+      },
+    },
+  ],
+] as const)("restarts for a change to %s alone", async (_, change) => {
+  const { command, queries } = harness();
+  await command(scoped);
+  await queries[0].message(result);
+  await command({ ...scoped, ...change, requestId: "next" });
+  expect(queries).toHaveLength(2);
+  expect(queries[0].close).toHaveBeenCalledTimes(1);
+});
+
+test("limits workspace approvals to the supplied subset and defaults to all listed tools", async () => {
+  const { command, queries } = harness();
+  await command(scoped);
+  const prefix = `mcp__${APP_NAMESPACE}__`;
+  expect(queries[0].options.allowedTools).toContain(`${prefix}read_pdf`);
+  expect(queries[0].options.allowedTools).not.toContain(`${prefix}ask_user`);
+  await queries[0].message(result);
+  await command({ ...scoped, preapprovedTools: undefined, requestId: "next" });
+  expect(queries[1].options.allowedTools).toContain(`${prefix}ask_user`);
+});
+
+test("reordered capabilities and headers allow hot model and effort updates", async () => {
+  const { command, queries } = harness();
+  await command({ ...scoped, preapprovedTools: scoped.tools });
+  await queries[0].message(result);
+  await command({
+    ...scoped,
+    requestId: "next",
+    tools: [...scoped.tools].reverse(),
+    preapprovedTools: [...scoped.tools].reverse(),
+    mcp: { ...scoped.mcp, headers: { Scope: "test", Authorization: "first" } },
+    model: "other",
+    effort: "low",
+  });
+  expect(queries).toHaveLength(1);
+  expect(queries[0].setModel).toHaveBeenCalledWith("other");
+  expect(queries[0].applyFlagSettings).toHaveBeenCalledWith({
+    effortLevel: "low",
+  });
 });
 
 test("updates model and effort before enqueueing a new prompt and clears a removed effort", async () => {

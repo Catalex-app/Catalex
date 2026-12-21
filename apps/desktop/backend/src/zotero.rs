@@ -5,7 +5,7 @@ pub mod bibtex;
 pub use bibtex::ZoteroDuplicateBehavior;
 
 use crate::host::ServiceContext;
-use crate::project_storage::{resolve_project_storage, reviewer_agent_project_root, ProjectRole};
+use crate::project_storage::{resolve_project_storage, ProjectRole};
 use crate::workspace_mcp::{tool_result, ToolCall, ToolDef, ToolFuture};
 use bibtex::{
     extract_first_citekey, merge_bibtex, parse_entries_by_lower_key, rewrite_entry_citekey,
@@ -708,7 +708,10 @@ pub(crate) fn resolve_scope_plan(
 
 // ─── ZoteroService ───
 
+pub(crate) const REVIEWER_UNAVAILABLE: &str = "Zotero is unavailable in reviewer mode.";
+
 pub struct ZoteroService {
+    pub(crate) policy: crate::extensions::ExtensionPolicy,
     data_dir: PathBuf,
     local_api_base: String,
     bbt_rpc_url: String,
@@ -755,6 +758,7 @@ impl ZoteroService {
             .unwrap_or_else(|_| reqwest::Client::new());
 
         Self {
+            policy: Default::default(),
             data_dir,
             local_api_base: local_api_base.into().trim_end_matches('/').to_string(),
             bbt_rpc_url: bbt_rpc_url.into(),
@@ -783,37 +787,24 @@ impl ZoteroService {
 
     fn write_global_config(&self, config: &ZoteroGlobalConfig) -> Result<(), String> {
         let path = self.global_config_path();
-        write_json_atomic(&path, config, true)
+        write_json_atomic(&path, config, true)?;
+        self.policy.committed(None, config.extension_enabled);
+        Ok(())
     }
 
     fn project_config_path(
         service: &ServiceContext,
         project_root: &str,
     ) -> Result<PathBuf, String> {
-        if let Some((_, paths, _)) = &service.bound_project_storage {
-            if resolve_project_storage(service, project_root).is_ok() {
-                return Ok(paths.data_dir.join(PROJECT_CONFIG_FILE));
-            }
-            // Reviewer agent turns run with source_root set to the round's project dir.
-            if let Ok(agent_root) = reviewer_agent_project_root(service) {
-                let candidate = Path::new(project_root);
-                let matches_agent_root = candidate == agent_root
-                    || matches!(
-                        (fs::canonicalize(candidate), fs::canonicalize(&agent_root)),
-                        (Ok(left), Ok(right)) if left == right
-                    );
-                if matches_agent_root {
-                    return Ok(paths.data_dir.join(PROJECT_CONFIG_FILE));
-                }
-            }
-            return Err("Project storage requires the registered reviewer project".into());
+        if service.agent_project_role() != ProjectRole::Author {
+            return Err(REVIEWER_UNAVAILABLE.into());
         }
         let paths = resolve_project_storage(service, project_root)?;
         Ok(paths.data_dir.join(PROJECT_CONFIG_FILE))
     }
 
     pub fn is_project_enabled(&self, service: &ServiceContext, project_root: &str) -> bool {
-        if !self.read_global_config().extension_enabled {
+        if service.agent_project_role() != ProjectRole::Author || !self.read_global_config().extension_enabled {
             return false;
         }
         self.get_project_config(service, project_root)
@@ -872,6 +863,7 @@ impl ZoteroService {
         }
 
         write_json_atomic(&path, &current, false)?;
+        self.policy.committed(path.parent(), current.enabled);
         let _ = service.emit(
             "zotero:config-changed",
             json!({ "projectRoot": project_root }),
@@ -1013,6 +1005,7 @@ impl ZoteroService {
                 item_key_map,
             };
             write_json_atomic(&config_path, &migrated_config, false)?;
+            self.policy.committed(config_path.parent(), migrated_config.enabled);
             migrated = true;
         }
 
@@ -3101,7 +3094,10 @@ fn run_zotero_browse(call: ToolCall) -> ToolFuture {
             Ok(input) => input,
             Err(error) => return tool_result(Err(format!("invalid_input: {error}"))),
         };
-        let local_only = call.window.service.agent_project_role() == ProjectRole::Reviewer;
+        if call.window.service.agent_project_role() != ProjectRole::Author {
+            return tool_result(Err(REVIEWER_UNAVAILABLE.into()));
+        }
+        let local_only = false;
         let result = call
             .window
             .service
@@ -3128,7 +3124,10 @@ fn run_zotero_search(call: ToolCall) -> ToolFuture {
             Ok(input) => input,
             Err(error) => return tool_result(Err(format!("invalid_input: {error}"))),
         };
-        let local_only = call.window.service.agent_project_role() == ProjectRole::Reviewer;
+        if call.window.service.agent_project_role() != ProjectRole::Author {
+            return tool_result(Err(REVIEWER_UNAVAILABLE.into()));
+        }
+        let local_only = false;
         let limit = input
             .limit
             .unwrap_or(MCP_DEFAULT_SEARCH_LIMIT)
@@ -3183,7 +3182,10 @@ fn run_zotero_get_item(call: ToolCall) -> ToolFuture {
                 .to_string();
             refs.push(ZoteroItemRef { library_id, key });
         }
-        let local_only = call.window.service.agent_project_role() == ProjectRole::Reviewer;
+        if call.window.service.agent_project_role() != ProjectRole::Author {
+            return tool_result(Err(REVIEWER_UNAVAILABLE.into()));
+        }
+        let local_only = false;
         let result = call
             .window
             .service

@@ -35,6 +35,7 @@ interface StartTurnCommand {
   permissionMode?: ChatPermissionMode;
   systemPrompt: string;
   tools: string[];
+  preapprovedTools?: string[];
   resumeSessionId?: string;
   continueSession?: boolean;
 }
@@ -60,9 +61,19 @@ function validateStartTurn(
     if (typeof command[field] !== "string")
       throw new Error(`Expected start_turn.${field} to be a string`);
   }
-  const { tools, mcp } = command;
+  const { tools, preapprovedTools, mcp } = command;
   if (!Array.isArray(tools) || tools.some((tool) => typeof tool !== "string"))
     throw new Error("Expected start_turn.tools to be an array of strings");
+  if (
+    preapprovedTools !== undefined &&
+    (!Array.isArray(preapprovedTools) ||
+      preapprovedTools.some(
+        (tool) => typeof tool !== "string" || !tools.includes(tool),
+      ))
+  )
+    throw new Error(
+      "Expected start_turn.preapprovedTools to be a subset of tools",
+    );
   if (
     !isRecord(mcp) ||
     typeof mcp.url !== "string" ||
@@ -74,6 +85,9 @@ function validateStartTurn(
 
 interface QueryConfiguration {
   mcpUrl: string;
+  mcpHeaders: string;
+  tools: string;
+  preapprovedTools: string;
   conversationKey: string;
   cwd: string;
   sourceRoot: string;
@@ -213,6 +227,9 @@ function restartRequired(
   // conversation is live, the MessageChannel must stay attached to that query.
   return (
     current.mcpUrl !== next.mcpUrl ||
+    current.mcpHeaders !== next.mcpHeaders ||
+    current.tools !== next.tools ||
+    current.preapprovedTools !== next.preapprovedTools ||
     current.conversationKey !== next.conversationKey ||
     current.cwd !== next.cwd ||
     current.sourceRoot !== next.sourceRoot ||
@@ -240,7 +257,7 @@ function buildOptions(
     command.permissionMode === "auto"
       ? { permissionMode: command.permissionMode }
       : {}),
-    allowedTools: allowedClaudeTools(command.tools),
+    allowedTools: allowedClaudeTools(command.preapprovedTools ?? command.tools),
     canUseTool: createPermissionHandler({
       ask: mcpPermissionQuestion(command.mcp),
     }),
@@ -418,6 +435,15 @@ export function createProtocol({
     try {
       const configuration: QueryConfiguration = {
         mcpUrl: command.mcp.url,
+        mcpHeaders: JSON.stringify(
+          Object.entries(command.mcp.headers).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        ),
+        tools: JSON.stringify([...new Set(command.tools)].sort()),
+        preapprovedTools: JSON.stringify(
+          [...new Set(command.preapprovedTools ?? command.tools)].sort(),
+        ),
         conversationKey: command.conversationKey,
         cwd: command.cwd,
         sourceRoot: command.sourceRoot,

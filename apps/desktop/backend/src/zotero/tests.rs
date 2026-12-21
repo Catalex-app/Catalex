@@ -21,6 +21,7 @@ struct MockZoteroServerState {
     item_starts: Arc<Mutex<Vec<usize>>>,
     last_items_limit: Arc<Mutex<Option<usize>>>,
     web_request_count: Arc<AtomicUsize>,
+    total_requests: Arc<AtomicUsize>,
     rate_limit_remaining: Arc<AtomicUsize>,
     return_304_once: Arc<AtomicUsize>,
     transient_web_error: Arc<AtomicUsize>,
@@ -130,6 +131,7 @@ async fn spawn_mock_server(
     state: MockZoteroServerState,
     is_web: bool,
 ) -> Result<(String, tokio::task::JoinHandle<()>), Box<dyn std::error::Error>> {
+    let requests = state.total_requests.clone();
     let app = Router::new()
         .route(
             "/keys/{api_key}",
@@ -534,6 +536,10 @@ async fn spawn_mock_server(
                 },
             ),
         )
+        .layer(axum::middleware::from_fn(move |req, next: axum::middleware::Next| {
+            requests.fetch_add(1, Ordering::SeqCst);
+            async move { next.run(req).await }
+        }))
         .with_state(state);
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -1967,6 +1973,7 @@ async fn workspace_mcp_zotero_tools_execute_scope_details_and_dynamic_toggle() -
         window,
         "tab-1".to_string(),
         project_root.clone(),
+        &crate::workspace_mcp::WorkspaceCapabilities::resolve(&service, &project_root),
         crate::comments::AgentOrigin {
             provider: "claude".to_string(),
             session_id: "sess-1".to_string(),
@@ -1978,7 +1985,7 @@ async fn workspace_mcp_zotero_tools_execute_scope_details_and_dynamic_toggle() -
     let _turn = mcp.begin_turn(project_root.clone(), None)?;
 
     // 1. Default OFF: Zotero tools are omitted from list and rejected on call.
-    assert!(!mcp.zotero_enabled());
+    assert!(!mcp.live_capabilities().tool_names().contains(&"zotero_search"));
     let listed_off = crate::workspace_mcp::tests::rpc_json(&mcp, "tools/list", json!({})).await?;
     let off_names: Vec<&str> = listed_off["result"]["tools"]
         .as_array()
@@ -2020,7 +2027,7 @@ async fn workspace_mcp_zotero_tools_execute_scope_details_and_dynamic_toggle() -
             },
         )
         .await?;
-    assert!(mcp.zotero_enabled());
+    assert!(mcp.live_capabilities().tool_names().contains(&"zotero_search"));
 
     // The global switch also gates a running MCP with an enabled project.
     for enabled in [false, true] {
@@ -2034,7 +2041,7 @@ async fn workspace_mcp_zotero_tools_execute_scope_details_and_dynamic_toggle() -
                 },
             )
             .await?;
-        assert_eq!(mcp.zotero_enabled(), enabled);
+        assert_eq!(mcp.live_capabilities().tool_names().contains(&"zotero_search"), enabled);
         if !enabled {
             let listed = crate::workspace_mcp::tests::rpc_json(&mcp, "tools/list", json!({})).await?;
             assert_eq!(listed["result"]["tools"], listed_off["result"]["tools"]);
@@ -2175,7 +2182,7 @@ async fn workspace_mcp_zotero_tools_execute_scope_details_and_dynamic_toggle() -
             },
         )
         .await?;
-    assert!(!mcp.zotero_enabled());
+    assert!(!mcp.live_capabilities().tool_names().contains(&"zotero_search"));
     let listed_off_again =
         crate::workspace_mcp::tests::rpc_json(&mcp, "tools/list", json!({})).await?;
     assert_eq!(
@@ -2200,233 +2207,206 @@ async fn workspace_mcp_zotero_tools_execute_scope_details_and_dynamic_toggle() -
 }
 
 #[tokio::test]
-async fn workspace_mcp_reviewer_mode_enforces_local_only_and_resolves_bound_storage() -> TestResult {
-    let web_state = MockZoteroServerState::default();
-    if let Ok(mut keys) = web_state.valid_api_keys.lock() {
-        keys.insert(
-            "secret-web-key".to_string(),
-            (999, "reviewer_user".to_string()),
+async fn cached_policy_refreshes_on_commits_and_revokes_only_affected_projects() -> TestResult {
+    use crate::workspace_mcp::tests::{policy_fixture, set_extension_enabled};
+    let temp = TempDir::new()?;
+    let service = make_test_service(&temp, String::new(), String::new(), String::new());
+    let first = temp.path().join("first");
+    let other = temp.path().join("other");
+    fs::create_dir(&first)?;
+    fs::create_dir(&other)?;
+    let root = first.to_string_lossy();
+    set_extension_enabled(&service, &root, true).await;
+    let mcp = policy_fixture(&service, &root);
+    let plan = mcp.live_capabilities();
+    let _turn = mcp.begin_turn(root.to_string(), None)?;
+    let name = "zotero_search";
+    assert!(mcp.allows_live_auto_approval(&plan, name));
+    // An external file change alone must not cause reads on every call.
+    let path = ZoteroService::project_config_path(&service, &root)?;
+    let saved = fs::read(&path)?;
+    fs::remove_file(&path)?;
+    assert!(mcp.live_capabilities().tool_names().contains(&name));
+    fs::write(path, saved)?;
+    set_extension_enabled(&service, &other.to_string_lossy(), false).await;
+    assert!(mcp.allows_live_auto_approval(&plan, name));
+    let mut config = service.zotero.read_global_config();
+    config.extension_enabled = false;
+    service.zotero.write_global_config(&config)?;
+    assert!(!mcp.live_capabilities().tool_names().contains(&name));
+    config.extension_enabled = true;
+    service.zotero.write_global_config(&config)?;
+    assert_eq!(plan.fingerprint(), mcp.live_capabilities().fingerprint());
+    assert!(!mcp.allows_live_auto_approval(&plan, name));
+    Ok(())
+}
+
+async fn assert_reviewer_isolation(service: &ServiceContext, root: &str, agent: &str) {
+    use crate::{agent_prompt::Provider, workspace_mcp::WorkspaceCapabilities};
+    assert_eq!(service.agent_project_role(), ProjectRole::Reviewer);
+    for path in [root, agent] {
+        assert!(!service.zotero.is_project_enabled(service, path));
+        assert!(service.zotero.get_project_config(service, path).is_err());
+        assert!(service
+            .zotero
+            .set_project_config(service, path, Default::default())
+            .await
+            .is_err());
+        let plan = WorkspaceCapabilities::resolve(service, path);
+        assert_eq!(plan.tool_names(), ["read_pdf", "view_pdf", "ask_user"]);
+        assert_eq!(plan.preapproved_tool_names(), plan.tool_names());
+        for provider in [
+            Provider::Claude,
+            Provider::Codex,
+            Provider::Pi,
+            Provider::Antigravity,
+        ] {
+            assert_eq!(plan.session_prompt(provider), plan.base_prompt(provider));
+            assert!(!plan.session_prompt(provider).to_lowercase().contains("zotero"));
+        }
+    }
+    for command in [
+        "zotero_status",
+        "zotero_save_web_api_key",
+        "zotero_clear_web_api_key",
+        "zotero_set_connector_settings",
+        "zotero_get_project_config",
+        "zotero_set_project_config",
+        "zotero_migrate_legacy",
+        "zotero_browse",
+        "zotero_search",
+        "zotero_get_items",
+        "zotero_prepare_bib_merge",
+        "zotero_record_sync",
+        "zotero_future",
+    ] {
+        let reply = crate::service::dispatch(service.clone(), "reviewer".into(), command, json!({})).await;
+        assert_eq!(
+            reply,
+            Err(json!("Zotero is unavailable in reviewer mode.")),
+            "{command}"
         );
     }
-    if let Ok(mut items) = web_state.items.lock() {
-        items.insert(
-            "user".to_string(),
-            vec![sample_item(
-                "WEB1",
-                "Cloud Item Must Never Be Touched",
-                "Cloud",
-                "2025",
-                &[],
-                &[],
-                Some("@article{cloud2025, title={Cloud}}"),
-            )],
-        );
-    }
-    let (web_base, web_handle) = spawn_mock_server(web_state.clone(), true).await?;
-    let dead_local = unused_local_base().await?;
+}
+
+#[tokio::test]
+async fn reviewer_settings_and_rpc_stay_blocked_across_round_switches() -> TestResult {
+    use crate::reviewer_project::{reviewer_context, switch_round, RoundSwitch};
 
     let temp = TempDir::new()?;
-    let app_data = temp.path().join("app-data");
-    let app_cache = temp.path().join("app-cache");
-    let reviewer_source = temp.path().join("paper-to-review");
-    let unrelated_dir = temp.path().join("other-folder");
-    std::fs::create_dir_all(&reviewer_source)?;
-    std::fs::create_dir_all(&unrelated_dir)?;
-    let reviewer_source_canon = std::fs::canonicalize(&reviewer_source)?;
-
-    let base_service = make_test_service(
-        &temp,
-        dead_local.clone(),
-        format!("{dead_local}/better-bibtex/json-rpc"),
-        web_base.clone(),
-    );
-    // Persist a valid Web API key in the base ZoteroService config.
-    base_service
-        .zotero
-        .save_web_api_key(&base_service, "secret-web-key")
-        .await?;
-    web_state.web_request_count.store(0, Ordering::SeqCst);
-
-    // Prepare registered reviewer storage & round directory matching real Reviewer runtime layout.
-    let reviewer_paths = crate::project_storage::resolve_project_storage_for_role(
-        &crate::host::ServiceState::with_storage(
-            app_data.clone(),
-            app_cache.clone(),
-            temp.path().join("resources"),
-        ),
-        &reviewer_source_canon.to_string_lossy(),
-        ProjectRole::Reviewer,
+    let base = make_test_service(&temp, String::new(), String::new(), String::new());
+    let project = temp.path().join("paper");
+    fs::create_dir_all(&project)?;
+    let root = project.to_string_lossy().into_owned();
+    let scope = reviewer_context(base.clone(), root.clone())?;
+    fs::write(
+        scope.project_data_dir.join(PROJECT_CONFIG_FILE),
+        r#"{"enabled":true}"#,
     )?;
-    let round_dir = reviewer_paths.data_dir.join("reviews").join("round-1");
-    let round_data_dir = round_dir.join("data");
-    let round_agent_project = crate::project_storage::reviewer_agent_project_path(&round_dir);
-    std::fs::create_dir_all(&round_data_dir)?;
-    std::fs::create_dir_all(&round_agent_project)?;
-
-    // Enable Zotero on the bound reviewer project storage directly.
-    std::fs::write(
-        reviewer_paths.data_dir.join(PROJECT_CONFIG_FILE),
-        serde_json::to_string(&ZoteroProjectConfig {
-            enabled: true,
-            ..Default::default()
-        })?,
-    )?;
-
-    let reviewer_service = crate::host::ServiceState::with_bound_project(
-        round_data_dir,
-        app_cache.clone(),
-        temp.path().join("resources"),
-        Some((
-            reviewer_source_canon.clone(),
-            reviewer_paths.clone(),
-            "round-1".to_string(),
-        )),
-        Some(&base_service),
-    );
-    assert_eq!(reviewer_service.agent_project_role(), ProjectRole::Reviewer);
-
-    // Bound reviewer service resolves config for both the source path and the round's project dir,
-    // and still rejects unrelated paths.
-    assert!(reviewer_service
-        .zotero
-        .is_project_enabled(&reviewer_service, &reviewer_source_canon.to_string_lossy()));
-    assert!(reviewer_service
-        .zotero
-        .is_project_enabled(&reviewer_service, &round_agent_project.to_string_lossy()));
-    assert!(reviewer_service
-        .zotero
-        .get_project_config(&reviewer_service, &unrelated_dir.to_string_lossy())
-        .is_err());
-
-    let window = crate::host::WindowContext {
-        service: reviewer_service.clone(),
-        id: "reviewer-win".to_string(),
-    };
-    let mcp = crate::workspace_mcp::WorkspaceMcp::start(
-        window,
-        "rev-tab".to_string(),
-        round_agent_project.to_string_lossy().to_string(),
-        crate::comments::AgentOrigin {
-            provider: "claude".to_string(),
-            session_id: "rev-sess".to_string(),
-            model: None,
-            thinking_effort: None,
+    let first = scope.bind(&base, false);
+    assert_reviewer_isolation(&first, &root, &scope.agent_project_root.to_string_lossy()).await;
+    let (next, second) = switch_round(
+        &first,
+        RoundSwitch::Create {
+            name: "New review".into(),
+            carry_scales: false,
         },
-    )
-    .await?;
-    assert_eq!(mcp.role, ProjectRole::Reviewer);
-    assert!(mcp.zotero_enabled());
-    let _turn = mcp.begin_turn(round_agent_project.to_string_lossy().to_string(), None)?;
+    )?;
+    assert_reviewer_isolation(&second, &root, &next.agent_project_root.to_string_lossy()).await;
+    Ok(())
+}
 
-    let listed = crate::workspace_mcp::tests::rpc_json(&mcp, "tools/list", json!({})).await?;
-    let names: Vec<&str> = listed["result"]["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "read_pdf",
-            "view_pdf",
-            "ask_user",
-            "zotero_browse",
-            "zotero_search",
-            "zotero_get_item",
-        ]
-    );
+#[tokio::test]
+async fn reviewer_rounds_exclude_zotero_from_prompts_tools_and_rpc() -> TestResult {
+    use crate::reviewer_project::{reviewer_context, switch_round, RoundSwitch};
+    use crate::workspace_mcp::{tests::rpc_json, WorkspaceCapabilities, WorkspaceMcp};
 
-    // Every Zotero MCP tool must fail with Local-API-only error and NEVER hit the Web API server.
-    for (tool, arguments) in [
-        ("zotero_browse", json!({})),
-        ("zotero_search", json!({ "query": "cloud" })),
-        (
-            "zotero_get_item",
-            json!({ "items": [{ "key": "WEB1" }] }),
-        ),
-    ] {
-        let reply = crate::workspace_mcp::tests::rpc_json(
-            &mcp,
-            "tools/call",
-            json!({ "name": tool, "arguments": arguments }),
-        )
-        .await?;
-        assert_eq!(reply["result"]["isError"], true, "{tool} unexpectedly succeeded: {reply}");
-        assert!(
-            reply["result"]["content"][0]["text"]
-                .as_str()
-                .is_some_and(|text| text.contains("not running locally")),
-            "{tool}: {reply}"
-        );
-    }
-    assert_eq!(
-        web_state.web_request_count.load(Ordering::SeqCst),
-        0,
-        "Reviewer MCP Zotero tools must NEVER contact Zotero Web API"
-    );
-
-    // With Local API running, Reviewer MCP uses Local API cleanly while keeping web hits at 0.
-    let local_state = MockZoteroServerState::default();
-    if let Ok(mut items) = local_state.items.lock() {
-        items.insert(
-            "user".to_string(),
-            vec![sample_item(
-                "LOC1",
-                "Local Related Work",
-                "Turing",
-                "1950",
-                &[],
-                &[],
-                Some("@article{turing1950, title={Local Related Work}}"),
-            )],
-        );
-    }
-    let (local_base, local_handle) = spawn_mock_server(local_state, false).await?;
-    let local_base_service = make_test_service(
+    let local = MockZoteroServerState::default();
+    let web = MockZoteroServerState::default();
+    web.valid_api_keys
+        .lock()
+        .unwrap()
+        .insert("test-key".into(), (999, "reviewer".into()));
+    let (local_base, local_handle) = spawn_mock_server(local.clone(), false).await?;
+    let (web_base, web_handle) = spawn_mock_server(web.clone(), true).await?;
+    let temp = TempDir::new()?;
+    let project = temp.path().join("paper");
+    fs::create_dir_all(&project)?;
+    let root = project.to_string_lossy().into_owned();
+    let base = make_test_service(
         &temp,
         local_base.clone(),
         format!("{local_base}/better-bibtex/json-rpc"),
         web_base,
     );
-    let local_reviewer_service = crate::host::ServiceState::with_bound_project(
-        round_dir.join("data"),
-        app_cache,
-        temp.path().join("resources"),
-        Some((reviewer_source_canon, reviewer_paths, "round-1".to_string())),
-        Some(&local_base_service),
-    );
-    let local_mcp = crate::workspace_mcp::WorkspaceMcp::start(
-        crate::host::WindowContext {
-            service: local_reviewer_service,
-            id: "reviewer-win-local".to_string(),
-        },
-        "rev-tab-2".to_string(),
-        round_agent_project.to_string_lossy().to_string(),
-        crate::comments::AgentOrigin {
-            provider: "claude".to_string(),
-            session_id: "rev-sess-2".to_string(),
-            model: None,
-            thinking_effort: None,
-        },
-    )
-    .await?;
-    let _turn2 = local_mcp.begin_turn(round_agent_project.to_string_lossy().to_string(), None)?;
-    let ok_reply = crate::workspace_mcp::tests::rpc_json(
-        &local_mcp,
-        "tools/call",
-        json!({ "name": "zotero_search", "arguments": {} }),
-    )
-    .await?;
-    assert_eq!(ok_reply["result"]["isError"], false, "{ok_reply}");
-    let ok_payload: Value = serde_json::from_str(
-        ok_reply["result"]["content"][0]["text"]
-            .as_str()
-            .ok_or("missing local reviewer search payload")?,
-    )?;
-    assert_eq!(ok_payload["items"][0]["key"], "LOC1");
-    assert_eq!(web_state.web_request_count.load(Ordering::SeqCst), 0);
+    base.zotero.save_web_api_key(&base, "test-key").await?;
+    crate::workspace_mcp::tests::set_extension_enabled(&base, &root, true).await;
+    assert!(base.zotero.is_project_enabled(&base, &root));
+    local.total_requests.store(0, Ordering::SeqCst);
+    web.total_requests.store(0, Ordering::SeqCst);
 
+    let scope = reviewer_context(base.clone(), root.clone())?;
+    let config = scope.project_data_dir.join(PROJECT_CONFIG_FILE);
+    fs::write(&config, r#"{"enabled":true}"#)?;
+    let first = scope.bind(&base, false);
+    let retained = scope.bind(&base, true);
+    let (next, second) = switch_round(
+        &first,
+        RoundSwitch::Create {
+            name: "Second round".into(),
+            carry_scales: false,
+        },
+    )?;
+    assert_ne!(scope.agent_project_root, next.agent_project_root);
+    // Exercise the actual round service, its successor, and a binding that
+    // shares the fully configured mock clients with the base service.
+    for (service, dir) in [
+        (first, &scope.agent_project_root),
+        (second, &next.agent_project_root),
+        (retained, &scope.agent_project_root),
+    ] {
+        let agent = dir.to_string_lossy().into_owned();
+        assert_reviewer_isolation(&service, &root, &agent).await;
+        let window = crate::host::WindowContext {
+            service: service.clone(),
+            id: "reviewer".into(),
+        };
+        let plan = WorkspaceCapabilities::resolve(&service, &agent);
+        let mcp = WorkspaceMcp::start(
+            window,
+            "tab".into(),
+            agent.clone(),
+            &plan,
+            crate::comments::AgentOrigin {
+                provider: "claude".into(),
+                session_id: "review".into(),
+                model: None,
+                thinking_effort: None,
+            },
+        )
+        .await?;
+        let _turn = mcp.begin_turn(agent, None)?;
+        assert_eq!(mcp.live_capabilities().tool_names(), plan.tool_names());
+        let listed = rpc_json(&mcp, "tools/list", json!({})).await?;
+        let names: Vec<_> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, plan.tool_names());
+        for tool in TOOLS {
+            let reply = rpc_json(&mcp, "tools/call", json!({"name": tool.name, "arguments": {}})).await?;
+            assert_eq!(reply["result"]["isError"], true);
+            assert!(reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("unknown_tool"));
+        }
+    }
+    assert_eq!(fs::read_to_string(config)?, r#"{"enabled":true}"#);
+    assert_eq!(local.total_requests.load(Ordering::SeqCst), 0);
+    assert_eq!(web.total_requests.load(Ordering::SeqCst), 0);
     local_handle.abort();
     web_handle.abort();
     Ok(())
