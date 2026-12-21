@@ -198,33 +198,129 @@ export function formatZoteroScopeSummary(
   return parts.join(" · ");
 }
 
-export function formatZoteroSourceLabel(status: ZoteroStatus | null): string {
-  if (!status?.connected) return "Not connected";
-  if (status.activeTransport === "local") {
-    return status.bbtAvailable ? "Local · Zotero + BBT" : "Local · Zotero";
-  }
-  if (status.activeTransport === "web") {
-    return status.webUsername ? `Web · ${status.webUsername}` : "Web API";
-  }
-  return "Not connected";
-}
+type ZoteroConnectionKind =
+  | "loading"
+  | "connected"
+  | "disabled_all"
+  | "local_api_disabled"
+  | "local_not_running"
+  | "local_error"
+  | "web_unconfigured";
 
-export function formatZoteroConnectorsCompact(
+export function formatZoteroConnectionState(
   status: ZoteroStatus | null,
-): string {
-  if (!status?.connected) {
-    if (status?.localEnabled && status.localStatus === "local_api_disabled") {
-      return "API disabled";
-    }
-    return "Offline";
+  { isLoading = false }: { isLoading?: boolean } = {},
+) {
+  const checking = !status && isLoading;
+  const overviewLabel = checking ? "Checking…" : "Not connected";
+  const base = {
+    overviewLabel,
+    sourceLabel: overviewLabel,
+    compactLabel: checking ? "Checking…" : "Offline",
+    sidebarHint: null as string | null,
+    settingsHint: null as string | null,
+    dialogTitle: overviewLabel,
+    dialogDescription: "",
+    showWebApiKeyButton: status?.webEnabled === true && !status.connected,
+  };
+  if (checking) return { ...base, kind: "loading" as const };
+  if (status?.connected) {
+    const web = status.activeTransport === "web";
+    const label = web
+      ? status.webUsername
+        ? `Web · ${status.webUsername}`
+        : "Web API"
+      : status.bbtAvailable
+        ? "Local · Better BibTeX"
+        : "Local";
+    return {
+      ...base,
+      kind: "connected" as const,
+      overviewLabel: label,
+      sourceLabel: web
+        ? label
+        : status.bbtAvailable
+          ? "Local · Zotero + BBT"
+          : "Local · Zotero",
+      compactLabel: web ? "Web" : status.bbtAvailable ? "Local, BBT" : "Local",
+      dialogTitle: label,
+    };
   }
-  if (status.activeTransport === "local") {
-    return status.bbtAvailable ? "Local, BBT" : "Local";
+
+  function disconnected(
+    kind: Exclude<ZoteroConnectionKind, "loading" | "connected">,
+    dialogTitle: string,
+    dialogDescription: string,
+  ) {
+    return {
+      ...base,
+      kind,
+      dialogTitle,
+      dialogDescription,
+      settingsHint: dialogDescription,
+    };
   }
-  if (status.activeTransport === "web") {
-    return "Web";
+
+  if (!status)
+    return disconnected(
+      "local_error",
+      "Could not reach Zotero",
+      "Retry the connection.",
+    );
+  if (
+    status.extensionEnabled === false ||
+    (!status.localEnabled && !status.webEnabled)
+  ) {
+    return {
+      ...disconnected(
+        "disabled_all",
+        "Zotero connectors disabled",
+        "Enable a connector in Catalex Settings → Zotero.",
+      ),
+      compactLabel: "Disabled",
+      settingsHint: "Enable a connector below.",
+      showWebApiKeyButton: false,
+    };
   }
-  return "Offline";
+  if (!status.localEnabled) {
+    return disconnected(
+      "web_unconfigured",
+      "Web API key required",
+      "Add a Web API key or enable Local API.",
+    );
+  }
+
+  const fallback = status.webEnabled ? " You can also add a Web API key." : "";
+  if (status.localStatus === "local_api_disabled") {
+    return {
+      ...disconnected(
+        "local_api_disabled",
+        "Local API disabled",
+        `Enable Local API in Zotero Settings → Advanced.${fallback}`,
+      ),
+      compactLabel: "API disabled",
+    };
+  }
+  const port = status.localPort === 23119 ? "" : ` (port ${status.localPort})`;
+  if (status.localStatus === "not_running") {
+    const sidebarHint = `Is Zotero open?${port}`;
+    return {
+      ...disconnected(
+        "local_not_running",
+        "Is Zotero open?",
+        `Start Zotero Desktop${port} and retry.${fallback}`,
+      ),
+      sidebarHint,
+      settingsHint: status.webEnabled
+        ? `${sidebarHint} A Web API key enables fallback.`
+        : sidebarHint,
+    };
+  }
+  return disconnected(
+    "local_error",
+    "Could not reach Zotero",
+    `Check the local connection${port} and retry.${fallback}`,
+  );
 }
 
 export function formatZoteroSyncToast(

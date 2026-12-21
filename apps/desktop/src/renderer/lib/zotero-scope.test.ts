@@ -5,9 +5,8 @@ import {
   filterZoteroCollectionTree,
   flattenZoteroCollectionTree,
   formatAuthorsShort,
-  formatZoteroConnectorsCompact,
+  formatZoteroConnectionState,
   formatZoteroScopeSummary,
-  formatZoteroSourceLabel,
   formatZoteroSyncToast,
   getCollectionCheckState,
   getLibraryCheckState,
@@ -325,19 +324,75 @@ describe("zotero-scope helpers", () => {
       resolveZoteroItemOpenTarget("group:42", "../", webActive),
     ).toBeNull();
 
-    expect(formatZoteroSourceLabel(null)).toBe("Not connected");
-    expect(formatZoteroSourceLabel(localWithBbt)).toBe("Local · Zotero + BBT");
-    expect(formatZoteroSourceLabel(localOnly)).toBe("Local · Zotero");
-    expect(formatZoteroSourceLabel(webActive)).toBe("Web · alice");
-
-    expect(formatZoteroConnectorsCompact(null)).toBe("Offline");
-    expect(formatZoteroConnectorsCompact(disconnected)).toBe("Offline");
-    expect(formatZoteroConnectorsCompact(localApiDisabled)).toBe(
-      "API disabled",
-    );
-    expect(formatZoteroConnectorsCompact(localWithBbt)).toBe("Local, BBT");
-    expect(formatZoteroConnectorsCompact(localOnly)).toBe("Local");
-    expect(formatZoteroConnectorsCompact(webActive)).toBe("Web");
+    expect(formatZoteroConnectionState(null)).toMatchObject({
+      kind: "local_error",
+      sourceLabel: "Not connected",
+      compactLabel: "Offline",
+      sidebarHint: null,
+      showWebApiKeyButton: false,
+    });
+    expect(
+      formatZoteroConnectionState(null, { isLoading: true }),
+    ).toMatchObject({
+      kind: "loading",
+      overviewLabel: "Checking…",
+      compactLabel: "Checking…",
+      sidebarHint: null,
+      showWebApiKeyButton: false,
+    });
+    for (const [status, sourceLabel, compactLabel] of [
+      [localWithBbt, "Local · Zotero + BBT", "Local, BBT"],
+      [localOnly, "Local · Zotero", "Local"],
+      [webActive, "Web · alice", "Web"],
+    ] as const) {
+      expect(
+        formatZoteroConnectionState(status, { isLoading: true }),
+      ).toMatchObject({
+        kind: "connected",
+        sourceLabel,
+        compactLabel,
+        sidebarHint: null,
+        settingsHint: null,
+        showWebApiKeyButton: false,
+      });
+    }
+    for (const webEnabled of [true, false]) {
+      for (const [probe, kind, compactLabel, sidebarHint] of [
+        [disconnected, "local_not_running", "Offline", "Is Zotero open?"],
+        [
+          { ...disconnected, localPort: 1234 },
+          "local_not_running",
+          "Offline",
+          "Is Zotero open? (port 1234)",
+        ],
+        [localApiDisabled, "local_api_disabled", "API disabled", null],
+        [
+          { ...disconnected, localStatus: "available" },
+          "local_error",
+          "Offline",
+          null,
+        ],
+        [
+          { ...disconnected, localEnabled: false },
+          webEnabled ? "web_unconfigured" : "disabled_all",
+          webEnabled ? "Offline" : "Disabled",
+          null,
+        ],
+      ] as const) {
+        const state = formatZoteroConnectionState({ ...probe, webEnabled });
+        expect(state).toMatchObject({
+          kind,
+          compactLabel,
+          sidebarHint,
+          showWebApiKeyButton: webEnabled,
+        });
+        expect(state.settingsHint?.includes("Web API")).toBe(webEnabled);
+        expect(state.dialogDescription.includes("Web API")).toBe(webEnabled);
+      }
+    }
+    expect(
+      formatZoteroConnectionState({ ...disconnected, extensionEnabled: false }),
+    ).toMatchObject({ sidebarHint: null, showWebApiKeyButton: false });
 
     expect(
       formatZoteroSyncToast("references.bib", {

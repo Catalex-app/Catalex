@@ -77,7 +77,7 @@ import {
   findProjectCitationForZoteroItem,
   formatAuthorsShort,
   formatZoteroScopeSummary,
-  formatZoteroSourceLabel,
+  formatZoteroConnectionState,
   formatZoteroSyncToast,
   resolveZoteroItemOpenTarget,
   zoteroPdfAnnotationUrl,
@@ -197,7 +197,8 @@ export function ZoteroDialog({
   const activeFileId = useDocumentStore((s) => s.activeFileId);
 
   const effectiveOriginFileId = originFileId ?? activeFileId;
-  const enabled = Boolean(status?.extensionEnabled && projectConfig?.enabled);
+  const enabled =
+    status?.extensionEnabled !== false && Boolean(projectConfig?.enabled);
   const projectRole = useDocumentStore((s) => s.projectRole);
   const connected = Boolean(status?.connected);
   const duplicateBehavior = projectConfig?.duplicateBehavior ?? "skip";
@@ -229,7 +230,10 @@ export function ZoteroDialog({
       formatZoteroScopeSummary(projectConfig?.scope, libraries, collections),
     [projectConfig?.scope, libraries, collections],
   );
-  const sourceLabel = useMemo(() => formatZoteroSourceLabel(status), [status]);
+  const connectionState = formatZoteroConnectionState(status, {
+    isLoading: isLoadingStatus,
+  });
+  const { sourceLabel } = connectionState;
   const activeTexContent = useMemo(() => {
     const active = files.find((file) => file.id === effectiveOriginFileId);
     if (
@@ -1075,14 +1079,10 @@ export function ZoteroDialog({
             </div>
             <div className="space-y-1">
               <h2 className="font-semibold text-foreground text-sm">
-                {status?.localStatus === "local_api_disabled"
-                  ? "Local API disabled"
-                  : "Zotero not running"}
+                {connectionState.dialogTitle}
               </h2>
               <p className="text-muted-foreground text-xs">
-                {status?.localStatus === "local_api_disabled"
-                  ? "Enable Local API in Zotero → Settings → Advanced."
-                  : "Open Zotero Desktop or add a Web API key."}
+                {connectionState.dialogDescription}
               </p>
             </div>
             <div className="flex items-center gap-2 pt-1">
@@ -1099,17 +1099,19 @@ export function ZoteroDialog({
                 />
                 Retry
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  onOpenChange(false);
-                  onOpenApiKeyDialog();
-                }}
-              >
-                Web API key
-              </Button>
+              {connectionState.showWebApiKeyButton && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onOpenApiKeyDialog();
+                  }}
+                >
+                  Web API key
+                </Button>
+              )}
             </div>
           </div>
         ) : (

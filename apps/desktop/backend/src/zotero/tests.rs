@@ -14,6 +14,51 @@ use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[test]
+fn disconnected_errors_respect_connector_settings() {
+    let mut status = ZoteroStatus {
+        extension_enabled: true,
+        connected: false,
+        active_transport: ZoteroTransport::None,
+        local_available: false,
+        local_status: ZoteroLocalStatus::NotRunning,
+        bbt_available: false,
+        web_configured: false,
+        web_username: None,
+        web_user_id: None,
+        local_enabled: true,
+        bbt_enabled: true,
+        web_enabled: true,
+        local_port: 23120,
+        local_endpoint: String::new(),
+        bbt_endpoint: String::new(),
+        web_endpoint: String::new(),
+    };
+    let offline = "Zotero is not connected. Is Zotero Desktop open?";
+    let disabled = "Zotero Local API is disabled. Enable it in Zotero Settings -> Advanced.";
+    assert_eq!(
+        status.connection_error(false),
+        "Zotero is not connected. Is Zotero Desktop open? Start Zotero Desktop or save a Web API key.");
+    assert_eq!(status.connection_error(true), offline);
+    status.web_enabled = false;
+    assert_eq!(status.connection_error(false), offline);
+    status.local_status = ZoteroLocalStatus::LocalApiDisabled;
+    assert_eq!(status.connection_error(false), disabled);
+    status.web_enabled = true;
+    assert_eq!(status.connection_error(true), disabled);
+    assert_eq!(
+        status.connection_error(false),
+        "Zotero Local API is disabled (enable it in Zotero Settings -> Advanced) and no Web API key is configured.");
+    status.local_enabled = false;
+    assert!(status.connection_error(false).contains("Web API key required"));
+    assert!(!status.connection_error(true).contains("Web API"));
+    status.web_enabled = false;
+    assert_eq!(
+        status.connection_error(false),
+        "All Zotero connectors are disabled in Catalex settings."
+    );
+}
+
 #[derive(Clone, Default)]
 struct MockZoteroServerState {
     local_status_override: Arc<Mutex<Option<StatusCode>>>,

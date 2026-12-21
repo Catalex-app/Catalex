@@ -28,9 +28,8 @@ import {
 } from "@/lib/keyboard-shortcuts";
 import { cn } from "@/lib/utils";
 import {
-  formatZoteroConnectorsCompact,
+  formatZoteroConnectionState,
   formatZoteroScopeSummary,
-  formatZoteroSourceLabel,
 } from "@/lib/zotero-scope";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useZoteroStore } from "@/stores/zotero-store";
@@ -77,10 +76,12 @@ export function ZoteroPanel({
       ),
     [shortcutOverrides],
   );
-  const connectionLabel = useMemo(
-    () => formatZoteroConnectorsCompact(status),
-    [status],
-  );
+  const state = formatZoteroConnectionState(status, {
+    isLoading: isLoadingStatus,
+  });
+  const sourceTitle = connected
+    ? state.sourceLabel
+    : (state.sidebarHint ?? (state.dialogDescription || state.overviewLabel));
 
   const handleRetry = async () => {
     const nextStatus = await refreshStatus();
@@ -139,13 +140,20 @@ export function ZoteroPanel({
               </SidebarRowIcon>
               <span
                 className="min-w-0 flex-1 truncate text-xs"
-                title={formatZoteroSourceLabel(status)}
+                title={sourceTitle}
+                role="group"
+                aria-label={`Source · ${state.compactLabel}${state.sidebarHint ? `, ${state.sidebarHint}` : ""}`}
               >
                 <span className="text-foreground">Source</span>
                 <span className="text-muted-foreground">
                   {" "}
-                  · {connectionLabel}
+                  · {state.compactLabel}
                 </span>
+                {!connected && state.sidebarHint && (
+                  <span className="block truncate text-[10px] text-muted-foreground leading-3">
+                    {state.sidebarHint}
+                  </span>
+                )}
               </span>
               {!connected && (
                 <Hint content="Retry connection">

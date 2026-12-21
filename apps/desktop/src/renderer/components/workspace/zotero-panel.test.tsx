@@ -471,7 +471,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     const sourceRow = container.querySelector("[data-zotero-connection-row]");
     const linkIconSvg = sourceRow?.querySelector("[data-sidebar-row-icon] svg");
     expect(linkIconSvg?.getAttribute("class")).toContain("lucide-link-2");
-    const sourceLabelEl = sourceRow?.querySelector("span[title]");
+    const sourceLabelEl = sourceRow?.querySelector<HTMLElement>("span[title]");
     expect(sourceLabelEl?.getAttribute("title")).toBe("Local · Zotero + BBT");
     expect(sourceLabelEl?.children[0]?.textContent).toBe("Source");
     expect(sourceLabelEl?.children[0]?.className).toContain("text-foreground");
@@ -522,6 +522,8 @@ describe("ZoteroPanel & ZoteroDialog", () => {
       container.querySelector("[data-zotero-connection-row]")?.textContent,
     ).toContain("Source · Web");
 
+    expect(sourceRow?.textContent).not.toContain("Is Zotero open?");
+
     // Switch to ON + disconnected (local_api_disabled): keeps all 4 rows,
     // grays out Scope & Cite & browse, shows inline Retry + Manage on Row 4.
     await act(async () => {
@@ -548,6 +550,8 @@ describe("ZoteroPanel & ZoteroDialog", () => {
       container.querySelector('button[aria-label="Retry Zotero connection"]'),
     ).not.toBeNull();
 
+    expect(sourceRow?.textContent).not.toContain("Is Zotero open?");
+
     // Switch to offline disconnected -> Row 4 updates cleanly to "Source · Offline"
     await act(async () => {
       useZoteroStore.setState({
@@ -564,6 +568,32 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(
       container.querySelector("[data-zotero-connection-row]")?.textContent,
     ).toContain("Source · Offline");
+
+    expect(sourceRow?.textContent).toContain("Is Zotero open?");
+    expect(sourceLabelEl?.children[2]?.className).toContain("truncate");
+    const offline = useZoteroStore.getState().status!;
+    act(() =>
+      useZoteroStore.setState({
+        status: { ...offline, webEnabled: false, localPort: 1234 },
+      }),
+    );
+    expect(sourceLabelEl?.title).toBe("Is Zotero open? (port 1234)");
+    act(() =>
+      useZoteroStore.setState({
+        status: { ...offline, localEnabled: false, webEnabled: false },
+      }),
+    );
+    expect(sourceRow?.textContent).toContain("Source · Disabled");
+    expect(sourceRow?.textContent).not.toContain("Is Zotero open?");
+    act(() => {
+      useZoteroStore.setState({ status: null });
+      useZoteroStore.setState({ isLoadingStatus: true });
+    });
+    expect(sourceRow?.textContent).toContain("Source · Checking…");
+    expect(sourceRow?.textContent).not.toContain("Is Zotero open?");
+    act(() =>
+      useZoteroStore.setState({ status: offline, isLoadingStatus: false }),
+    );
 
     const manageBtnDisconnected = Array.from(
       container.querySelectorAll("button"),
@@ -2640,6 +2670,83 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     );
   });
 
+  it.each([
+    "disabled",
+    "sessions",
+  ])("releases the Zotero resize handle on %s", async (reason) => {
+    vi.mocked(invoke).mockResolvedValue([]);
+    await act(async () =>
+      root.render(<Sidebar disableInteractiveIntegrations />),
+    );
+    const section = container.querySelector<HTMLElement>(
+      '[data-sidebar-section="zotero"]',
+    )!;
+    await act(async () =>
+      section
+        .querySelector<HTMLButtonElement>("[data-sidebar-toggle]")!
+        .click(),
+    );
+    const handle = section.querySelector<HTMLElement>(".cursor-row-resize")!;
+    handle.setPointerCapture = vi.fn();
+    handle.hasPointerCapture = () => true;
+    handle.releasePointerCapture = vi.fn();
+    const remove = vi.spyOn(window, "removeEventListener");
+    const { cursor, userSelect } = document.body.style;
+    try {
+      act(() => {
+        handle.dispatchEvent(
+          Object.assign(
+            new MouseEvent("pointerdown", { bubbles: true, clientY: 200 }),
+            { pointerId: 7 },
+          ),
+        );
+      });
+      expect(handle.setPointerCapture).toHaveBeenCalledWith(7);
+      expect(document.body.style.cursor).toBe("row-resize");
+      expect(section.style.transitionDuration).toBe("0ms");
+      act(() => {
+        window.dispatchEvent(
+          Object.assign(new MouseEvent("pointermove", { clientY: 180 }), {
+            pointerId: 7,
+          }),
+        );
+      });
+      expect(section.style.height).toBe("192px");
+      if (reason === "disabled") {
+        await act(async () =>
+          useZoteroStore.setState({
+            status: { ...CONNECTED_STATUS, extensionEnabled: false },
+          }),
+        );
+        expect(section.isConnected).toBe(false);
+      } else {
+        await act(async () =>
+          root.render(
+            <Sidebar
+              sessionPanel={<div />}
+              contentMode="sessions"
+              disableInteractiveIntegrations
+            />,
+          ),
+        );
+        expect(section.hasAttribute("inert")).toBe(true);
+        expect(section.style.height).toBe("0px");
+      }
+      expect(handle.releasePointerCapture).toHaveBeenCalledWith(7);
+      for (const name of ["pointermove", "pointerup", "pointercancel"]) {
+        expect(remove).toHaveBeenCalledWith(name, expect.any(Function));
+      }
+      expect(document.body.style.cursor).toBe(cursor);
+      expect(document.body.style.userSelect).toBe(userSelect);
+      expect(
+        container.querySelector<HTMLElement>('[data-sidebar-section="files"]')
+          ?.style.transitionDuration,
+      ).toBe("180ms");
+    } finally {
+      remove.mockRestore();
+    }
+  });
+
   it("closes Zotero, hides its section and ignores quick cite while the extension is off", async () => {
     useZoteroStore.setState({
       status: CONNECTED_STATUS,
@@ -2695,6 +2802,42 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(section()).not.toBeNull();
     await act(quickCite);
     expect(dialog()).not.toBeNull();
+  });
+
+  it("clears the sidebar API key dialog when the extension is removed", async () => {
+    const offline: ZoteroStatus = {
+      ...CONNECTED_STATUS,
+      connected: false,
+      activeTransport: "none",
+      localAvailable: false,
+      localStatus: "not_running",
+      bbtAvailable: false,
+    };
+    useZoteroStore.setState({
+      status: offline,
+      projectConfig: makeConfig({ enabled: true }),
+    });
+    await act(async () =>
+      root.render(<Sidebar disableInteractiveIntegrations />),
+    );
+    await act(async () => {
+      expect(runExtensionAction("zotero-quick-cite")).toBe(true);
+    });
+    const keyButton = Array.from(document.body.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Web API key",
+    );
+    await act(async () => keyButton!.click());
+    expect(
+      document.body.querySelector('input[aria-label="Zotero API Key"]'),
+    ).not.toBeNull();
+    await act(async () =>
+      useZoteroStore.setState({
+        status: { ...offline, extensionEnabled: false },
+      }),
+    );
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => useZoteroStore.setState({ status: offline }));
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it("wires Sidebar 4-row Zotero section, Manage button, and Cmd+Shift+K to Settings and the unified 2-tab ZoteroDialog", async () => {
@@ -3062,6 +3205,42 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     ).find((btn) => btn.textContent?.trim() === "Web API key");
     expect(dialogWebKey).toBeDefined();
     expect(dialogWebKey?.getAttribute("data-size")).toBe("sm");
+
+    expect(document.body.textContent).toContain("Is Zotero open?");
+    for (const [patch, title] of [
+      [{ localPort: 1234 }, "Is Zotero open?"],
+      [{ localStatus: "local_api_disabled" }, "Local API disabled"],
+      [{ localEnabled: false }, "Zotero connectors disabled"],
+      [{ localStatus: "available" }, "Could not reach Zotero"],
+    ] as const) {
+      act(() =>
+        useZoteroStore.setState({
+          status: { ...disconnectedStatus, webEnabled: false, ...patch },
+        }),
+      );
+      expect(document.body.textContent).toContain(title);
+      expect(document.body.textContent).not.toContain("Web API");
+      if ("localPort" in patch)
+        expect(document.body.textContent).toContain("port 1234");
+    }
+    act(() =>
+      useZoteroStore.setState({
+        status: { ...disconnectedStatus, localEnabled: false },
+      }),
+    );
+    expect(document.body.textContent).toContain("Web API key required");
+    act(() => {
+      useZoteroStore.setState({ status: null });
+      useZoteroStore.setState({ isLoadingStatus: true });
+    });
+    expect(document.body.textContent).toContain("Checking…");
+    expect(document.body.textContent).not.toContain("Web API key");
+    act(() =>
+      useZoteroStore.setState({
+        status: disconnectedStatus,
+        isLoadingStatus: false,
+      }),
+    );
 
     await act(async () => {
       dialogRetry?.click();

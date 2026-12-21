@@ -83,6 +83,29 @@ pub struct ZoteroStatus {
     pub web_endpoint: String,
 }
 
+impl ZoteroStatus {
+    fn connection_error(&self, local_only: bool) -> &'static str {
+        if !self.local_enabled {
+            return if local_only {
+                "Zotero Local API is disabled in Catalex settings."
+            } else if self.web_enabled {
+                "Zotero Web API key required. Save a Web API key or enable Local API in Catalex settings."
+            } else {
+                "All Zotero connectors are disabled in Catalex settings."
+            };
+        }
+        match (self.local_status, self.web_enabled && !local_only) {
+            (ZoteroLocalStatus::LocalApiDisabled, false) =>
+                "Zotero Local API is disabled. Enable it in Zotero Settings -> Advanced.",
+            (ZoteroLocalStatus::LocalApiDisabled, true) =>
+                "Zotero Local API is disabled (enable it in Zotero Settings -> Advanced) and no Web API key is configured.",
+            (_, false) => "Zotero is not connected. Is Zotero Desktop open?",
+            (_, true) =>
+                "Zotero is not connected. Is Zotero Desktop open? Start Zotero Desktop or save a Web API key.",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ZoteroConnectorSettingsPatch {
@@ -1342,33 +1365,7 @@ impl ZoteroService {
         }
         match transport {
             Some(t) => Ok((status, t)),
-            None => {
-                if local_only {
-                    if !status.local_enabled {
-                        Err("Zotero Local API is disabled in Catalex settings.".into())
-                    } else {
-                        match status.local_status {
-                            ZoteroLocalStatus::LocalApiDisabled => Err(
-                                "Zotero Local API is disabled. Enable it in Zotero Settings -> Advanced.".into(),
-                            ),
-                            _ => Err("Zotero Desktop is not running locally.".into()),
-                        }
-                    }
-                } else if !status.local_enabled && !status.web_enabled {
-                    Err("All Zotero connectors are disabled in Catalex settings.".into())
-                } else if !status.local_enabled {
-                    Err("Zotero Local API is disabled in Catalex settings and Web API is unavailable.".into())
-                } else {
-                    match status.local_status {
-                        ZoteroLocalStatus::LocalApiDisabled => Err(
-                            "Zotero Local API is disabled (enable it in Zotero Settings -> Advanced) and no Web API key is configured.".into(),
-                        ),
-                        _ => Err(
-                            "Zotero is not connected. Start Zotero Desktop or save a Web API key.".into(),
-                        ),
-                    }
-                }
-            }
+            None => Err(status.connection_error(local_only).into()),
         }
     }
 
@@ -3247,21 +3244,21 @@ fn run_zotero_get_item(call: ToolCall) -> ToolFuture {
 pub(crate) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "zotero_browse",
-        description: "Zotero status, scope, libraries, collections, tags.",
+        description: "Scope, collections, tags, optional targetBibPath.",
         input: zotero_browse_input,
         waits_on_app: true,
         run: run_zotero_browse,
     },
     ToolDef {
         name: "zotero_search",
-        description: "Search Zotero (project scope, or \"all\").",
+        description: "Search project scope or all Zotero.",
         input: zotero_search_input,
         waits_on_app: true,
         run: run_zotero_search,
     },
     ToolDef {
         name: "zotero_get_item",
-        description: "Get 1-10 items: abstract, notes, highlights, BibTeX.",
+        description: "Get 1-10 items with BibTeX, abstracts, notes and highlights.",
         input: zotero_get_item_input,
         waits_on_app: true,
         run: run_zotero_get_item,

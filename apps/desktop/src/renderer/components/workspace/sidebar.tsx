@@ -24,12 +24,14 @@ import { Hint } from "@/components/ui/tooltip";
 import { OverlappingIcon } from "@/components/ui/overlapping-icon";
 import {
   SidebarSectionFrame,
-  allocateSidebarSectionHeights,
   CollapsibleSectionBody,
-  sidebarSectionBaseHeight,
-  SIDEBAR_SECTION_HEADER_HEIGHT,
+  SIDEBAR_SECTION_TRANSITION_MS,
+  useKeyedSidebarSections,
 } from "./sidebar-layout";
-export { CollapsibleSectionBody } from "./sidebar-layout";
+export {
+  CollapsibleSectionBody,
+  useBottomSectionResize,
+} from "./sidebar-layout";
 import {
   SidebarSectionAction,
   SidebarSectionBody,
@@ -85,12 +87,10 @@ import {
   ActivityIcon,
   SettingsIcon,
   SidebarIcon,
-  LibraryIcon,
   GitMergeIcon,
   BotMessageSquareIcon,
 } from "lucide-react";
 import { invoke } from "@/lib/desktop/core";
-import { isDesktop } from "@/lib/desktop/bridge";
 import {
   DndContext,
   DragOverlay,
@@ -121,14 +121,8 @@ import {
   indexOutlinePositions,
   findCurrentOutlineLine,
 } from "@/lib/document-outline";
-import {
-  ZoteroApiKeyDialog,
-  ZoteroPanel,
-} from "@/components/workspace/zotero-panel";
-import {
-  ZoteroDialog,
-  type ZoteroDialogTab,
-} from "@/components/workspace/zotero-dialog";
+import { useSidebarExtensions } from "@/lib/extensions/sidebar-sections";
+import type { BuiltinExtensionId } from "../../../builtin-extensions";
 import { SessionListPanel } from "@/components/agent-chat/session-list-panel";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
@@ -173,7 +167,6 @@ import { open as openDialog } from "@/lib/desktop/dialog";
 import { getCurrentWebview } from "@/lib/desktop/webview";
 import { createLogger } from "@/lib/debug/logger";
 import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
-import { useZoteroStore } from "@/stores/zotero-store";
 import {
   GIT_STATS_REFRESH_EVENT,
   normalizeGitPath,
@@ -192,12 +185,6 @@ import {
 import { ExternalAppSelector } from "./external-app-selector";
 
 const log = createLogger("sidebar");
-const MIN_BOTTOM_SECTION_HEIGHT = 56;
-const MAX_BOTTOM_SECTION_HEIGHT = 720;
-const MIN_PRIMARY_SECTION_HEIGHT = 64;
-const DEFAULT_ZOTERO_BODY_HEIGHT = 140;
-const DEFAULT_SYSTEM_PROMPTS_BODY_HEIGHT = 72;
-const SIDEBAR_SECTION_TRANSITION_MS = 180;
 const SKIP_FILE_MOVE_CONFIRMATION_STORAGE_KEY =
   "catalex.skipFileMoveConfirmation";
 const DROP_TARGET_HIGHLIGHT_CLASS =
@@ -208,7 +195,7 @@ const HANDWRITTEN_CJK_CAT_FONT = `"Hannotate SC", "Xingkai SC", "Kaiti SC", "STK
 const HANDWRITTEN_CJK_BOLD_SHADOW =
   "0.45px 0 currentColor, -0.45px 0 currentColor, 0 0.45px currentColor, 0 -0.45px currentColor";
 
-function openSettingsWindow(section?: "about" | "zotero") {
+function openSettingsWindow(section?: "about" | BuiltinExtensionId) {
   invoke("open_settings_window", section ? { section } : undefined).catch(
     (error) => {
       log.error("Failed to open settings window", { error: String(error) });
@@ -563,98 +550,6 @@ function FileStatus({
   );
 }
 
-function clampSectionHeight(height: number) {
-  return Math.max(
-    MIN_BOTTOM_SECTION_HEIGHT,
-    Math.min(MAX_BOTTOM_SECTION_HEIGHT, height),
-  );
-}
-
-function getDefaultOpenedSectionHeight(
-  stackHeight: number,
-  collapsedPanelCount: number,
-) {
-  return clampSectionHeight(
-    0.5 *
-      Math.max(
-        0,
-        stackHeight - SIDEBAR_SECTION_HEADER_HEIGHT * collapsedPanelCount,
-      ),
-  );
-}
-
-export function useBottomSectionResize(
-  initialHeight: number,
-  getBounds?: () => { min?: number; max?: number },
-  onResizingChange?: (isResizing: boolean) => void,
-) {
-  const clampHeight = useCallback(
-    (nextHeight: number) => {
-      const bounds = getBounds?.();
-      const min = bounds?.min ?? MIN_BOTTOM_SECTION_HEIGHT;
-      const max = Math.max(min, bounds?.max ?? MAX_BOTTOM_SECTION_HEIGHT);
-      return Math.max(min, Math.min(max, nextHeight));
-    },
-    [getBounds],
-  );
-
-  const [height, setRawHeight] = useState(() =>
-    clampSectionHeight(initialHeight),
-  );
-
-  const setHeight = useCallback(
-    (nextHeight: number) => {
-      setRawHeight(clampHeight(nextHeight));
-    },
-    [clampHeight],
-  );
-
-  const startResize = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      const startY = event.clientY;
-      const startHeight = height;
-      const pointerId = event.pointerId;
-      const handle = event.currentTarget;
-      const previousUserSelect = document.body.style.userSelect;
-      const previousCursor = document.body.style.cursor;
-
-      handle.setPointerCapture?.(pointerId);
-      document.body.style.userSelect = "none";
-      document.body.style.cursor = "row-resize";
-      onResizingChange?.(true);
-
-      const handlePointerMove = (moveEvent: PointerEvent) => {
-        const delta = startY - moveEvent.clientY;
-        setHeight(startHeight + delta);
-      };
-
-      const stopDragging = () => {
-        handle.releasePointerCapture?.(pointerId);
-        document.body.style.userSelect = previousUserSelect;
-        document.body.style.cursor = previousCursor;
-        onResizingChange?.(false);
-        window.removeEventListener("pointermove", handlePointerMove);
-        window.removeEventListener("pointerup", stopDragging);
-        window.removeEventListener("pointercancel", stopDragging);
-      };
-
-      window.addEventListener("pointermove", handlePointerMove);
-      window.addEventListener("pointerup", stopDragging);
-      window.addEventListener("pointercancel", stopDragging);
-    },
-    [height, onResizingChange],
-  );
-
-  return {
-    height,
-    startResize,
-    setHeight,
-  };
-}
-
 function SystemPromptsSection({
   isCollapsed,
   onToggle,
@@ -865,8 +760,6 @@ function SidebarDefault({
   sessionPanel,
   disableInteractiveIntegrations = false,
 }: SidebarProps) {
-  const filesModeStackRef = useRef<HTMLDivElement>(null);
-  const filesModePanelHeightsInitializedRef = useRef(false);
   const files = useDocumentStore((s) => s.files);
   const proposedChanges = useProposedChangesStore((s) => s.changes);
   const pendingReviewFilePaths = useMemo(
@@ -911,315 +804,25 @@ function SidebarDefault({
       ),
     [commentFiles, commentsLoaded],
   );
-  const zoteroStatus = useZoteroStore((s) => s.status);
-  const zoteroProjectConfig = useZoteroStore((s) => s.projectConfig);
-  const zoteroExtensionEnabled = zoteroStatus?.extensionEnabled ?? true;
-  const zoteroEnabled = Boolean(zoteroProjectConfig?.enabled);
-  const zoteroConnected = Boolean(zoteroStatus?.connected);
-  const zoteroInitForProject = useZoteroStore((s) => s.initForProject);
-  const [zoteroDialogOpen, setZoteroDialogOpen] = useState(false);
-  const [zoteroDialogTab, setZoteroDialogTab] =
-    useState<ZoteroDialogTab>("cite");
-  const [zoteroApiKeyDialogOpen, setZoteroApiKeyDialogOpen] = useState(false);
-  const [filesStackHeight, setFilesStackHeight] = useState(0);
-
-  useEffect(() => {
-    if (!isDesktop() || disableInteractiveIntegrations) return;
-    void zoteroInitForProject(projectRoot);
-  }, [disableInteractiveIntegrations, projectRoot, zoteroInitForProject]);
-  const [isFilesCollapsed, setIsFilesCollapsed] = useState(false);
-  const [isSessionsCollapsed, setIsSessionsCollapsed] = useState(false);
-  const [isSystemPromptsCollapsed, setIsSystemPromptsCollapsed] =
-    useState(true);
-  const [isFilesOutlineCollapsed, setIsFilesOutlineCollapsed] = useState(false);
-  const [isWorkspaceOutlineCollapsed, setIsWorkspaceOutlineCollapsed] =
-    useState(true);
-  const [isZoteroCollapsed, setIsZoteroCollapsed] = useState(true);
-  const [isSectionResizing, setIsSectionResizing] = useState(false);
   const showSessionsMode = Boolean(sessionPanel);
   const isSessionsModeActive = showSessionsMode && contentMode === "sessions";
-  const isOutlineCollapsed = isSessionsModeActive
-    ? isWorkspaceOutlineCollapsed
-    : isFilesOutlineCollapsed;
-  const setIsOutlineCollapsed = isSessionsModeActive
-    ? setIsWorkspaceOutlineCollapsed
-    : setIsFilesOutlineCollapsed;
-  const suppressSessionsSection = !isSessionsModeActive;
-  const suppressFilesModeSections = isSessionsModeActive;
-  const suppressZoteroSection =
-    suppressFilesModeSections || !zoteroExtensionEnabled;
-  const suppressSystemPromptsSection = assistantMode === "artisan";
-  const layoutSessionsCollapsed =
-    suppressSessionsSection || isSessionsCollapsed;
-  const layoutOutlineCollapsed = isOutlineCollapsed;
-  const layoutZoteroCollapsed = suppressZoteroSection || isZoteroCollapsed;
-  const layoutSystemPromptsCollapsed =
-    suppressSystemPromptsSection || isSystemPromptsCollapsed;
-
-  useEffect(() => {
-    if (zoteroExtensionEnabled) return;
-    setZoteroDialogOpen(false);
-    setZoteroApiKeyDialogOpen(false);
-    if (
-      isFilesCollapsed &&
-      layoutOutlineCollapsed &&
-      layoutSystemPromptsCollapsed
-    ) {
-      setIsFilesCollapsed(false);
-    }
-  }, [
-    zoteroExtensionEnabled,
-    isFilesCollapsed,
-    layoutOutlineCollapsed,
-    layoutSystemPromptsCollapsed,
-  ]);
-
-  const getFilesModeStackHeight = useCallback(
-    () => filesModeStackRef.current?.clientHeight ?? filesStackHeight,
-    [filesStackHeight],
-  );
-
-  useEffect(() => {
-    const stack = filesModeStackRef.current;
-    if (!stack) return;
-    const update = () => setFilesStackHeight(stack.clientHeight);
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(stack);
-    return () => observer.disconnect();
-  }, []);
-
-  const { height: filesHeight, startResize: startFilesResize } =
-    useBottomSectionResize(220, undefined, setIsSectionResizing);
-
-  const filesModePanelOrder = useMemo(
-    () => [
-      { key: "files", collapsed: isFilesCollapsed },
-      { key: "outline", collapsed: layoutOutlineCollapsed },
-      ...(zoteroExtensionEnabled
-        ? [{ key: "zotero", collapsed: layoutZoteroCollapsed }]
-        : []),
-      ...(suppressSystemPromptsSection
-        ? []
-        : [
-            {
-              key: "system-prompts",
-              collapsed: layoutSystemPromptsCollapsed,
-            },
-          ]),
-    ],
-    [
-      isFilesCollapsed,
-      layoutOutlineCollapsed,
-      layoutSystemPromptsCollapsed,
-      layoutZoteroCollapsed,
-      suppressSystemPromptsSection,
-      zoteroExtensionEnabled,
-    ],
-  );
-  const filesModePanelHeaderCount = filesModePanelOrder.length;
-  const displayedPanelOrder = useMemo(
-    () => [
-      ...(showSessionsMode
-        ? [{ key: "sessions", collapsed: layoutSessionsCollapsed }]
-        : []),
-      ...filesModePanelOrder,
-    ],
-    [filesModePanelOrder, layoutSessionsCollapsed, showSessionsMode],
-  );
-  const firstOpenPanelKey = useMemo(
-    () => displayedPanelOrder.find((panel) => !panel.collapsed)?.key ?? null,
-    [displayedPanelOrder],
-  );
-
-  const getFilesModeDefaultPanelHeight = useCallback(
-    () =>
-      getDefaultOpenedSectionHeight(
-        getFilesModeStackHeight(),
-        filesModePanelOrder.filter((panel) => panel.collapsed).length,
-      ),
-    [filesModePanelOrder, getFilesModeStackHeight],
+  const extensions = useSidebarExtensions(
+    projectRoot,
+    !disableInteractiveIntegrations,
   );
   const {
-    height: outlineHeight,
-    startResize: startOutlineResize,
-    setHeight: setOutlineHeight,
-  } = useBottomSectionResize(
-    180,
-    () => {
-      const stackHeight = getFilesModeStackHeight();
-      if (!stackHeight) return {};
-      const maxHeight =
-        stackHeight -
-        SIDEBAR_SECTION_HEADER_HEIGHT * filesModePanelHeaderCount -
-        (layoutSystemPromptsCollapsed ? 0 : systemPromptsHeight) -
-        (layoutZoteroCollapsed ? 0 : zoteroHeight) -
-        (firstOpenPanelKey && firstOpenPanelKey !== "outline"
-          ? MIN_PRIMARY_SECTION_HEIGHT
-          : 0);
-      return {
-        min: MIN_BOTTOM_SECTION_HEIGHT,
-        max: maxHeight,
-      };
-    },
-    setIsSectionResizing,
+    ref: filesModeStackRef,
+    heights: sectionHeights,
+    closed,
+    primary,
+    transitionDuration: sectionTransitionDuration,
+    toggle,
+    onResize,
+  } = useKeyedSidebarSections(
+    extensions,
+    isSessionsModeActive,
+    assistantMode === "artisan",
   );
-  const {
-    height: zoteroHeight,
-    startResize: startZoteroResize,
-    setHeight: setZoteroHeight,
-  } = useBottomSectionResize(
-    DEFAULT_ZOTERO_BODY_HEIGHT,
-    () => {
-      const stackHeight = getFilesModeStackHeight();
-      if (!stackHeight) return {};
-      const maxHeight =
-        stackHeight -
-        SIDEBAR_SECTION_HEADER_HEIGHT * filesModePanelHeaderCount -
-        (layoutSystemPromptsCollapsed ? 0 : systemPromptsHeight) -
-        (layoutOutlineCollapsed ? 0 : outlineHeight) -
-        (firstOpenPanelKey && firstOpenPanelKey !== "zotero"
-          ? MIN_PRIMARY_SECTION_HEIGHT
-          : 0);
-      return {
-        min: MIN_BOTTOM_SECTION_HEIGHT,
-        max: maxHeight,
-      };
-    },
-    setIsSectionResizing,
-  );
-  const {
-    height: systemPromptsHeight,
-    startResize: startSystemPromptsResize,
-    setHeight: setSystemPromptsHeight,
-  } = useBottomSectionResize(
-    DEFAULT_SYSTEM_PROMPTS_BODY_HEIGHT,
-    () => {
-      const stackHeight = getFilesModeStackHeight();
-      if (!stackHeight) return {};
-      const maxHeight =
-        stackHeight -
-        SIDEBAR_SECTION_HEADER_HEIGHT * filesModePanelHeaderCount -
-        (layoutOutlineCollapsed ? 0 : outlineHeight) -
-        (layoutZoteroCollapsed ? 0 : zoteroHeight) -
-        (firstOpenPanelKey && firstOpenPanelKey !== "system-prompts"
-          ? MIN_PRIMARY_SECTION_HEIGHT
-          : 0);
-      return {
-        min: MIN_BOTTOM_SECTION_HEIGHT,
-        max: maxHeight,
-      };
-    },
-    setIsSectionResizing,
-  );
-
-  useEffect(() => {
-    if (filesModePanelHeightsInitializedRef.current) return;
-    const stack = filesModeStackRef.current;
-    if (!stack) return;
-
-    let rafId = 0;
-    const initializeHeights = () => {
-      if (filesModePanelHeightsInitializedRef.current) return;
-      const stackHeight = stack.clientHeight;
-      if (!stackHeight) return;
-      const defaultHeight = getFilesModeDefaultPanelHeight();
-      setOutlineHeight(defaultHeight);
-      filesModePanelHeightsInitializedRef.current = true;
-      observer.disconnect();
-    };
-
-    const scheduleInitialization = () => {
-      cancelAnimationFrame(rafId);
-      rafId = window.requestAnimationFrame(() => {
-        rafId = window.requestAnimationFrame(initializeHeights);
-      });
-    };
-
-    const observer = new ResizeObserver(() => {
-      scheduleInitialization();
-    });
-
-    observer.observe(stack);
-    scheduleInitialization();
-
-    return () => {
-      cancelAnimationFrame(rafId);
-      observer.disconnect();
-    };
-  }, [getFilesModeDefaultPanelHeight, setOutlineHeight]);
-
-  useEffect(() => {
-    if (isSectionResizing || !filesStackHeight) return;
-    const available =
-      filesStackHeight -
-      SIDEBAR_SECTION_HEADER_HEIGHT * filesModePanelHeaderCount -
-      (firstOpenPanelKey ? MIN_PRIMARY_SECTION_HEIGHT : 0);
-
-    const outlineActive =
-      !layoutOutlineCollapsed && firstOpenPanelKey !== "outline";
-    const zoteroActive =
-      !layoutZoteroCollapsed && firstOpenPanelKey !== "zotero";
-    const promptsActive =
-      !layoutSystemPromptsCollapsed && firstOpenPanelKey !== "system-prompts";
-
-    let nextOutline = outlineActive ? outlineHeight : 0;
-    let nextZotero = zoteroActive ? zoteroHeight : 0;
-    let nextPrompts = promptsActive ? systemPromptsHeight : 0;
-
-    let excess = nextOutline + nextZotero + nextPrompts - available;
-
-    // Trim the large flexible Outline panel first before squeezing compact panels.
-    if (excess > 0 && outlineActive) {
-      const cut = Math.min(
-        excess,
-        Math.max(0, nextOutline - MIN_BOTTOM_SECTION_HEIGHT),
-      );
-      nextOutline -= cut;
-      excess -= cut;
-    }
-    if (outlineActive && nextOutline !== outlineHeight) {
-      setOutlineHeight(nextOutline);
-      return;
-    }
-    if (excess > 0 && zoteroActive) {
-      const cut = Math.min(
-        excess,
-        Math.max(0, nextZotero - MIN_BOTTOM_SECTION_HEIGHT),
-      );
-      nextZotero -= cut;
-      excess -= cut;
-    }
-    if (zoteroActive && nextZotero !== zoteroHeight) {
-      setZoteroHeight(nextZotero);
-      return;
-    }
-    if (excess > 0 && promptsActive) {
-      const cut = Math.min(
-        excess,
-        Math.max(0, nextPrompts - MIN_BOTTOM_SECTION_HEIGHT),
-      );
-      nextPrompts -= cut;
-      excess -= cut;
-    }
-    if (promptsActive && nextPrompts !== systemPromptsHeight) {
-      setSystemPromptsHeight(nextPrompts);
-    }
-  }, [
-    filesModePanelHeaderCount,
-    filesStackHeight,
-    firstOpenPanelKey,
-    isSectionResizing,
-    layoutOutlineCollapsed,
-    layoutSystemPromptsCollapsed,
-    layoutZoteroCollapsed,
-    outlineHeight,
-    setOutlineHeight,
-    setSystemPromptsHeight,
-    setZoteroHeight,
-    systemPromptsHeight,
-    zoteroHeight,
-  ]);
 
   // Outline
   const activeOutlineIsMarkdown = Boolean(
@@ -1262,118 +865,6 @@ function SidebarDefault({
     },
     [activeFileContent, requestJumpToPosition, onOutlineNavigate],
   );
-
-  const expandedPanelCount = useMemo(
-    () => displayedPanelOrder.filter((panel) => !panel.collapsed).length,
-    [displayedPanelOrder],
-  );
-
-  const canCollapsePanel = useCallback(
-    (isCollapsed: boolean) => isCollapsed || expandedPanelCount > 1,
-    [expandedPanelCount],
-  );
-
-  const isFilesPrimary = firstOpenPanelKey === "files";
-  const isOutlinePrimary = firstOpenPanelKey === "outline";
-  const isZoteroPrimary = firstOpenPanelKey === "zotero";
-  const isSystemPromptsPrimary = firstOpenPanelKey === "system-prompts";
-  const sectionTransitionDuration = isSectionResizing
-    ? "0ms"
-    : `${SIDEBAR_SECTION_TRANSITION_MS}ms`;
-  const sectionHeights = useMemo(() => {
-    const stackHeight = getFilesModeStackHeight();
-    const visibleSessions = showSessionsMode && isSessionsModeActive;
-
-    const sessionsBaseHeight = visibleSessions
-      ? sidebarSectionBaseHeight(isSessionsCollapsed, true)
-      : 0;
-    const filesBaseHeight = sidebarSectionBaseHeight(
-      isFilesCollapsed,
-      isFilesPrimary,
-      filesHeight,
-    );
-    const outlineBaseHeight = isOutlineCollapsed
-      ? SIDEBAR_SECTION_HEADER_HEIGHT
-      : isOutlinePrimary
-        ? 0
-        : outlineHeight + SIDEBAR_SECTION_HEADER_HEIGHT;
-    const zoteroBaseHeight = suppressZoteroSection
-      ? 0
-      : isZoteroCollapsed
-        ? SIDEBAR_SECTION_HEADER_HEIGHT
-        : isZoteroPrimary
-          ? 0
-          : zoteroHeight + SIDEBAR_SECTION_HEADER_HEIGHT;
-    const systemPromptsBaseHeight = suppressSystemPromptsSection
-      ? 0
-      : isSystemPromptsCollapsed
-        ? SIDEBAR_SECTION_HEADER_HEIGHT
-        : isSystemPromptsPrimary
-          ? 0
-          : systemPromptsHeight + SIDEBAR_SECTION_HEADER_HEIGHT;
-
-    const primaryKey = firstOpenPanelKey;
-    const baseHeights: Record<string, number> = {
-      sessions: sessionsBaseHeight,
-      files: filesBaseHeight,
-      outline: outlineBaseHeight,
-      zotero: zoteroBaseHeight,
-      environment: 0,
-      "system-prompts": systemPromptsBaseHeight,
-    };
-
-    return allocateSidebarSectionHeights(stackHeight, primaryKey, baseHeights);
-  }, [
-    filesHeight,
-    firstOpenPanelKey,
-    getFilesModeStackHeight,
-    isFilesCollapsed,
-    isFilesPrimary,
-    isOutlineCollapsed,
-    isOutlinePrimary,
-    isSessionsCollapsed,
-    isSessionsModeActive,
-    isSystemPromptsCollapsed,
-    isSystemPromptsPrimary,
-    isZoteroCollapsed,
-    isZoteroPrimary,
-    outlineHeight,
-    showSessionsMode,
-    suppressSystemPromptsSection,
-    suppressZoteroSection,
-    systemPromptsHeight,
-    zoteroHeight,
-  ]);
-
-  const toggleFilesPanel = useCallback(() => {
-    setIsFilesCollapsed((value) => (canCollapsePanel(value) ? !value : value));
-  }, [canCollapsePanel]);
-
-  const toggleSessionsPanel = useCallback(() => {
-    setIsSessionsCollapsed((value) =>
-      canCollapsePanel(value) ? !value : value,
-    );
-  }, [canCollapsePanel]);
-
-  const toggleHandOffFilesPanel = useCallback(() => {
-    setIsFilesCollapsed((value) => (canCollapsePanel(value) ? !value : value));
-  }, [canCollapsePanel]);
-
-  const toggleOutlinePanel = useCallback(() => {
-    setIsOutlineCollapsed((value) =>
-      canCollapsePanel(value) ? !value : value,
-    );
-  }, [canCollapsePanel, setIsOutlineCollapsed]);
-
-  const toggleZoteroPanel = useCallback(() => {
-    setIsZoteroCollapsed((value) => (canCollapsePanel(value) ? !value : value));
-  }, [canCollapsePanel]);
-
-  const toggleSystemPromptsPanel = useCallback(() => {
-    setIsSystemPromptsCollapsed((value) =>
-      canCollapsePanel(value) ? !value : value,
-    );
-  }, [canCollapsePanel]);
 
   // ─── Render ───
 
@@ -1423,7 +914,7 @@ function SidebarDefault({
           {showSessionsMode ? (
             <SidebarSectionFrame
               section="sessions"
-              inert={suppressSessionsSection}
+              inert={!isSessionsModeActive}
               className="overflow-hidden border-sidebar-border"
               height={sectionHeights.sessions}
               transitionDuration={sectionTransitionDuration}
@@ -1431,48 +922,33 @@ function SidebarDefault({
               <SessionListPanel
                 className="h-full min-h-0 overflow-hidden"
                 collapsible
-                collapsed={isSessionsCollapsed}
-                onToggleCollapse={toggleSessionsPanel}
+                collapsed={closed.sessions}
+                onToggleCollapse={() => toggle("sessions")}
                 active={isSessionsModeActive}
               />
             </SidebarSectionFrame>
           ) : null}
 
-          <div
-            data-sidebar-section="files"
-            className={cn(
-              "relative min-h-0 transition-[height] ease-out",
-              "shrink-0",
-            )}
-            style={{
-              height: `${sectionHeights.files}px`,
-              transitionDuration: sectionTransitionDuration,
-            }}
+          <SidebarSectionFrame
+            section="files"
+            className="block"
+            height={sectionHeights.files}
+            transitionDuration={sectionTransitionDuration}
+            resizeLabel="Files"
+            onResize={onResize("files")}
           >
-            {!isFilesCollapsed && !isFilesPrimary ? (
-              <Hint content="Resize Files">
-                <div
-                  className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
-                  onPointerDown={startFilesResize}
-                />
-              </Hint>
-            ) : null}
             <EditableSidebarFiles
               collapsible
-              collapsed={isFilesCollapsed}
-              onToggleCollapse={
-                isSessionsModeActive
-                  ? toggleHandOffFilesPanel
-                  : toggleFilesPanel
-              }
+              collapsed={closed.files}
+              onToggleCollapse={() => toggle("files")}
               showTopBorder={isSessionsModeActive}
-              className={isFilesCollapsed ? undefined : "h-full"}
+              className={closed.files ? undefined : "h-full"}
               assistantMode={assistantMode}
               disableInteractiveIntegrations={disableInteractiveIntegrations}
               commentCountsByPath={commentCountsByPath}
               pendingReviewFilePaths={pendingReviewFilePaths}
             />
-          </div>
+          </SidebarSectionFrame>
 
           <SidebarSectionFrame
             section="outline"
@@ -1482,114 +958,74 @@ function SidebarDefault({
               "overflow-hidden",
               sectionHeights.outline > 0 && "border-sidebar-border border-t",
             )}
-            onResize={
-              !layoutOutlineCollapsed && !isOutlinePrimary
-                ? startOutlineResize
-                : undefined
-            }
+            onResize={onResize("outline")}
           >
             <SidebarOutline
               items={toc}
               documentKey={activeFileId}
               markdown={activeOutlineIsMarkdown}
               currentLine={currentOutlineLine}
-              collapsed={isOutlineCollapsed}
-              onToggle={toggleOutlinePanel}
+              collapsed={closed.outline}
+              onToggle={() => toggle("outline")}
               onNavigate={handleTocClick}
             />
           </SidebarSectionFrame>
 
-          {zoteroExtensionEnabled && (
-            <div
-              data-sidebar-section="zotero"
-              inert={suppressFilesModeSections}
-              className={cn(
-                "relative flex flex-col overflow-hidden transition-[height] ease-out",
-                sectionHeights.zotero > 0 && "border-sidebar-border border-t",
-                "shrink-0",
-              )}
-              style={{
-                height: `${sectionHeights.zotero}px`,
-                transitionDuration: sectionTransitionDuration,
-              }}
-            >
-              {!layoutZoteroCollapsed && !isZoteroPrimary && (
-                <Hint content="Resize Zotero">
-                  <div
-                    className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
-                    onPointerDown={startZoteroResize}
-                  />
-                </Hint>
-              )}
-              <SidebarSectionHeader
-                section="zotero"
-                title="Zotero"
-                label={isZoteroCollapsed ? "Expand Zotero" : "Collapse Zotero"}
-                icon={<LibraryIcon className="size-3.5" />}
-                indicator={
-                  !zoteroEnabled
-                    ? "inactive"
-                    : zoteroConnected
-                      ? "active"
-                      : "warning"
-                }
-                indicatorLabel={
-                  !zoteroEnabled
-                    ? "Zotero disabled"
-                    : zoteroConnected
-                      ? "Zotero connected"
-                      : "Zotero disconnected"
-                }
-                collapsed={isZoteroCollapsed}
-                onToggle={toggleZoteroPanel}
-              />
-              <CollapsibleSectionBody
-                expanded={!isZoteroCollapsed}
-                className="min-h-0 flex-1"
+          {extensions.map(
+            ({ key, title, Icon, Content, indicator, indicatorLabel }) => (
+              <SidebarSectionFrame
+                key={key}
+                section={key}
+                inert={isSessionsModeActive}
+                height={sectionHeights[key]}
+                transitionDuration={sectionTransitionDuration}
+                className={cn(
+                  "overflow-hidden",
+                  sectionHeights[key] > 0 && "border-sidebar-border border-t",
+                )}
+                resizeLabel={title}
+                onResize={onResize(key)}
               >
-                <div className="h-full min-h-0">
-                  <div className="h-full overflow-hidden">
-                    <ZoteroPanel
-                      onOpenDialog={(tab) => {
-                        setZoteroDialogTab(tab);
-                        setZoteroDialogOpen(true);
-                      }}
-                      onOpenSettings={() => openSettingsWindow("zotero")}
-                    />
+                <SidebarSectionHeader
+                  section={key}
+                  title={title}
+                  label={`${closed[key] ? "Expand" : "Collapse"} ${title}`}
+                  icon={<Icon className="size-3.5" />}
+                  indicator={indicator}
+                  indicatorLabel={indicatorLabel}
+                  collapsed={closed[key]}
+                  onToggle={() => toggle(key)}
+                />
+                <CollapsibleSectionBody
+                  expanded={!closed[key]}
+                  className="min-h-0 flex-1"
+                >
+                  <div className="h-full min-h-0">
+                    <div className="h-full overflow-hidden">
+                      <Content onOpenSettings={() => openSettingsWindow(key)} />
+                    </div>
                   </div>
-                </div>
-              </CollapsibleSectionBody>
-            </div>
+                </CollapsibleSectionBody>
+              </SidebarSectionFrame>
+            ),
           )}
 
-          {!suppressSystemPromptsSection && (
-            <div
-              data-sidebar-section="system-prompts"
-              inert={suppressSystemPromptsSection}
-              className={cn(
-                "relative overflow-hidden transition-[height] ease-out",
-                "shrink-0",
-              )}
-              style={{
-                height: `${sectionHeights["system-prompts"]}px`,
-                transitionDuration: sectionTransitionDuration,
-              }}
+          {assistantMode !== "artisan" && (
+            <SidebarSectionFrame
+              section="system-prompts"
+              className="block overflow-hidden"
+              height={sectionHeights["system-prompts"]}
+              transitionDuration={sectionTransitionDuration}
+              resizeLabel="System Prompts"
+              onResize={onResize("system-prompts")}
             >
-              {!layoutSystemPromptsCollapsed && !isSystemPromptsPrimary && (
-                <Hint content="Resize System Prompts">
-                  <div
-                    className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
-                    onPointerDown={startSystemPromptsResize}
-                  />
-                </Hint>
-              )}
               <SystemPromptsSection
-                isCollapsed={isSystemPromptsCollapsed}
-                onToggle={toggleSystemPromptsPanel}
-                fillAvailableSpace={isSystemPromptsPrimary}
+                isCollapsed={closed["system-prompts"]}
+                onToggle={() => toggle("system-prompts")}
+                fillAvailableSpace={primary === "system-prompts"}
                 showTopBorder={sectionHeights["system-prompts"] > 0}
               />
-            </div>
+            </SidebarSectionFrame>
           )}
         </div>
         <CommentVisibilitySection />
@@ -1597,18 +1033,6 @@ function SidebarDefault({
 
       {/* Footer */}
       <SidebarUtilityControls mode={assistantMode} />
-
-      <ZoteroDialog
-        open={zoteroDialogOpen}
-        activeTab={zoteroDialogTab}
-        onTabChange={setZoteroDialogTab}
-        onOpenChange={setZoteroDialogOpen}
-        onOpenApiKeyDialog={() => setZoteroApiKeyDialogOpen(true)}
-      />
-      <ZoteroApiKeyDialog
-        open={zoteroApiKeyDialogOpen}
-        onOpenChange={setZoteroApiKeyDialogOpen}
-      />
     </div>
   );
 }

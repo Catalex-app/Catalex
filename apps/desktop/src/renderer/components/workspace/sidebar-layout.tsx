@@ -3,6 +3,8 @@ import { SettingsSwitch } from "@/components/settings/settings-switch";
 import { Hint } from "@/components/ui/tooltip";
 import { useCollapsedSidebarBody } from "@/hooks/use-collapsed-sidebar-body";
 import {
+  useEffect,
+  useMemo,
   useLayoutEffect,
   useRef,
   useState,
@@ -377,6 +379,315 @@ export function CollapsibleSectionBody({
 
 export const SIDEBAR_SECTION_HEADER_HEIGHT = 32;
 
+const MIN_BOTTOM_SECTION_HEIGHT = 56;
+const MAX_BOTTOM_SECTION_HEIGHT = 720;
+const MIN_PRIMARY_SECTION_HEIGHT = 64;
+export const SIDEBAR_SECTION_TRANSITION_MS = 180;
+
+type BodyHeights = Record<string, number>;
+type CollapsedSections = Record<string, boolean>;
+type OptionalSection = { key: string; defaultBodyHeight: number };
+
+function clampSectionHeight(
+  height: number,
+  max = MAX_BOTTOM_SECTION_HEIGHT,
+  min = MIN_BOTTOM_SECTION_HEIGHT,
+) {
+  return Math.max(min, Math.min(max, height));
+}
+
+export function getDefaultOpenedSectionHeight(
+  stackHeight: number,
+  collapsedPanelCount: number,
+) {
+  return clampSectionHeight(
+    (stackHeight - SIDEBAR_SECTION_HEADER_HEIGHT * collapsedPanelCount) / 2,
+  );
+}
+
+// Sessions and Files share the stack but keep independent Outline toggles.
+// A suppressed optional section keeps its state and its slot in the Files
+// resize budget. An absent extension or Artisan's hidden prompts have no slot.
+export function sidebarSections(
+  optional: readonly OptionalSection[],
+  sessions: boolean,
+  artisan: boolean,
+) {
+  return [
+    { key: "sessions", suppressed: !sessions, defaultBodyHeight: 0 },
+    { key: "files", suppressed: false, defaultBodyHeight: 220 },
+    { key: "outline", suppressed: false, defaultBodyHeight: 180 },
+    ...optional.map(({ key, defaultBodyHeight }) => ({
+      key,
+      defaultBodyHeight,
+      suppressed: sessions,
+    })),
+    ...(artisan
+      ? []
+      : [{ key: "system-prompts", suppressed: false, defaultBodyHeight: 72 }]),
+  ].map((section) => ({
+    ...section,
+    collapseKey:
+      section.key === "outline" && sessions ? "sessions-outline" : section.key,
+  }));
+}
+
+type Sections = ReturnType<typeof sidebarSections>;
+
+function isCollapsed(key: string, collapsed: CollapsedSections) {
+  return collapsed[key] ?? !["sessions", "files", "outline"].includes(key);
+}
+
+function openSections(sections: Sections, collapsed: CollapsedSections) {
+  return sections.filter(
+    (section) =>
+      !section.suppressed && !isCollapsed(section.collapseKey, collapsed),
+  );
+}
+
+export function ensureOpenSection(
+  sections: Sections,
+  collapsed: CollapsedSections,
+) {
+  return openSections(sections, collapsed).length
+    ? collapsed
+    : { ...collapsed, files: false };
+}
+
+export function toggleSidebarSection(
+  sections: Sections,
+  previous: CollapsedSections,
+  key: string,
+) {
+  const collapsed = ensureOpenSection(sections, previous);
+  const section = sections.find((item) => item.key === key);
+  if (!section || section.suppressed) return collapsed;
+  const closed = isCollapsed(section.collapseKey, collapsed);
+  const canCollapsePanel = openSections(sections, collapsed).length > 1;
+  if (!closed && !canCollapsePanel) return collapsed;
+  return { ...collapsed, [section.collapseKey]: !closed };
+}
+
+export function sidebarLayout(
+  sections: Sections,
+  collapsed: CollapsedSections,
+  requested: BodyHeights,
+  stackHeight: number,
+) {
+  const effective = ensureOpenSection(sections, collapsed);
+  const open = openSections(sections, effective);
+  const primary = open[0].key;
+  const resizable = open.slice(1).map((section) => section.key);
+  const bodies: BodyHeights = {};
+  const base: BodyHeights = {};
+  const closed: CollapsedSections = {};
+  for (const section of sections) {
+    const { key, defaultBodyHeight, suppressed, collapseKey } = section;
+    bodies[key] = requested[key] ?? clampSectionHeight(defaultBodyHeight);
+    closed[key] = isCollapsed(collapseKey, effective);
+    base[key] = suppressed
+      ? 0
+      : sidebarSectionBaseHeight(closed[key], key === primary, bodies[key]);
+  }
+
+  // Files has its own 56–720px bounds below Sessions. Only the lower
+  // panels participate in neighbor bounds and ordered trimming.
+  const lower = sections.slice(2);
+  const visible = sections.filter((section) => !section.suppressed);
+  const available =
+    stackHeight - visible.length * SIDEBAR_SECTION_HEADER_HEIGHT;
+  const trimOrder = lower.filter((s) => resizable.includes(s.key));
+  const budget = available - MIN_PRIMARY_SECTION_HEIGHT;
+  function resize(key: string, height: number) {
+    if (!stackHeight || key === "files") return clampSectionHeight(height);
+    const neighbors = lower.reduce(
+      (sum, s) =>
+        s.key !== key && open.includes(s) ? sum + bodies[s.key] : sum,
+      0,
+    );
+    return clampSectionHeight(
+      height,
+      (key === primary ? available : budget) - neighbors,
+    );
+  }
+  function trim() {
+    if (!stackHeight) return requested;
+    let excess = trimOrder.reduce((sum, s) => sum + bodies[s.key], 0) - budget;
+    let next = requested;
+    for (const { key } of trimOrder) {
+      if (excess <= 0) break;
+      const cut = Math.min(excess, bodies[key] - MIN_BOTTOM_SECTION_HEIGHT);
+      if (cut > 0) {
+        if (next === requested) next = { ...requested };
+        next[key] = bodies[key] - cut;
+        excess -= cut;
+      }
+    }
+    return next;
+  }
+  return {
+    primary,
+    resizable,
+    bodies,
+    closed,
+    resize,
+    trim,
+    collapsedCount: visible.filter((s) => !open.includes(s)).length,
+    heights: allocateSidebarSectionHeights(stackHeight, primary, base),
+  };
+}
+
+type ResizeStart = React.PointerEvent<HTMLDivElement>;
+
+function useSectionDrag(
+  canResize: (key: string) => boolean,
+  onMove: (key: string, height: number) => void,
+  onResizingChange?: (active: boolean) => void,
+) {
+  const drag = useRef<{ key: string; stop: () => void } | null>(null);
+  const move = useRef(onMove);
+  useLayoutEffect(() => {
+    move.current = onMove;
+    if (drag.current && !canResize(drag.current.key)) drag.current.stop();
+  });
+  useLayoutEffect(() => () => drag.current?.stop(), []);
+
+  return (key: string, height: number) => (event: ResizeStart) => {
+    if (!canResize(key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    drag.current?.stop();
+    const { currentTarget: handle, pointerId, clientY } = event;
+    const view = handle.ownerDocument.defaultView ?? window;
+    const style = handle.ownerDocument.body.style;
+    const { cursor, userSelect } = style;
+    const pointerMove = (e: PointerEvent) => {
+      if (e.pointerId === pointerId)
+        move.current(key, height + clientY - e.clientY);
+    };
+    const stop = () => {
+      view.removeEventListener("pointermove", pointerMove);
+      view.removeEventListener("pointerup", pointerEnd);
+      view.removeEventListener("pointercancel", pointerEnd);
+      view.removeEventListener("blur", stop);
+      handle.removeEventListener("lostpointercapture", pointerEnd);
+      drag.current = null;
+      style.cursor = cursor;
+      style.userSelect = userSelect;
+      onResizingChange?.(false);
+      if (handle.hasPointerCapture?.(pointerId))
+        handle.releasePointerCapture(pointerId);
+    };
+    const pointerEnd = (e: PointerEvent) => {
+      if (e.pointerId === pointerId) stop();
+    };
+    handle.setPointerCapture?.(pointerId);
+    drag.current = { key, stop };
+    style.cursor = "row-resize";
+    style.userSelect = "none";
+    onResizingChange?.(true);
+    view.addEventListener("pointermove", pointerMove);
+    view.addEventListener("pointerup", pointerEnd);
+    view.addEventListener("pointercancel", pointerEnd);
+    view.addEventListener("blur", stop);
+    handle.addEventListener("lostpointercapture", pointerEnd);
+  };
+}
+
+// Reviewer uses individual panels with the same pointer lifecycle.
+export function useBottomSectionResize(
+  initialHeight: number,
+  getBounds?: () => { min?: number; max?: number },
+  onResizingChange?: (active: boolean) => void,
+) {
+  const [height, setRawHeight] = useState(() =>
+    clampSectionHeight(initialHeight),
+  );
+  function setHeight(value: number) {
+    const bounds = getBounds?.();
+    setRawHeight(clampSectionHeight(value, bounds?.max, bounds?.min));
+  }
+  const start = useSectionDrag(
+    () => true,
+    (_, value) => setHeight(value),
+    onResizingChange,
+  );
+  return { height, setHeight, startResize: start("panel", height) };
+}
+
+export function useKeyedSidebarSections(
+  optional: readonly OptionalSection[],
+  sessions: boolean,
+  artisan: boolean,
+) {
+  const { ref, height } = useSidebarStackHeight();
+  const sections = useMemo(
+    () => sidebarSections(optional, sessions, artisan),
+    [optional, sessions, artisan],
+  );
+  const [collapsed, setCollapsed] = useState<CollapsedSections>({});
+  const [requested, setRequested] = useState<BodyHeights>({});
+  const [isSectionResizing, setResizing] = useState(false);
+  const initialized = useRef(false);
+  const layout = useMemo(
+    () => sidebarLayout(sections, collapsed, requested, height),
+    [sections, collapsed, requested, height],
+  );
+
+  useLayoutEffect(() => {
+    setCollapsed((previous) => ensureOpenSection(sections, previous));
+  }, [sections]);
+
+  // Give fixed controls two frames to settle before sizing Outline once.
+  useEffect(() => {
+    if (!height || initialized.current || isSectionResizing) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        initialized.current = true;
+        const initial = getDefaultOpenedSectionHeight(
+          height,
+          layout.collapsedCount,
+        );
+        setRequested((previous) => ({
+          ...previous,
+          outline: layout.resize("outline", initial),
+        }));
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [height, layout, isSectionResizing]);
+
+  useEffect(() => {
+    if (!isSectionResizing) {
+      const trimmed = layout.trim();
+      if (trimmed !== requested) setRequested(trimmed);
+    }
+  }, [layout, requested, isSectionResizing]);
+
+  const start = useSectionDrag(
+    (key) => layout.resizable.includes(key),
+    (key, value) =>
+      setRequested((previous) => ({
+        ...previous,
+        [key]: layout.resize(key, value),
+      })),
+    setResizing,
+  );
+  return {
+    ref,
+    ...layout,
+    transitionDuration: isSectionResizing
+      ? "0ms"
+      : `${SIDEBAR_SECTION_TRANSITION_MS}ms`,
+    onResize: (key: string) =>
+      layout.resizable.includes(key)
+        ? start(key, layout.bodies[key])
+        : undefined,
+    toggle: (key: string) =>
+      setCollapsed((previous) => toggleSidebarSection(sections, previous, key)),
+  };
+}
+
 export function sidebarSectionBaseHeight(
   collapsed: boolean,
   primary: boolean,
@@ -403,18 +714,23 @@ export function allocateSidebarSectionHeights(
       0,
     );
     // Reserve room for the primary panel when fixed controls reduce the stack.
-    const primaryMinimum = 32 + 64;
+    const primaryMinimum =
+      SIDEBAR_SECTION_HEADER_HEIGHT + MIN_PRIMARY_SECTION_HEIGHT;
     const deficit = Math.max(0, usedHeight + primaryMinimum - stackHeight);
     const flexibleHeight = Object.entries(baseHeights).reduce(
       (sum, [key, value]) =>
-        key === primaryKey ? sum : sum + Math.max(0, value - 32),
+        key === primaryKey
+          ? sum
+          : sum + Math.max(0, value - SIDEBAR_SECTION_HEADER_HEIGHT),
       0,
     );
     if (deficit > 0 && flexibleHeight > 0) {
       const fraction = Math.min(1, deficit / flexibleHeight);
       for (const key of Object.keys(baseHeights)) {
         if (key !== primaryKey)
-          baseHeights[key] -= Math.max(0, baseHeights[key] - 32) * fraction;
+          baseHeights[key] -=
+            Math.max(0, baseHeights[key] - SIDEBAR_SECTION_HEADER_HEIGHT) *
+            fraction;
       }
     }
     const remainingUsedHeight = Object.entries(baseHeights).reduce(
@@ -449,6 +765,7 @@ export function SidebarSectionFrame({
   transitionDuration = "180ms",
   className,
   onResize,
+  resizeLabel = section,
   inert,
   children,
 }: {
@@ -456,6 +773,7 @@ export function SidebarSectionFrame({
   height: number;
   transitionDuration?: string;
   className?: string;
+  resizeLabel?: string;
   onResize?: ComponentProps<"div">["onPointerDown"];
   inert?: boolean;
   children: ReactNode;
@@ -471,7 +789,7 @@ export function SidebarSectionFrame({
       style={{ height, transitionDuration }}
     >
       {onResize && (
-        <Hint content={`Resize ${section}`}>
+        <Hint content={`Resize ${resizeLabel}`}>
           <div
             className="absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
             onPointerDown={onResize}

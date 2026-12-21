@@ -758,9 +758,9 @@ describe("SettingsWindow", () => {
       zoteroSection.querySelector('[data-settings-row-id="zotero-status"]')
         ?.textContent ?? "";
     expect(disconnectedStatusText).toContain("Not connected");
-    expect(disconnectedStatusText).toContain(
-      "Enable Local API or Web API below",
-    );
+    expect(disconnectedStatusText).toContain("Enable a connector below.");
+
+    expect(disconnectedStatusText).not.toContain("Web API");
 
     const updateBtn = Array.from(container.querySelectorAll("button")).find(
       (button) => button.textContent?.trim() === "Update…",
@@ -777,5 +777,50 @@ describe("SettingsWindow", () => {
     expect(clearWebApiKey).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("Not configured");
     expect(container.textContent).toContain("Configure…");
+
+    const statusText = () =>
+      zoteroSection.querySelector('[data-settings-row-id="zotero-status"]')
+        ?.textContent;
+    const offline: ZoteroStatus = {
+      ...connectedStatus,
+      connected: false,
+      activeTransport: "none",
+      localAvailable: false,
+      localStatus: "not_running",
+      localPort: 23120,
+      webEnabled: false,
+      webConfigured: false,
+    };
+    act(() => useZoteroStore.setState({ status: offline }));
+    expect(statusText()).toContain("Is Zotero open? (port 23120)");
+    expect(statusText()).not.toContain("Web API");
+    act(() =>
+      useZoteroStore.setState({ status: { ...offline, webEnabled: true } }),
+    );
+    expect(statusText()).toContain("Web API key");
+    act(() =>
+      useZoteroStore.setState({
+        status: { ...offline, localStatus: "local_api_disabled" },
+      }),
+    );
+    expect(statusText()).toContain("Zotero Settings → Advanced");
+    expect(statusText()).not.toContain("Is Zotero open?");
+    act(() =>
+      useZoteroStore.setState({
+        status: { ...offline, localEnabled: false, webEnabled: true },
+      }),
+    );
+    expect(statusText()).toContain("Add a Web API key");
+    act(() => {
+      useZoteroStore.setState({ status: null });
+      useZoteroStore.setState({ isLoadingStatus: true });
+    });
+    expect(statusText()).toContain("Checking…");
+    act(() =>
+      useZoteroStore.setState({
+        status: connectedStatus,
+        isLoadingStatus: false,
+      }),
+    );
   });
 });

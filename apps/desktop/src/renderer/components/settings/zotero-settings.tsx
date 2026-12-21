@@ -12,37 +12,12 @@ import { ZoteroApiKeyDialog } from "@/components/workspace/zotero-panel";
 import { listen } from "@/lib/desktop/event";
 import { open as openExternal } from "@/lib/desktop/shell";
 import { cn } from "@/lib/utils";
-import type { ZoteroStatus } from "@/lib/zotero-api";
+import { formatZoteroConnectionState } from "@/lib/zotero-scope";
 import { useZoteroStore } from "@/stores/zotero-store";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
 import { SettingsSwitch } from "./settings-switch";
 
 const DEFAULT_LOCAL_PORT = 23119;
-
-function formatOverviewStatus(status: ZoteroStatus | null): string {
-  if (!status?.connected) return "Not connected";
-  if (status.activeTransport === "local") {
-    return status.bbtAvailable ? "Local · Better BibTeX" : "Local";
-  }
-  if (status.activeTransport === "web") {
-    return status.webUsername ? `Web · ${status.webUsername}` : "Web API";
-  }
-  return "Not connected";
-}
-
-function formatDisconnectedHint(status: ZoteroStatus | null): string | null {
-  if (!status || status.connected) return null;
-  if (!status.localEnabled && !status.webEnabled) {
-    return "Enable Local API or Web API below";
-  }
-  if (status.localEnabled && status.localStatus === "local_api_disabled") {
-    return "Enable Local API in Zotero → Settings → Advanced";
-  }
-  if (!status.localEnabled && status.webEnabled && !status.webConfigured) {
-    return "Configure a Web API key or enable Local API";
-  }
-  return "Open Zotero Desktop or add a Web API key";
-}
 
 function SettingsHelpTip({
   label,
@@ -133,8 +108,9 @@ export function ZoteroSettings({ onReenabled }: { onReenabled?: () => void }) {
   };
 
   const connected = Boolean(status?.connected);
-  const overviewLabel = formatOverviewStatus(status);
-  const disconnectedHint = formatDisconnectedHint(status);
+  const { overviewLabel, settingsHint } = formatZoteroConnectionState(status, {
+    isLoading: isLoadingStatus,
+  });
 
   return (
     <section aria-label="Zotero settings">
@@ -174,9 +150,9 @@ export function ZoteroSettings({ onReenabled }: { onReenabled?: () => void }) {
                     {overviewLabel}
                   </span>
                 </div>
-                {disconnectedHint && (
+                {settingsHint && (
                   <span className="text-muted-foreground text-xs">
-                    {disconnectedHint}
+                    {settingsHint}
                   </span>
                 )}
               </div>

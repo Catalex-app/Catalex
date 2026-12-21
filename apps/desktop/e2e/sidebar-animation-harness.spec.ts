@@ -632,6 +632,37 @@ test("sidebar sections align their rows and keep header actions separate", async
       }
     }
   }
+
+  // At the narrow width, the offline hint must fit inside the existing fourth row.
+  const source = sidebar.locator("[data-zotero-connection-row]");
+  await expect(source).not.toContainText("Is Zotero open?");
+  await page.evaluate(async () => {
+    const zoteroModule = "/src/renderer/stores/zotero-store.ts";
+    const { useZoteroStore } = await import(zoteroModule);
+    useZoteroStore.setState({
+      status: {
+        ...useZoteroStore.getState().status,
+        extensionEnabled: true,
+        connected: false,
+        activeTransport: "none",
+        localAvailable: false,
+        localStatus: "not_running",
+        webEnabled: false,
+      },
+    });
+  });
+  await expect(
+    source.getByText("Is Zotero open?", { exact: true }),
+  ).toBeVisible();
+  await settleSidebar(sidebar);
+  const zotero = sidebar.locator('[data-sidebar-section="zotero"]');
+  await expect(zotero.locator("[data-sidebar-row]")).toHaveCount(4);
+  expect(
+    await zotero
+      .locator(".app-scrollbar")
+      .evaluate((element) => element.scrollHeight - element.clientHeight),
+  ).toBeLessThanOrEqual(1);
+  await saveEvidence(sidebar, "test-results/sidebar-zotero-offline.png");
 });
 
 test("LaTeX outline uses fixed-width numbers with independent folding and navigation", async ({
