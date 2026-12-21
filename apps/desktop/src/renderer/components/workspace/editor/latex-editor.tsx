@@ -11,7 +11,10 @@ import { saveFile } from "@/lib/save-file";
 import { useActionTarget } from "@/hooks/use-action-target";
 import { FilePanelHeader, formatSize } from "./file-panel-header";
 import { MAX_TEXT_FILE_BYTES } from "@/lib/project-files";
-import { spellCheckExtension } from "@/lib/spelling/extension";
+import {
+  builtinEditorExtensions,
+  editorReviewMode,
+} from "@/lib/extensions/editor-extensions";
 import {
   normalizeDocumentText,
   normalizeReviewText,
@@ -2885,6 +2888,7 @@ export function LatexEditor({
         historyCompartmentRef.current.of(history()),
         commentHistory((patch) => replayCommentRef.current(patch)),
         readOnlyCompartmentRef.current.of([
+          editorReviewMode.of(isReviewDisplay),
           EditorState.readOnly.of(isEditorReadOnly || isReviewApplying),
           EditorView.editable.of(!isEditorReadOnly),
         ]),
@@ -2897,7 +2901,7 @@ export function LatexEditor({
         isMarkdownDocument
           ? markdownMathPreview
           : createEditorLanguageExtension(activeFile?.relativePath ?? "", true),
-        spellCheckExtension(activeFile?.relativePath ?? ""),
+        builtinEditorExtensions(activeFile?.relativePath ?? ""),
         lintCompartmentRef.current.of(
           suppressSyntaxDiagnosticsRef.current ? [] : lintExtensionsRef.current,
         ),
@@ -3397,19 +3401,24 @@ export function LatexEditor({
     suppressSyntaxDiagnostics,
   ]);
 
-  // Dynamically switch editor syntax colors when the app or editor setting changes.
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     view.dispatch({
       effects: readOnlyCompartmentRef.current.reconfigure([
+        editorReviewMode.of(isReviewDisplay),
         EditorState.readOnly.of(
           isEditorReadOnly || isResolvingGitConflict || isReviewApplying,
         ),
         EditorView.editable.of(!isEditorReadOnly && !isResolvingGitConflict),
       ]),
     });
-  }, [isEditorReadOnly, isResolvingGitConflict, isReviewApplying]);
+  }, [
+    isEditorReadOnly,
+    isResolvingGitConflict,
+    isReviewApplying,
+    isReviewDisplay,
+  ]);
 
   useEffect(() => {
     const view = viewRef.current;

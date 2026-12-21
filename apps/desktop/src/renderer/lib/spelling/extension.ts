@@ -11,9 +11,10 @@ import { toast } from "sonner";
 import { useSettingsStore } from "@/stores/settings-store";
 import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import {
-  registerEditorContextActions,
+  registerEditorContextProvider,
   type ContextAction,
 } from "@/lib/context-menu";
+import { editorReviewMode } from "@/lib/extensions/editor-extensions";
 import { retainSpellingClient } from "./client";
 import {
   proseWords,
@@ -46,9 +47,20 @@ class EditorSpelling {
     private view: EditorView,
     private kind: SpellingDocument,
   ) {
-    this.unregister = registerEditorContextActions(view, (position) =>
-      this.menu(position),
-    );
+    this.unregister = registerEditorContextProvider(view, {
+      id: "spelling",
+      order: 10,
+      resolve: ({ position }) => {
+        const actions = this.menu(position);
+        return (
+          actions && {
+            actions,
+            loadingLabel: "Checking spelling…",
+            errorLabel: "Spelling suggestions unavailable",
+          }
+        );
+      },
+    });
     this.unsubscribe = useSettingsStore.subscribe((next, previous) => {
       if (
         next.spellCheck !== previous.spellCheck ||
@@ -72,6 +84,7 @@ class EditorSpelling {
   private enabled() {
     return (
       useSettingsStore.getState().spellCheck &&
+      !this.view.state.facet(editorReviewMode) &&
       !this.view.state.readOnly &&
       this.view.state.facet(EditorView.editable)
     );
@@ -83,6 +96,7 @@ class EditorSpelling {
       this.schedule(0);
     } else {
       clearTimeout(this.timer);
+      this.timer = undefined;
       this.retained?.release();
       this.retained = undefined;
     }
@@ -111,6 +125,8 @@ class EditorSpelling {
       }
     }
     if (
+      update.startState.facet(editorReviewMode) !==
+        update.state.facet(editorReviewMode) ||
       update.startState.readOnly !== update.state.readOnly ||
       update.startState.facet(EditorView.editable) !==
         update.state.facet(EditorView.editable)
@@ -192,45 +208,45 @@ class EditorSpelling {
     if (!match) return null;
     const word = match;
     const doc = this.view.state.doc;
+    const retained = this.retained;
     const language = useSettingsStore.getState().spellingLanguage;
     const current = () =>
       !this.destroyed &&
       this.enabled() &&
+      this.retained === retained &&
       this.view.state.doc === doc &&
       useSettingsStore.getState().spellingLanguage === language;
-    return this.retained.client
-      .suggest(word.text, language)
-      .then((suggestions) => {
-        if (!current()) return [];
-        const actions: ContextAction[] = suggestions.map((suggestion) => ({
-          label: suggestion,
-          run: () => {
-            if (!current()) return;
-            this.view.dispatch({
-              changes: { from: word.from, to: word.to, insert: suggestion },
-              selection: { anchor: word.from + suggestion.length },
-              userEvent: "input.spelling",
-            });
-            this.view.focus();
-          },
-        }));
-        if (!actions.length)
-          actions.push({
-            label: "No spelling suggestions",
-            disabled: true,
-            run: () => {},
+    return retained.client.suggest(word.text, language).then((suggestions) => {
+      if (!current()) return [];
+      const actions: ContextAction[] = suggestions.map((suggestion) => ({
+        label: suggestion,
+        run: () => {
+          if (!current()) return;
+          this.view.dispatch({
+            changes: { from: word.from, to: word.to, insert: suggestion },
+            selection: { anchor: word.from + suggestion.length },
+            userEvent: "input.spelling",
           });
+          this.view.focus();
+        },
+      }));
+      if (!actions.length)
         actions.push({
-          label: "Add to Dictionary",
-          separator: true,
-          run: () => {
-            if (!current()) return;
-            useSettingsStore.getState().learnSpellingWord(word.text);
-            broadcastSettingsChanged();
-          },
+          label: "No spelling suggestions",
+          disabled: true,
+          run: () => {},
         });
-        return actions;
+      actions.push({
+        label: "Add to Dictionary",
+        separator: true,
+        run: () => {
+          if (!current()) return;
+          useSettingsStore.getState().learnSpellingWord(word.text);
+          broadcastSettingsChanged();
+        },
       });
+      return actions;
+    });
   }
 
   destroy() {

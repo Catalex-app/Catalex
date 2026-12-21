@@ -10,6 +10,7 @@ import { EditorView } from "@codemirror/view";
 import { getEditorClipboardText } from "@/components/workspace/editor/editor-clipboard";
 
 export interface ContextAction {
+  id?: string;
   label: string;
   disabled?: boolean;
   separator?: boolean;
@@ -21,20 +22,146 @@ export interface ContextMenuRequest {
   actions: ContextAction[];
   portalContainer?: HTMLElement;
   restoreFocus: () => void;
-  loadActions?: () => Promise<ContextAction[]>;
+  subscribeActions?: (
+    onUpdate: (actions: ContextAction[]) => void,
+  ) => () => void;
 }
 export const CONTEXT_MENU_EVENT = "catalex:context-menu";
 export const CONTEXT_MENU_DISMISS_EVENT = "catalex:context-menu-dismiss";
-type EditorContextActions = (
-  position: number,
-) => Promise<ContextAction[]> | null;
-const editorContextActions = new WeakMap<EditorView, EditorContextActions>();
-export function registerEditorContextActions(
+
+export interface EditorContextProviderResult {
+  loadingLabel?: string;
+  errorLabel?: string;
+  timeoutMs?: number;
+  actions: ContextAction[] | Promise<ContextAction[]>;
+}
+
+export interface EditorContextProvider {
+  id: string;
+  order?: number;
+  resolve(context: {
+    view: EditorView;
+    position: number;
+    target: Element;
+  }): EditorContextProviderResult | null;
+}
+
+const editorProviders = new WeakMap<
+  EditorView,
+  { provider: EditorContextProvider }[]
+>();
+
+export function registerEditorContextProvider(
   view: EditorView,
-  actions: EditorContextActions,
+  provider: EditorContextProvider,
 ) {
-  editorContextActions.set(view, actions);
-  return () => editorContextActions.delete(view);
+  const providers = editorProviders.get(view) ?? [];
+  // Each registration has its own identity. Stable sort preserves ties.
+  const registration = { provider };
+  providers.push(registration);
+  providers.sort(
+    (a, b) => (a.provider.order ?? 100) - (b.provider.order ?? 100),
+  );
+  editorProviders.set(view, providers);
+  return () => {
+    const index = providers.indexOf(registration);
+    if (index < 0) return;
+    providers.splice(index, 1);
+    if (!providers.length) editorProviders.delete(view);
+  };
+}
+
+function placeholder(label?: string): ContextAction[] {
+  return label ? [{ label, disabled: true, run: () => {} }] : [];
+}
+
+function editorMenu(view: EditorView, target: Element, event: MouseEvent) {
+  const core = editorActions(view);
+  const providers = editorProviders.get(view);
+  if (!providers || (target !== view.contentDOM && !target.closest(".cm-line")))
+    return { actions: core };
+  const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
+  if (position == null) return { actions: core };
+  const state = view.state;
+  const groups: ContextAction[][] = [];
+  const pending: Array<{
+    slot: number;
+    actions: Promise<ContextAction[]>;
+    errorLabel?: string;
+    timeoutMs: number;
+    guard: (items: ContextAction[]) => ContextAction[];
+  }> = [];
+  const compose = () => {
+    const actions: ContextAction[] = [];
+    for (const [first, ...rest] of [...groups, core]) {
+      if (first)
+        actions.push({ ...first, separator: actions.length > 0 }, ...rest);
+    }
+    return actions;
+  };
+
+  for (const registration of providers) {
+    let result: EditorContextProviderResult | null;
+    try {
+      result = registration.provider.resolve({ view, position, target });
+    } catch {
+      continue;
+    }
+    if (!result) continue;
+    const { actions, loadingLabel, errorLabel, timeoutMs = 5000 } = result;
+    const slot = groups.length;
+    const guard = (items: ContextAction[]) =>
+      items.map((item, index) => ({
+        ...item,
+        id: `${slot}:${registration.provider.id}:${index}`,
+        run: () => {
+          if (
+            !view.dom.isConnected ||
+            view.state.doc !== state.doc ||
+            view.state.readOnly !== state.readOnly ||
+            view.state.facet(EditorView.editable) !==
+              state.facet(EditorView.editable) ||
+            !providers.includes(registration)
+          )
+            return;
+          return item.run();
+        },
+      }));
+    if (Array.isArray(actions)) {
+      groups.push(guard(actions));
+      continue;
+    }
+    groups.push(guard(placeholder(loadingLabel)));
+    actions.catch(() => {});
+    pending.push({ slot, actions, errorLabel, timeoutMs, guard });
+  }
+
+  return {
+    actions: compose(),
+    subscribeActions: pending.length
+      ? (onUpdate: (actions: ContextAction[]) => void) => {
+          let active = true;
+          const timers = new Set<ReturnType<typeof setTimeout>>();
+          for (const entry of pending) {
+            const finish = (items: ContextAction[]) => {
+              if (!active || !timers.delete(timer)) return;
+              clearTimeout(timer);
+              groups[entry.slot] = entry.guard(items);
+              onUpdate(compose());
+            };
+            const fail = () => finish(placeholder(entry.errorLabel));
+            const timer = setTimeout(fail, entry.timeoutMs);
+            timers.add(timer);
+            entry.actions.then(finish, fail);
+          }
+          return () => {
+            active = false;
+            for (const timer of timers) clearTimeout(timer);
+            timers.clear();
+          };
+        }
+      : undefined,
+  };
 }
 
 const readableSelector =
@@ -53,7 +180,12 @@ function editorActions(view: EditorView): ContextAction[] {
   const state = view.state;
   const editable = !state.readOnly && state.facet(EditorView.editable);
   const selected = state.selection.ranges.some((range) => !range.empty);
-  const restore = () => {
+  const restore = (editing = false) => {
+    if (
+      editing &&
+      (view.state.readOnly || !view.state.facet(EditorView.editable))
+    )
+      throw new Error("The editor is locked.");
     if (!view.dom.isConnected || view.state.doc !== state.doc)
       throw new Error("The document changed. Open the menu again.");
     view.focus();
@@ -64,7 +196,7 @@ function editorActions(view: EditorView): ContextAction[] {
       label: "Undo",
       disabled: !editable || !undoDepth(state),
       run: () => {
-        restore();
+        restore(true);
         undo(view);
       },
     },
@@ -72,7 +204,7 @@ function editorActions(view: EditorView): ContextAction[] {
       label: "Redo",
       disabled: !editable || !redoDepth(state),
       run: () => {
-        restore();
+        restore(true);
         redo(view);
       },
     },
@@ -81,9 +213,9 @@ function editorActions(view: EditorView): ContextAction[] {
       separator: true,
       disabled: !editable || !selected,
       run: async () => {
-        restore();
+        restore(true);
         await navigator.clipboard.writeText(getEditorClipboardText(view));
-        restore();
+        restore(true);
         view.dispatch({
           ...view.state.replaceSelection(""),
           userEvent: "delete.cut",
@@ -104,7 +236,7 @@ function editorActions(view: EditorView): ContextAction[] {
       disabled: !editable,
       run: async () => {
         const text = await readClipboardText();
-        restore();
+        restore(true);
         view.dispatch({
           ...view.state.replaceSelection(text),
           userEvent: "input.paste",
@@ -231,7 +363,7 @@ function inputActions(element: HTMLElement): ContextAction[] {
   ];
 }
 
-function resolveActions(target: Element): ContextAction[] {
+function resolveTarget(target: Element): ContextAction[] | EditorView {
   const link = target.closest<HTMLAnchorElement>("a[href]");
   if (link)
     return [
@@ -260,7 +392,7 @@ function resolveActions(target: Element): ContextAction[] {
   if (target.closest(controlSelector)) return [];
   const editor = target.closest<HTMLElement>(".cm-editor");
   const view = editor && EditorView.findFromDOM(editor);
-  if (view) return editorActions(view);
+  if (view) return view;
   const region = target.closest(readableSelector);
   const doc = target.ownerDocument;
   const selection = doc.getSelection();
@@ -318,26 +450,10 @@ export function installContextMenus(doc: Document) {
     event.preventDefault();
     const target = event.target as Element | null;
     if (!target?.closest) return;
-    const actions = resolveActions(target);
-    const editor = target.closest<HTMLElement>(".cm-editor");
-    const view = editor && EditorView.findFromDOM(editor);
-    const position = view?.posAtCoords({ x: event.clientX, y: event.clientY });
-    const extra =
-      view &&
-      position != null &&
-      (target === view.contentDOM || target.closest(".cm-line")) &&
-      !target.closest("input, textarea")
-        ? editorContextActions.get(view)?.(position)
-        : null;
-    const withExtra = (items: ContextAction[]) =>
-      items.length
-        ? [
-            ...items,
-            ...actions.map((action, i) =>
-              i === 0 ? { ...action, separator: true } : action,
-            ),
-          ]
-        : actions;
+    const resolved = resolveTarget(target);
+    const menu = Array.isArray(resolved)
+      ? { actions: resolved }
+      : editorMenu(resolved, target, event);
     const active =
       target.closest<HTMLElement>(inputSelector) ??
       target
@@ -349,12 +465,7 @@ export function installContextMenus(doc: Document) {
     window.dispatchEvent(
       new CustomEvent<ContextMenuRequest>(CONTEXT_MENU_EVENT, {
         detail: {
-          actions: extra
-            ? withExtra([
-                { label: "Checking spelling…", disabled: true, run: () => {} },
-              ])
-            : actions,
-          loadActions: extra ? () => extra.then(withExtra) : undefined,
+          ...menu,
           portalContainer:
             target.closest<HTMLElement>(
               '[role="dialog"], [role="alertdialog"]',

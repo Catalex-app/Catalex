@@ -1,11 +1,15 @@
-import { LibraryIcon, type LucideIcon } from "lucide-react";
+import { LibraryIcon, SpellCheckIcon, type LucideIcon } from "lucide-react";
 import { type ComponentType, useMemo } from "react";
 import {
   type BuiltinExtensionId,
   type BuiltinExtensionMeta,
   type BuiltinExtensionRole,
+  SPELLING_META,
   ZOTERO_META,
 } from "../../../builtin-extensions";
+import { SpellingSettings } from "@/components/settings/spelling-settings";
+import { SPELLING_LANGUAGES } from "@/lib/spelling/types";
+import { useSettingsStore } from "@/stores/settings-store";
 import { ZoteroSettings } from "@/components/settings/zotero-settings";
 import type { KeyboardShortcutActionId } from "@/lib/keyboard-shortcuts";
 import { useZoteroStore } from "@/stores/zotero-store";
@@ -15,6 +19,8 @@ export interface ExtensionSettingsSearchEntry {
   id: string;
   label: string;
   searchText: string[];
+  valueLabel?: string;
+  searchOptions?: { label: string; value: string }[];
   scrollRowId?: string;
 }
 
@@ -26,10 +32,10 @@ export interface BuiltinExtensionDefinition extends BuiltinExtensionMeta {
     Component: ComponentType<{ onReenabled?: () => void }>;
     getSearchEntries(enabled: boolean): ExtensionSettingsSearchEntry[];
   };
-  shortcutIds: readonly KeyboardShortcutActionId[];
+  shortcutIds?: readonly KeyboardShortcutActionId[];
   getGlobalStatus(): GlobalStatus;
   useGlobalStatus(): GlobalStatus;
-  ensureGlobalStatusLoaded(refresh?: boolean): Promise<void>;
+  ensureGlobalStatusLoaded?(refresh?: boolean): Promise<void>;
 }
 
 const enableRowId = "zotero-extension-enabled";
@@ -157,8 +163,52 @@ export const ZOTERO_EXTENSION: BuiltinExtensionDefinition = {
   },
 };
 
+export const SPELLING_EXTENSION: BuiltinExtensionDefinition = {
+  ...SPELLING_META,
+  icon: SpellCheckIcon,
+  settings: {
+    sectionId: SPELLING_META.settingsSectionId,
+    enableRowId: "spelling-enabled",
+    Component: SpellingSettings,
+    getSearchEntries(enabled) {
+      const { spellingLanguage } = useSettingsStore.getState();
+      return [
+        {
+          id: "spelling-enabled",
+          label: "Spell Check",
+          valueLabel: enabled ? "On" : "Off",
+          searchText: ["Spell Check", "Spelling", "Dictionary", "Extension"],
+        },
+        {
+          id: "spelling-language",
+          label: "Spelling Language",
+          valueLabel: SPELLING_LANGUAGES.find(
+            ({ value }) => value === spellingLanguage,
+          )?.label,
+          searchText: [
+            "Spelling Language",
+            "Dictionary",
+            ...SPELLING_LANGUAGES.flatMap(({ label, value }) => [label, value]),
+          ],
+          searchOptions: SPELLING_LANGUAGES,
+        },
+        {
+          id: "personal-dictionary",
+          label: "Personal Dictionary",
+          searchText: ["Personal Dictionary", "Spelling", "Added words"],
+        },
+      ].map((entry) => ({ ...entry, scrollRowId: entry.id }));
+    },
+  },
+  getGlobalStatus: () => globalStatus(useSettingsStore.getState().spellCheck),
+  useGlobalStatus() {
+    return globalStatus(useSettingsStore((state) => state.spellCheck));
+  },
+};
+
 const definitions: Record<BuiltinExtensionId, BuiltinExtensionDefinition> = {
   zotero: ZOTERO_EXTENSION,
+  spelling: SPELLING_EXTENSION,
 };
 export const BUILTIN_EXTENSIONS = Object.values(definitions);
 
@@ -187,7 +237,7 @@ export function isExtensionGloballyEnabled(id: BuiltinExtensionId) {
 export async function ensureAllExtensionStatusesLoaded(refresh = false) {
   await Promise.all(
     BUILTIN_EXTENSIONS.map((extension) =>
-      extension.ensureGlobalStatusLoaded(refresh),
+      extension.ensureGlobalStatusLoaded?.(refresh),
     ),
   );
 }
@@ -195,5 +245,23 @@ export async function ensureAllExtensionStatusesLoaded(refresh = false) {
 // Keep hook order static as built-ins are added.
 export function useEnabledExtensions(): Record<BuiltinExtensionId, boolean> {
   const { enabled: zotero } = ZOTERO_EXTENSION.useGlobalStatus();
-  return useMemo(() => ({ zotero }), [zotero]);
+  const { enabled: spelling } = SPELLING_EXTENSION.useGlobalStatus();
+  return useMemo(() => ({ zotero, spelling }), [zotero, spelling]);
+}
+
+export function useExtensionSearchEntries(
+  enabled: Record<BuiltinExtensionId, boolean>,
+) {
+  // Rebuild the search labels when the selected dictionary changes.
+  const spellingLanguage = useSettingsStore((state) => state.spellingLanguage);
+  return useMemo(
+    () =>
+      BUILTIN_EXTENSIONS.flatMap(({ id, settings }) =>
+        settings.getSearchEntries(enabled[id]).map((entry) => ({
+          ...entry,
+          section: settings.sectionId,
+        })),
+      ),
+    [enabled, spellingLanguage],
+  );
 }

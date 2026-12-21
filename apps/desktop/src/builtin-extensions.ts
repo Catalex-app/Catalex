@@ -1,4 +1,4 @@
-export type BuiltinExtensionId = "zotero";
+export type BuiltinExtensionId = "zotero" | "spelling";
 export type BuiltinExtensionRole = "author" | "reviewer";
 
 export interface BuiltinExtensionMeta {
@@ -19,8 +19,18 @@ export const ZOTERO_META = {
   externalUrlSchemes: ["zotero:"],
 } as const satisfies BuiltinExtensionMeta;
 
+export const SPELLING_META = {
+  id: "spelling",
+  name: "Spell Check",
+  description: "Underline misspelled prose and offer dictionary suggestions.",
+  roles: ["author", "reviewer"],
+  settingsSectionId: "spelling",
+  externalUrlSchemes: [],
+} as const satisfies BuiltinExtensionMeta;
+
 export const BUILTIN_EXTENSION_META: readonly BuiltinExtensionMeta[] = [
   ZOTERO_META,
+  SPELLING_META,
 ];
 export const BUILTIN_EXTENSION_SECTION_IDS = BUILTIN_EXTENSION_META.map(
   (extension) => extension.settingsSectionId,

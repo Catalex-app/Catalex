@@ -415,6 +415,54 @@ describe("SettingsWindow", () => {
     }
   });
 
+  it("keeps language and dictionary accessible when Spell Check is off under Extensions", async () => {
+    const original = useSettingsStore.getState();
+    try {
+      act(() =>
+        useSettingsStore.setState({
+          spellCheck: true,
+          spellingWords: ["Catalex"],
+        }),
+      );
+      const groups = container.querySelectorAll("nav h2");
+      expect(groups[0].parentElement?.textContent).not.toContain("Spell Check");
+      expect(groups[1].textContent).toBe("Extensions");
+      expect(groups[1].parentElement?.textContent).toContain("Spell Check");
+      clickButton("Spell Check");
+      const toggle = container.querySelector<HTMLButtonElement>(
+        '[role="switch"][aria-label="Spell Check"]',
+      )!;
+      act(() => toggle.click());
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      expect(useSettingsStore.getState().spellCheck).toBe(false);
+      expect(
+        container.querySelector<HTMLButtonElement>(
+          '[aria-label="Spelling language"]',
+        )?.disabled,
+      ).toBe(false);
+      clickButton("Appearance");
+      search("Personal Dictionary");
+      clickButton("Personal Dictionary");
+      await act(async () => {
+        await new Promise(requestAnimationFrame);
+      });
+      const row = container.querySelector(
+        '[data-settings-row-id="personal-dictionary"]',
+      )!;
+      expect(
+        vi.mocked(Element.prototype.scrollIntoView).mock.contexts,
+      ).toContain(row);
+      act(() =>
+        row
+          .querySelector<HTMLButtonElement>('[aria-label="Remove Catalex"]')!
+          .click(),
+      );
+      expect(row.textContent).toContain("No added words");
+    } finally {
+      act(() => useSettingsStore.setState(original));
+    }
+  });
+
   it("shows only the extension switch and preservation note when Zotero is off", async () => {
     const updateConnectorSettings = vi.fn(async ({ extensionEnabled }) => {
       const status = {

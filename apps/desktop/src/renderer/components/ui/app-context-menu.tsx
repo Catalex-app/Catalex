@@ -51,15 +51,19 @@ function ActionIcon({ label }: { label: string }) {
 export function AppContextMenu() {
   const [request, setRequest] = useState<ContextMenuRequest | null>(null);
   const [revision, setRevision] = useState(0);
-  const activeRequest = useRef<ContextMenuRequest | null>(null);
+  const unsubscribe = useRef<(() => void) | undefined>(undefined);
+  const stopUpdates = useCallback(() => {
+    unsubscribe.current?.();
+    unsubscribe.current = undefined;
+  }, []);
   const trigger = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
   const dismiss = useCallback(() => {
-    activeRequest.current = null;
+    stopUpdates();
     setOpen(false);
     setRequest(null);
     setRevision((value) => value + 1);
-  }, []);
+  }, [stopUpdates]);
   const host = request?.portalContainer;
   useEffect(() => {
     if (!open || !host) return;
@@ -80,7 +84,10 @@ export function AppContextMenu() {
       // Iframe requests follow the same rule as document right-clicks.
       if (!getContextMenuCoordinator(document).canOpen()) return;
       const next = (event as CustomEvent<ContextMenuRequest>).detail;
-      activeRequest.current = next;
+      stopUpdates();
+      unsubscribe.current = next.subscribeActions?.((actions) => {
+        setRequest({ ...next, actions });
+      });
       flushSync(() => {
         setRequest(next);
         setRevision((value) => value + 1);
@@ -94,42 +101,23 @@ export function AppContextMenu() {
             clientY: next.y,
           }),
         );
-      if (next.loadActions) {
-        void next
-          .loadActions()
-          .then((actions) => {
-            if (activeRequest.current === next)
-              setRequest({ ...next, actions });
-          })
-          .catch(() => {
-            if (activeRequest.current === next)
-              setRequest({
-                ...next,
-                actions: next.actions.map((action) =>
-                  action.label === "Checking spelling…"
-                    ? { ...action, label: "Spelling suggestions unavailable" }
-                    : action,
-                ),
-              });
-          });
-      }
     };
     window.addEventListener(CONTEXT_MENU_EVENT, show);
     window.addEventListener(CONTEXT_MENU_DISMISS_EVENT, dismiss);
     return () => {
-      activeRequest.current = null;
+      stopUpdates();
       remove();
       window.removeEventListener(CONTEXT_MENU_EVENT, show);
       window.removeEventListener(CONTEXT_MENU_DISMISS_EVENT, dismiss);
     };
-  }, [dismiss]);
+  }, [dismiss, stopUpdates]);
   return (
     <ContextMenu
       key={revision}
       modal={false}
       onOpenChange={(nextOpen) => {
         setOpen(nextOpen);
-        if (!nextOpen) activeRequest.current = null;
+        if (!nextOpen) stopUpdates();
       }}
     >
       <ContextMenuTrigger asChild>
@@ -148,7 +136,7 @@ export function AppContextMenu() {
         onEscapeKeyDown={() => request?.restoreFocus()}
       >
         {request?.actions.map((action) => (
-          <Fragment key={action.label}>
+          <Fragment key={action.id ?? action.label}>
             {action.separator && <ContextMenuSeparator />}
             <ContextMenuItem
               disabled={action.disabled}

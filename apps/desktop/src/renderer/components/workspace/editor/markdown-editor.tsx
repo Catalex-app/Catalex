@@ -1,4 +1,7 @@
-import { spellCheckExtension } from "@/lib/spelling/extension";
+import {
+  builtinEditorExtensions,
+  editorReviewMode,
+} from "@/lib/extensions/editor-extensions";
 import {
   createEditorColorSchemeExtensions,
   createEditorFontSizeTheme,
@@ -290,7 +293,7 @@ export function MarkdownEditor({
       ]),
       markdownMathPreview,
       placeholder ? editorPlaceholder(placeholder) : [],
-      spellCheckExtension("document.md"),
+      builtinEditorExtensions("document.md"),
       theme.current.of([]),
       fontSize.current.of([]),
       scrollMargins.current.of([]),
@@ -347,7 +350,7 @@ export function MarkdownEditor({
         EditorState.readOnly.of(!editableText),
         EditorView.editable.of(editableText),
       ]),
-      merge.current.of([]),
+      merge.current.of(editorReviewMode.of(Boolean(review))),
       EditorView.domEventHandlers({
         blur: () => {
           blurRef.current?.();
@@ -449,6 +452,7 @@ export function MarkdownEditor({
       effects: merge.current.reconfigure(
         review
           ? [
+              editorReviewMode.of(true),
               editorDiffExtensions,
               createReviewMergeView(
                 review.original,

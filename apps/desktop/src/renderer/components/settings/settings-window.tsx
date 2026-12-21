@@ -14,10 +14,6 @@ import {
   piModelValue,
 } from "@/lib/pi-models";
 import {
-  SPELLING_LANGUAGES,
-  normalizeSpellingLanguage,
-} from "@/lib/spelling/types";
-import {
   ProviderPermissionSettings,
   ProviderSettings,
   ProviderSetupStatus,
@@ -56,6 +52,7 @@ import {
   getBuiltinExtensionBySettingsSection,
   isExtensionGloballyEnabled,
   useEnabledExtensions,
+  useExtensionSearchEntries,
 } from "@/lib/extensions/registry";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
 import { MarkdownThemeSwatch } from "@/components/workspace/preview/markdown-theme-swatch";
@@ -101,9 +98,7 @@ import {
   RotateCcwIcon,
   SearchIcon,
   SettingsIcon,
-  SpellCheckIcon,
   SunIcon,
-  Trash2Icon,
 } from "lucide-react";
 import { open } from "@/lib/desktop/dialog";
 import { open as openExternal } from "@/lib/desktop/shell";
@@ -187,7 +182,6 @@ type SettingsSection =
   | "agent"
   | BuiltinExtensionMeta["settingsSectionId"]
   | "keyboard"
-  | "spelling"
   | "rendering"
   | "storage"
   | "about";
@@ -218,7 +212,6 @@ const SECTION_GROUPS: Array<{ title: string; sections: SettingsNavSection[] }> =
         { id: "cat", label: "Cat", icon: CatIcon },
         { id: "agent", label: "Agent", icon: BotMessageSquareIcon },
         { id: "keyboard", label: "Keyboard", icon: KeyboardIcon },
-        { id: "spelling", label: "Spell Check", icon: SpellCheckIcon },
         { id: "rendering", label: "Rendering", icon: CodeXmlIcon },
       ],
     },
@@ -841,6 +834,7 @@ function handleExtensionReenabled(id: BuiltinExtensionId) {
 export function SettingsWindow() {
   useAppZoomShortcuts();
   const enabledExtensions = useEnabledExtensions();
+  const extensionSearchEntries = useExtensionSearchEntries(enabledExtensions);
   const activeShortcuts = useMemo(
     () =>
       KEYBOARD_SHORTCUT_ACTIONS.filter(
@@ -1159,13 +1153,6 @@ export function SettingsWindow() {
   const editorColorScheme = useSettingsStore((s) => s.editorColorScheme);
   const setEditorColorScheme = useSettingsStore((s) => s.setEditorColorScheme);
   const editorFontSize = useSettingsStore((s) => s.editorFontSize);
-  const spellCheck = useSettingsStore((s) => s.spellCheck);
-  const spellingLanguage = useSettingsStore((s) => s.spellingLanguage);
-  const spellingWords = useSettingsStore((s) => s.spellingWords);
-  const sortedSpellingWords = useMemo(
-    () => [...spellingWords].sort((left, right) => left.localeCompare(right)),
-    [spellingWords],
-  );
   const showEditorMinimap = useSettingsStore((s) => s.showEditorMinimap);
   const setShowEditorMinimap = useSettingsStore((s) => s.setShowEditorMinimap);
   const setEditorFontSize = useSettingsStore((s) => s.setEditorFontSize);
@@ -1500,31 +1487,6 @@ export function SettingsWindow() {
           ...getOptionSearchText(EDITOR_COLOR_SCHEME_OPTIONS),
         ],
         searchOptions: getSearchOptions(EDITOR_COLOR_SCHEME_OPTIONS),
-      },
-      {
-        id: "spelling-enabled",
-        section: "spelling",
-        label: "Spell Check",
-        valueLabel: spellCheck ? "On" : "Off",
-        searchText: ["Spell Check", "Spelling", "Dictionary"],
-      },
-      {
-        id: "spelling-language",
-        section: "spelling",
-        label: "Spelling Language",
-        valueLabel: getOptionLabel(SPELLING_LANGUAGES, spellingLanguage),
-        searchText: [
-          "Spelling Language",
-          "Dictionary",
-          ...getOptionSearchText(SPELLING_LANGUAGES),
-        ],
-        searchOptions: getSearchOptions(SPELLING_LANGUAGES),
-      },
-      {
-        id: "personal-dictionary",
-        section: "spelling",
-        label: "Personal Dictionary",
-        searchText: ["Personal Dictionary", "Spelling", "Added words"],
       },
       {
         id: "appearance-editor-minimap",
@@ -1883,12 +1845,7 @@ export function SettingsWindow() {
           ],
         };
       }),
-      ...BUILTIN_EXTENSIONS.flatMap(({ id, settings }) =>
-        settings.getSearchEntries(enabledExtensions[id]).map((entry) => ({
-          ...entry,
-          section: settings.sectionId,
-        })),
-      ),
+      ...extensionSearchEntries,
       {
         id: "storage-projects",
         section: "storage",
@@ -2035,11 +1992,9 @@ export function SettingsWindow() {
     globalAgentPrompt,
     keyboardShortcutOverrides,
     activeShortcuts,
-    enabledExtensions,
+    extensionSearchEntries,
     editorColorScheme,
     editorFontSize,
-    spellCheck,
-    spellingLanguage,
     showEditorMinimap,
     markdownDarkThemeValueLabel,
     markdownLightThemeValueLabel,
@@ -2319,9 +2274,13 @@ export function SettingsWindow() {
                             matches={matches}
                             onClick={() => {
                               setActiveSection(section.id);
-                              if (section.id === "spelling") {
-                                contentScrollRef.current?.scrollTo({ top: 0 });
-                              }
+                              if (
+                                getBuiltinExtensionBySettingsSection(
+                                  section.id,
+                                ) &&
+                                contentScrollRef.current
+                              )
+                                contentScrollRef.current.scrollTop = 0;
                             }}
                             onMatchClick={(id) => {
                               const setting = matches.find(
@@ -2476,82 +2435,6 @@ export function SettingsWindow() {
                             />
                           </div>
                         </SettingsRow>
-                      </SettingsGroup>
-                    </div>
-                  </section>
-                )}
-
-                {activeSection === "spelling" && (
-                  <section aria-label="Spell Check settings">
-                    <SettingsRow id="spelling-enabled" title="Spell Check">
-                      <SettingsSwitch
-                        checked={spellCheck}
-                        label="Spell Check"
-                        onCheckedChange={(enabled) => {
-                          useSettingsStore.getState().setSpellCheck(enabled);
-                          broadcastSettingsChanged();
-                        }}
-                      />
-                    </SettingsRow>
-                    <SettingsRow
-                      id="spelling-language"
-                      title="Spelling Language"
-                    >
-                      <SettingsDropdown
-                        ariaLabel="Spelling language"
-                        value={spellingLanguage}
-                        options={SPELLING_LANGUAGES}
-                        onChange={(value) => {
-                          useSettingsStore
-                            .getState()
-                            .setSpellingLanguage(
-                              normalizeSpellingLanguage(value),
-                            );
-                          broadcastSettingsChanged();
-                        }}
-                      />
-                    </SettingsRow>
-                    <div
-                      data-settings-row-id="personal-dictionary"
-                      className="scroll-mt-4"
-                    >
-                      <SettingsGroup title="Personal Dictionary">
-                        {sortedSpellingWords.length ? (
-                          <ul
-                            aria-label="Added words"
-                            className="divide-y divide-border/45"
-                          >
-                            {sortedSpellingWords.map((word) => (
-                              <li
-                                key={word}
-                                className="flex min-h-9 items-center justify-between gap-3 py-1.5 text-sm"
-                              >
-                                <span className="wrap-anywhere min-w-0">
-                                  {word}
-                                </span>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  className="text-muted-foreground hover:text-destructive focus-visible:ring-1 focus-visible:ring-ring"
-                                  aria-label={`Remove ${word}`}
-                                  onClick={() => {
-                                    useSettingsStore
-                                      .getState()
-                                      .removeSpellingWord(word);
-                                    broadcastSettingsChanged();
-                                  }}
-                                >
-                                  <Trash2Icon />
-                                </Button>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <p className="py-3 text-muted-foreground text-sm">
-                            No added words
-                          </p>
-                        )}
                       </SettingsGroup>
                     </div>
                   </section>
