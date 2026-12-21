@@ -435,6 +435,18 @@ struct ZoteroGlobalConfig {
     web_username: Option<String>,
 }
 
+impl ZoteroGlobalConfig {
+    fn disabled() -> Self {
+        Self {
+            extension_enabled: false,
+            local_enabled: false,
+            bbt_enabled: false,
+            web_enabled: false,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for ZoteroGlobalConfig {
     fn default() -> Self {
         Self {
@@ -818,12 +830,23 @@ impl ZoteroService {
         self.data_dir.join(GLOBAL_CONFIG_FILE)
     }
 
-    fn read_global_config(&self) -> ZoteroGlobalConfig {
+    fn read_global_config_checked(&self) -> Result<ZoteroGlobalConfig, String> {
         let path = self.global_config_path();
         match fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-            Err(_) => ZoteroGlobalConfig::default(),
+            Ok(raw) => serde_json::from_str(&raw).map_err(|err| {
+                format!("Invalid Zotero settings at line {}, column {}. Repair or move {} and retry.",
+                    err.line(), err.column(), path.display())
+            }),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(ZoteroGlobalConfig::default()),
+            Err(err) => Err(format!("Cannot read Zotero settings at {}: {err}", path.display())),
         }
+    }
+
+    fn read_global_config(&self) -> ZoteroGlobalConfig {
+        self.read_global_config_checked().unwrap_or_else(|err| {
+            eprintln!("[zotero] {err} Disabling Zotero.");
+            ZoteroGlobalConfig::disabled()
+        })
     }
 
     fn write_global_config(&self, config: &ZoteroGlobalConfig) -> Result<(), String> {
@@ -931,7 +954,7 @@ impl ZoteroService {
         self.policy.committed(path.parent(), current.enabled);
         let _ = service.emit(
             "zotero:config-changed",
-            json!({ "projectRoot": project_root }),
+            json!({ "projectRoot": project_root, "enabled": current.enabled }),
         );
         Ok(current)
     }
@@ -966,7 +989,7 @@ impl ZoteroService {
         let mut migrated = false;
 
         // 1. Migrate Web API credentials only if Rust has none saved yet.
-        let mut global = self.read_global_config();
+        let mut global = self.read_global_config_checked()?;
         let has_saved_key = global
             .web_api_key
             .as_deref()
@@ -1249,7 +1272,7 @@ impl ZoteroService {
 
         {
             let _guard = self.config_lock.lock().await;
-            let mut global = self.read_global_config();
+            let mut global = self.read_global_config_checked()?;
             if let Some(extension_enabled) = patch.extension_enabled {
                 global.extension_enabled = extension_enabled;
             }
@@ -1276,7 +1299,10 @@ impl ZoteroService {
             *cache = None;
         }
 
-        let _ = service.emit("zotero:config-changed", json!({ "projectRoot": Value::Null }));
+        let _ = service.emit(
+            "zotero:config-changed",
+            json!({ "projectRoot": Value::Null, "enabled": patch.extension_enabled }),
+        );
         Ok(self.status(false).await)
     }
 
@@ -1293,6 +1319,8 @@ impl ZoteroService {
             return Err("Invalid Zotero Web API key format.".into());
         }
 
+        // Do not send a key for validation if settings cannot be read.
+        self.read_global_config_checked()?;
         let url = format!("{}/keys/{}", self.web_api_base, key);
         let resp = self
             .client
@@ -1332,7 +1360,7 @@ impl ZoteroService {
 
         {
             let _guard = self.config_lock.lock().await;
-            let mut global = self.read_global_config();
+            let mut global = self.read_global_config_checked()?;
             global.web_api_key = Some(key.to_string());
             global.web_user_id = Some(user_id);
             global.web_username = username;
@@ -1346,7 +1374,7 @@ impl ZoteroService {
     pub async fn clear_web_api_key(&self, service: &ServiceContext) -> Result<ZoteroStatus, String> {
         {
             let _guard = self.config_lock.lock().await;
-            let mut global = self.read_global_config();
+            let mut global = self.read_global_config_checked()?;
             global.web_api_key = None;
             global.web_user_id = None;
             global.web_username = None;

@@ -1,4 +1,6 @@
-import { create } from "zustand";
+import { createPanelStore } from "@/lib/panel-window-runtime";
+
+const create = createPanelStore("historyWorkspace");
 
 export const useHistoryWorkspaceStore = create<{
   isOpen: boolean;

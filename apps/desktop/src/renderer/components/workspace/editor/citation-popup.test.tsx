@@ -1,3 +1,4 @@
+import { invoke } from "@/lib/desktop/core";
 import { EditorView } from "@codemirror/view";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -8,6 +9,7 @@ import type {
   ZoteroSearchResult,
   ZoteroStatus,
 } from "@/lib/zotero-api";
+import { useHistoryWorkspaceStore } from "@/stores/history-workspace-store";
 import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
 import {
   useZoteroStore,
@@ -221,6 +223,20 @@ it("cycles and accepts through the editor keymap, filtering previous keys", asyn
   expect(popup()?.textContent).not.toContain("Other paper");
   expect(press("Tab")).toBe(true);
   expect(view.state.doc.toString()).toBe("\\cite{beta, alpha");
+});
+
+it("blocks local completion until Rewind closes", async () => {
+  await render();
+  insert("\\cite{al");
+  useHistoryWorkspaceStore.getState().setOpen(true);
+  try {
+    press("Tab");
+    expect(view.state.doc.toString()).toBe("\\cite{al");
+  } finally {
+    useHistoryWorkspaceStore.getState().setOpen(false);
+  }
+  press("Tab");
+  expect(view.state.doc.toString()).toBe("\\cite{alpha");
 });
 
 it("follows the visible source groups through duplicate filenames and into Zotero", async () => {
@@ -746,6 +762,51 @@ it("uses absolute completion and hover positions beyond the first text window", 
   await hover(prefix.length + 7);
   expect(popup()?.textContent).toContain("First paper");
   expect(view.coordsAtPos).toHaveBeenCalledWith(prefix.length + 6);
+});
+
+it("does not insert a remote key when the bibliography changes during save", async () => {
+  connect();
+  searchItems.mockResolvedValue(results(paper("new", "new2026")));
+  useDocumentStore.setState({ projectRoot: "/proj", projectRole: "author" });
+  useZoteroStore.setState({
+    activeProjectRoot: "/proj",
+    mergeItemsIntoBib: originalZotero.mergeItemsIntoBib,
+  });
+  let finish!: () => void;
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "zotero_prepare_bib_merge")
+      return { ...outcome, mergedBibtex: bib + "\n@book{new2026a,}" };
+    if (command === "save_file_if_unchanged") {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return { written: true };
+    }
+    return null;
+  });
+  await render();
+  insert("\\cite{new");
+  await advance(180);
+  press("Tab");
+  await advance(0);
+  expect(invoke).toHaveBeenCalledWith(
+    "save_file_if_unchanged",
+    expect.anything(),
+  );
+  await act(async () => {
+    useDocumentStore
+      .getState()
+      .updateFileContent("refs/papers.bib", "my edits");
+    finish();
+  });
+  expect(view.state.doc.toString()).toBe("\\cite{new");
+  expect(useDocumentStore.getState().files[1]).toMatchObject({
+    content: "my edits",
+    isDirty: true,
+  });
+  expect(toast.error).toHaveBeenCalledWith("Could not update project .bib", {
+    description: expect.stringMatching(/changed.*try again/i),
+  });
 });
 
 it("inserts the final key once and warns without Undo when only metadata fails", async () => {

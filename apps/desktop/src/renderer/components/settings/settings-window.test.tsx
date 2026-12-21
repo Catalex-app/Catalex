@@ -1,3 +1,4 @@
+import { isMacPlatform } from "@/lib/keyboard-shortcuts";
 import { listen } from "@/lib/desktop/event";
 import { toast } from "sonner";
 import { act } from "react";
@@ -299,6 +300,62 @@ describe("SettingsWindow", () => {
       "save-file": "Alt+KeyJ",
       "zotero-quick-cite": "Alt+KeyJ",
     });
+    await reenableZotero();
+    expect(overrides()).toEqual({
+      "save-file": "Alt+KeyJ",
+      "zotero-quick-cite": null,
+    });
+    expect(info).toHaveBeenCalledWith(
+      expect.stringContaining("Zotero Quick Cite"),
+    );
+    info.mockRestore();
+  });
+
+  it("keeps Quick Cite unassigned when Save owns its default after re-enable", async () => {
+    clickButton("Keyboard");
+    const recorder = container.querySelector<HTMLButtonElement>(
+      '[data-shortcut-action="save-file"]',
+    )!;
+    act(() => recorder.click());
+    act(() => {
+      recorder.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          key: "K",
+          code: "KeyK",
+          shiftKey: true,
+          metaKey: isMacPlatform(),
+          ctrlKey: !isMacPlatform(),
+        }),
+      );
+    });
+    await reenableZotero();
+    clickButton("Keyboard");
+    const expected = {
+      "save-file": "Mod+Shift+KeyK",
+      "zotero-quick-cite": null,
+    };
+    expect(useSettingsStore.getState().keyboardShortcutOverrides).toEqual(
+      expected,
+    );
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Reset Zotero Quick Cite shortcut"]',
+        )!
+        .click(),
+    );
+    expect(useSettingsStore.getState().keyboardShortcutOverrides).toEqual(
+      expected,
+    );
+    expect(
+      container.querySelector('[data-shortcut-action="zotero-quick-cite"]')
+        ?.textContent,
+    ).toBe("Unassigned");
+    expect(container.textContent).toContain("Already used by Save File.");
+  });
+
+  async function reenableZotero() {
     useZoteroStore.setState({
       updateConnectorSettings: async () => {
         useZoteroStore.setState({ status: connectedStatus });
@@ -313,15 +370,7 @@ describe("SettingsWindow", () => {
         )!
         .click(),
     );
-    expect(overrides()).toEqual({
-      "save-file": "Alt+KeyJ",
-      "zotero-quick-cite": null,
-    });
-    expect(info).toHaveBeenCalledWith(
-      expect.stringContaining("Zotero Quick Cite"),
-    );
-    info.mockRestore();
-  });
+  }
 
   async function openZoteroSettings() {
     const button = Array.from(

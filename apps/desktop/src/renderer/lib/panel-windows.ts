@@ -6,6 +6,7 @@ import { compileWorkspace, stopCompilation } from "./workspace-compile";
 import { getPublishedCompilation } from "./latex-compiler";
 import { useProjectStore } from "@/stores/project-store";
 import { useSettingsStore } from "@/stores/settings-store";
+import { useHistoryWorkspaceStore } from "@/stores/history-workspace-store";
 import { useHistoryStore } from "@/stores/history-store";
 import { useAgentQuestionStore } from "@/stores/agent-question-store";
 import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
@@ -86,6 +87,7 @@ export function openPanelWindow(
       settings: useSettingsStore,
       projects: useProjectStore,
       history: useHistoryStore,
+      historyWorkspace: useHistoryWorkspaceStore,
       questions: useAgentQuestionStore,
       reviews: useAgentReviewQueueStore,
       proposals: useProposedChangesStore,

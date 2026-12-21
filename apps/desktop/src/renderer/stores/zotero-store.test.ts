@@ -81,6 +81,14 @@ function makeFile(
   };
 }
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 function resetStores() {
   localStorage.clear();
   vi.clearAllMocks();
@@ -173,6 +181,42 @@ describe("useZoteroStore", () => {
       isLoadingBrowse: false,
       isLoadingStatus: false,
     });
+  });
+
+  it.each([
+    "port",
+    "save key",
+    "clear key",
+  ])("ignores a late %s reply after disable", async (action) => {
+    const slow = deferred();
+    const disabled = {
+      ...LOCAL_STATUS,
+      extensionEnabled: false,
+      connected: false,
+    };
+    vi.mocked(invoke)
+      .mockImplementationOnce(async () => {
+        await slow.promise;
+        return { ...LOCAL_STATUS, localPort: 23120 };
+      })
+      .mockResolvedValueOnce(disabled);
+    const store = useZoteroStore.getState();
+    const pending =
+      action === "port"
+        ? store.updateConnectorSettings({ localPort: 23120 })
+        : action === "save key"
+          ? store.saveWebApiKey("test")
+          : store.clearWebApiKey();
+    await store.updateConnectorSettings({ extensionEnabled: false });
+    slow.resolve();
+    await pending;
+    expect(useZoteroStore.getState()).toMatchObject({
+      status: disabled,
+      isValidating: false,
+      isLoadingStatus: false,
+      libraries: [],
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 
   it("refreshes status and project settings on owner focus", async () => {
@@ -433,6 +477,71 @@ describe("useZoteroStore", () => {
       projectRoot: "/proj",
       config: { targetBibPath: null, lastSyncedAt: null, itemKeyMap: {} },
     });
+  });
+
+  it("preserves edits during Trash and while recreating the bibliography", async () => {
+    const path = "references.bib";
+    const saved = {
+      ...DEFAULT_CONFIG,
+      targetBibPath: path,
+      lastSyncedAt: "saved",
+      itemKeyMap: { "user:X": "new" },
+    };
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "zotero_prepare_bib_merge")
+        return {
+          mergedBibtex: "merged",
+          addedCount: 1,
+          updatedCount: 0,
+          itemKeyMap: saved.itemKeyMap,
+        };
+      if (
+        command === "zotero_record_sync" ||
+        command === "zotero_get_project_config"
+      )
+        return saved;
+      return null;
+    });
+    const result = await useZoteroStore.getState().syncScopeToBib();
+    useDocumentStore.setState({
+      activeFileId: path,
+      openFileIds: ["main.tex", path],
+    });
+    vi.mocked(readTexFileContent).mockResolvedValue("merged");
+    const trash = deferred();
+    const restore = deferred();
+    vi.mocked(deleteFileFromDisk).mockReturnValueOnce(trash.promise);
+    vi.mocked(createFileOnDisk).mockImplementationOnce(async () => {
+      await restore.promise;
+      return "/proj/references.bib";
+    });
+    const undo = result!.undo!();
+    await vi.waitFor(() => expect(deleteFileFromDisk).toHaveBeenCalledOnce());
+    useDocumentStore.getState().updateFileContent(path, "during Trash");
+    trash.resolve();
+    await vi.waitFor(() =>
+      expect(createFileOnDisk).toHaveBeenLastCalledWith(
+        "/proj",
+        path,
+        "during Trash",
+      ),
+    );
+    useDocumentStore.getState().updateFileContent(path, "even newer");
+    restore.resolve();
+    expect(await undo).toBe(false);
+    const doc = useDocumentStore.getState();
+    expect(doc.openFileIds).toContain(path);
+    expect(doc.activeFileId).toBe(path);
+    expect(doc.files.find((file) => file.id === path)).toMatchObject({
+      content: "even newer",
+      diskContent: "during Trash",
+      isDirty: true,
+    });
+    expect(useZoteroStore.getState().projectConfig).toEqual(saved);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "zotero_set_project_config",
+      expect.anything(),
+    );
   });
 
   it.each([
@@ -716,6 +825,111 @@ describe("useZoteroStore", () => {
     } finally {
       useAgentReviewQueueStore.setState({ entries: [] });
     }
+  });
+
+  it.each([
+    "project",
+    "global",
+    "broadcast",
+  ])("rejects a merge spanning a %s disable and re-enable", async (source) => {
+    const prepare = deferred();
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === "zotero_prepare_bib_merge") {
+        await prepare.promise;
+        return {
+          mergedBibtex: "merged",
+          addedCount: 1,
+          updatedCount: 0,
+          itemKeyMap: {},
+        };
+      }
+      if (cmd === "zotero_set_project_config")
+        return { ...DEFAULT_CONFIG, ...(args?.config as object) };
+      if (cmd === "zotero_get_project_config") return DEFAULT_CONFIG;
+      if (cmd === "zotero_set_connector_settings")
+        return {
+          ...LOCAL_STATUS,
+          connected: false,
+          ...(args?.settings as object),
+        };
+      if (cmd === "zotero_status") return { ...LOCAL_STATUS, connected: false };
+      return null;
+    });
+    const store = useZoteroStore.getState();
+    const pending = store.mergeItemsIntoBib([{ libraryId: "user", key: "X" }]);
+    expect(invoke).toHaveBeenCalledWith(
+      "zotero_prepare_bib_merge",
+      expect.anything(),
+    );
+    for (const enabled of [false, true]) {
+      if (source === "project") await store.setProjectEnabled(enabled);
+      else if (source === "global")
+        await store.updateConnectorSettings({ extensionEnabled: enabled });
+      else handleZoteroConfigChanged({ projectRoot: "/proj", enabled });
+    }
+    prepare.resolve();
+    expect(await pending).toBeNull();
+    expect(useZoteroStore.getState().error).toMatch(/try again/i);
+    expect(createFileOnDisk).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith(
+      "save_file_if_unchanged",
+      expect.anything(),
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "zotero_record_sync",
+      expect.anything(),
+    );
+  });
+
+  it.each([
+    "save",
+    "metadata",
+    "metadata failure",
+  ])("rejects a citation if the target is edited during %s", async (stage) => {
+    const path = "references.bib";
+    useDocumentStore.setState({
+      files: [makeFile({ relativePath: path, content: "old" })],
+    });
+    const pause = deferred();
+    const command =
+      stage === "save" ? "save_file_if_unchanged" : "zotero_record_sync";
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "zotero_prepare_bib_merge")
+        return {
+          mergedBibtex: "merged",
+          addedCount: 1,
+          updatedCount: 0,
+          itemKeyMap: { "user:X": "new" },
+        };
+      if (cmd === command) await pause.promise;
+      if (cmd === "save_file_if_unchanged") return { written: true };
+      if (cmd === "zotero_record_sync") {
+        if (stage === "metadata failure")
+          throw new Error("metadata unavailable");
+        return { ...DEFAULT_CONFIG, targetBibPath: path };
+      }
+      return null;
+    });
+    const pending = useZoteroStore
+      .getState()
+      .mergeItemsIntoBib([{ libraryId: "user", key: "X" }]);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(command, expect.anything()),
+    );
+    useDocumentStore.getState().updateFileContent(path, "mine");
+    pause.resolve();
+    expect(await pending).toBeNull();
+    expect(useDocumentStore.getState().files[0]).toMatchObject({
+      content: "mine",
+      diskContent: "merged",
+      isDirty: true,
+    });
+    expect(useZoteroStore.getState().error).toMatch(/changed.*try again/i);
+    if (stage === "save")
+      expect(invoke).not.toHaveBeenCalledWith(
+        "zotero_record_sync",
+        expect.anything(),
+      );
   });
 
   it.each([
@@ -1535,6 +1749,8 @@ it("shares the opener store and registers native and focus listeners only in the
   });
   vi.resetModules();
   const owner = (await import("./zotero-store")).useZoteroStore;
+  const historyWorkspace = (await import("./history-workspace-store"))
+    .useHistoryWorkspaceStore;
   const nativeCount = () =>
     listen.mock.calls.filter(([event]) => event === "zotero:config-changed")
       .length;
@@ -1553,7 +1769,7 @@ it("shares the opener store and registers native and focus listeners only in the
           kind: "editor",
           fileId: "child.tex",
           document: useDocumentStore,
-          stores: { zotero: owner },
+          stores: { zotero: owner, historyWorkspace },
         },
       ],
     ]),
@@ -1561,6 +1777,15 @@ it("shares the opener store and registers native and focus listeners only in the
   vi.resetModules();
   const child = (await import("./zotero-store")).useZoteroStore;
   expect(child.getState()).toBe(owner.getState());
+  const childGuard = await import("@/lib/extensions/workspace-guard");
+  for (const open of [true, false]) {
+    historyWorkspace.getState().setOpen(open);
+    expect(
+      childGuard
+        .checkWorkspaceOperation("editor-mutate")
+        .some(({ code }) => code === "rewind-open"),
+    ).toBe(open);
+  }
   expect(nativeCount()).toBe(1);
   expect(focusCount()).toBe(count);
 });

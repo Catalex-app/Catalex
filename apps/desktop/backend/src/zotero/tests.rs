@@ -2531,6 +2531,50 @@ async fn duplicate_behavior_defaults_to_skip_and_persists_across_sync() -> TestR
 }
 
 #[tokio::test]
+async fn only_missing_global_settings_allow_first_run_defaults() -> TestResult {
+    use crate::workspace_mcp::WorkspaceCapabilities;
+
+    let temp = TempDir::new()?;
+    let service = make_test_service(&temp, String::new(), String::new(), String::new());
+    let zotero = &service.zotero;
+    let project = temp.path().join("paper");
+    fs::create_dir_all(&project)?;
+    let root = project.to_string_lossy();
+    let patch = serde_json::from_value(json!({ "enabled": true }))?;
+    zotero.set_project_config(&service, &root, patch).await?;
+    let path = zotero.global_config_path();
+    assert!(!path.exists());
+    assert!(zotero.read_global_config_checked()?.extension_enabled);
+    assert!(zotero.is_project_enabled(&service, &root));
+    let plan = || WorkspaceCapabilities::resolve(&service, &root);
+    assert!(plan().tool_names().contains(&"zotero_search"));
+
+    fs::create_dir_all(&service.data_dir)?;
+    for directory in [false, true] {
+        if directory {
+            fs::remove_file(&path)?;
+            fs::create_dir(&path)?;
+        } else {
+            fs::write(&path, "{broken")?;
+        }
+        assert!(!zotero.is_project_enabled(&service, &root));
+        let status = zotero.status(false).await;
+        assert!(!status.extension_enabled && !status.connected);
+        assert!(!status.local_enabled && !status.bbt_enabled && !status.web_enabled);
+        assert!(!plan().tool_names().iter().any(|name| name.starts_with("zotero_")));
+        assert!(zotero.record_sync(&service, &root, None, HashMap::new(), None).await.is_err());
+        let patch = serde_json::from_value(json!({ "extensionEnabled": true }))?;
+        assert!(zotero.set_connector_settings(&service, patch).await.is_err());
+        assert!(zotero.clear_web_api_key(&service).await.is_err());
+        assert!(zotero.save_web_api_key(&service, "test").await.unwrap_err().contains("settings"));
+        if !directory {
+            assert_eq!(fs::read_to_string(&path)?, "{broken");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn extension_defaults_on_and_preserves_legacy_connectors_across_toggles() -> TestResult {
     let temp = TempDir::new()?;
     let service = make_test_service(&temp, String::new(), String::new(), String::new());

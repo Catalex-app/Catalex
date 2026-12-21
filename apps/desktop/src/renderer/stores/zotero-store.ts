@@ -195,10 +195,21 @@ interface ZoteroState {
 
 const create = createPanelStore("zotero");
 let statusSeq = 0;
+let validateSeq = 0;
+// Only the active project can merge. Disabling it invalidates work even after re-enabling.
+let disableGeneration = 0;
 let browseSeq = 0;
 let configSeq = 0;
 
 export const useZoteroStore = create<ZoteroState>((set, get) => {
+  function publishConnectorStatus(status: ZoteroStatus) {
+    set(
+      status.connected
+        ? { status }
+        : { status, libraries: [], collections: [], tags: [] },
+    );
+  }
+
   async function saveBibSetting(
     patch: Pick<
       ZoteroProjectConfigPatch,
@@ -233,6 +244,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
     if (get().isSyncing) return null;
     const { projectRoot, projectRole } = useDocumentStore.getState();
     const expected = getWorkspaceMutationSnapshot();
+    const generation = disableGeneration;
     set({ isSyncing: true, error: null });
     try {
       if (!projectRoot) throw new Error("Open a project first.");
@@ -300,6 +312,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
             },
           ];
         if (
+          generation !== disableGeneration ||
           activeProjectRoot !== projectRoot ||
           useDocumentStore.getState().projectRole !== projectRole ||
           projectConfig.lastSyncedAt !== revision.lastSyncedAt ||
@@ -377,15 +390,15 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
                 }
               : undefined,
             afterWrite: async (recheck) => {
-              try {
+              recheck();
+              if (changed) {
+                const counts = `+${addedCount}${updatedCount ? `, ~${updatedCount}` : ""}`;
+                await snapshot(
+                  `${file ? "Synced" : "Created"} ${targetBibPath} (${counts})`,
+                );
                 recheck();
-                if (changed) {
-                  const counts = `+${addedCount}${updatedCount ? `, ~${updatedCount}` : ""}`;
-                  await snapshot(
-                    `${file ? "Synced" : "Created"} ${targetBibPath} (${counts})`,
-                  );
-                  recheck();
-                }
+              }
+              try {
                 const updated = await recordZoteroSync({
                   projectRoot,
                   targetBibPath,
@@ -406,22 +419,29 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
           },
           policy(config),
         );
-      const verifyCommitted = (revision: ZoteroProjectConfig) => {
+      const verifiedTarget = () => {
+        const current = findTarget();
+        if (
+          !current ||
+          current.id !== (file?.id ?? targetBibPath) ||
+          current.content !== mergedBibtex ||
+          current.externalChange ||
+          current.isDirty
+        )
+          throw new Error(
+            "The target .bib file changed after sync. Try again.",
+          );
+        return current;
+      };
+      // Even a metadata-only warning can authorize citation insertion.
+      verifiedTarget();
+      const verifyWorkspace = (revision: ZoteroProjectConfig) => {
         assertWorkspaceGeneration(committed);
         assertWorkspaceOperation(
           "project-file-write",
           target,
           policy(revision),
         );
-        const current = findTarget();
-        if (
-          !current ||
-          current.id !== (file?.id ?? targetBibPath) ||
-          current.content !== mergedBibtex ||
-          current.isDirty
-        )
-          throw new Error("The target .bib file changed after sync.");
-        return current;
       };
       if (!record.updated) {
         const { metadataSyncError } = record;
@@ -433,7 +453,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
       const { updated } = record;
       try {
         // A config broadcast may already have delivered our own revision.
-        verifyCommitted(policy(updated)().length ? config : updated);
+        verifyWorkspace(policy(updated)().length ? config : updated);
         publishConfig(updated);
       } catch {
         // Metadata is durable, but the workspace moved on. Do not publish
@@ -441,14 +461,18 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
         return { ...outcome, undo: null };
       }
 
+      const verifyUndo = () => {
+        verifyWorkspace(updated);
+        return verifiedTarget();
+      };
       const undo = async () => {
         if (get().isSyncing) return false;
         set({ isSyncing: true });
         try {
-          const current = verifyCommitted(updated);
+          const current = verifyUndo();
           // Another window can commit before its config broadcast arrives.
           const saved = await getZoteroProjectConfig(projectRoot);
-          verifyCommitted(updated);
+          verifyUndo();
           if (
             !saved.enabled ||
             saved.lastSyncedAt !== updated.lastSyncedAt ||
@@ -459,7 +483,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
             projectRoot,
             targetBibPath,
           );
-          verifyCommitted(updated);
+          verifyUndo();
           if (conflict) return false;
           // Reject stale toasts before reserving a deletion. The final disk
           // check runs inside the queue, after the deletion checkpoint.
@@ -468,7 +492,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
             (await readTexFileContent(current.absolutePath)) !== mergedBibtex
           )
             return false;
-          verifyCommitted(updated);
+          verifyUndo();
           const { generation: reverted, value: restored } =
             await commitWorkspaceFile(
               {
@@ -637,34 +661,36 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
         set({ error: "Enter a Zotero Web API key." });
         return false;
       }
-      set({ isValidating: true, error: null });
+      const seq = ++statusSeq;
+      const validation = ++validateSeq;
+      set({ isLoadingStatus: false, isValidating: true, error: null });
       try {
         const status = await saveZoteroWebApiKey(trimmed);
-        set({ status, isValidating: false });
-        if (status.connected) {
-          await get().refreshBrowse();
+        if (seq === statusSeq) {
+          set({ status });
+          if (status.connected) await get().refreshBrowse();
         }
         return true;
       } catch (err) {
-        set({
-          error: errorMessage(err, "Failed to save Zotero Web API key."),
-          isValidating: false,
-        });
+        if (seq === statusSeq)
+          set({
+            error: errorMessage(err, "Failed to save Zotero Web API key."),
+          });
         return false;
+      } finally {
+        if (validation === validateSeq) set({ isValidating: false });
       }
     },
 
     clearWebApiKey: async () => {
-      set({ error: null });
+      const seq = ++statusSeq;
+      set({ isLoadingStatus: false, error: null });
       try {
         const status = await clearZoteroWebApiKey();
-        set((state) => ({
-          status,
-          libraries: status.connected ? state.libraries : [],
-          collections: status.connected ? state.collections : [],
-          tags: status.connected ? state.tags : [],
-        }));
+        if (seq !== statusSeq) return;
+        publishConnectorStatus(status);
       } catch (err) {
+        if (seq !== statusSeq) return;
         set({
           error: errorMessage(err, "Failed to clear Zotero Web API key."),
         });
@@ -672,21 +698,21 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
     },
 
     updateConnectorSettings: async (patch) => {
+      if (patch.extensionEnabled === false) disableGeneration++;
+      const seq = ++statusSeq;
       const wasConnected = Boolean(get().status?.connected);
-      set({ error: null });
+      set({ isLoadingStatus: false, error: null });
       try {
         const status = await setZoteroConnectorSettings(patch);
-        set((state) => ({
-          status,
-          libraries: status.connected ? state.libraries : [],
-          collections: status.connected ? state.collections : [],
-          tags: status.connected ? state.tags : [],
-        }));
+        // Settings still needs its own acknowledgement for shortcut reconciliation.
+        if (seq !== statusSeq) return status;
+        publishConnectorStatus(status);
         if (!wasConnected && status.connected) {
           await get().refreshBrowse();
         }
         return status;
       } catch (err) {
+        if (seq !== statusSeq) return null;
         set({
           error: errorMessage(
             err,
@@ -701,6 +727,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
       const projectRoot =
         get().activeProjectRoot ?? useDocumentStore.getState().projectRoot;
       if (!projectRoot) return;
+      if (!enabled) disableGeneration++;
       set({ error: null });
       try {
         const updated = await setZoteroProjectConfig(projectRoot, { enabled });
@@ -863,9 +890,18 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
 });
 
 export function handleZoteroConfigChanged(payload: unknown) {
-  const data = payload as { projectRoot?: string | null } | null;
+  const data = payload as {
+    projectRoot?: string | null;
+    enabled?: boolean | null;
+  } | null;
   const state = useZoteroStore.getState();
   const isGlobalChange = !data?.projectRoot;
+  // A subsequent enable can already be on disk when the refresh runs.
+  if (
+    data?.enabled === false &&
+    (isGlobalChange || data.projectRoot === state.activeProjectRoot)
+  )
+    disableGeneration++;
   if (isGlobalChange) {
     const wasConnected = Boolean(
       state.status?.extensionEnabled && state.status.connected,
@@ -929,6 +965,12 @@ if (typeof window !== "undefined" && !getPanelWindowSession()) {
     const switched = state.activeProjectRoot !== previous.activeProjectRoot;
     const toggled =
       state.status?.extensionEnabled !== previous.status?.extensionEnabled;
+    if (
+      (toggled && state.status?.extensionEnabled === false) ||
+      (previous.projectConfig?.enabled &&
+        state.projectConfig?.enabled === false)
+    )
+      disableGeneration++;
     if (switched) configSeq++;
     if (!switched && !toggled) return;
     statusSeq++;

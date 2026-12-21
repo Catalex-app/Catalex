@@ -151,6 +151,7 @@ import {
   keyboardShortcutFromEvent,
   KEYBOARD_SHORTCUT_ACTIONS,
   KEYBOARD_SHORTCUT_GROUPS,
+  getDefaultKeyboardShortcut,
   type KeyboardShortcutActionId,
   reconcileReenabledExtensionShortcuts,
   resolveKeyboardShortcut,
@@ -522,7 +523,7 @@ function ShortcutRecorder({
           </span>
         )}
       </button>
-      {isRecording && error ? (
+      {error ? (
         <span className="max-w-64 text-right font-sans text-destructive text-xs">
           {error}
         </span>
@@ -1245,7 +1246,10 @@ export function SettingsWindow() {
   );
   const [recordingShortcut, setRecordingShortcut] =
     useState<KeyboardShortcutActionId | null>(null);
-  const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [shortcutError, setShortcutError] = useState<{
+    actionId: KeyboardShortcutActionId;
+    message: string;
+  } | null>(null);
   const [pendingScrollRowId, setPendingScrollRowId] = useState<string | null>(
     null,
   );
@@ -2182,24 +2186,28 @@ export function SettingsWindow() {
     setGlobalPromptDraft(null);
     broadcastSettingsChanged();
   };
+  const findShortcutConflict = (
+    actionId: KeyboardShortcutActionId,
+    binding: string,
+  ) => {
+    const conflict = activeShortcuts.find(
+      (action) =>
+        action.id !== actionId &&
+        resolveKeyboardShortcut(keyboardShortcutOverrides, action.id) ===
+          binding,
+    );
+    return conflict ? `Already used by ${conflict.label}.` : null;
+  };
   const handleShortcutCapture = (
     actionId: KeyboardShortcutActionId,
     binding: string | null,
   ) => {
     if (binding !== null) {
-      const validationError = validateKeyboardShortcut(binding);
-      if (validationError) {
-        setShortcutError(validationError);
-        return;
-      }
-      const conflictingAction = activeShortcuts.find(
-        (action) =>
-          action.id !== actionId &&
-          resolveKeyboardShortcut(keyboardShortcutOverrides, action.id) ===
-            binding,
-      );
-      if (conflictingAction) {
-        setShortcutError(`Already used by ${conflictingAction.label}.`);
+      const message =
+        validateKeyboardShortcut(binding) ??
+        findShortcutConflict(actionId, binding);
+      if (message) {
+        setShortcutError({ actionId, message });
         return;
       }
     }
@@ -2210,6 +2218,14 @@ export function SettingsWindow() {
     broadcastSettingsChanged();
   };
   const handleShortcutReset = (actionId: KeyboardShortcutActionId) => {
+    const message = findShortcutConflict(
+      actionId,
+      getDefaultKeyboardShortcut(actionId),
+    );
+    if (message) {
+      setShortcutError({ actionId, message });
+      return;
+    }
     resetKeyboardShortcut(actionId);
     if (recordingShortcut === actionId) setRecordingShortcut(null);
     setShortcutError(null);
@@ -3225,8 +3241,8 @@ export function SettingsWindow() {
                                     action.id,
                                   )}
                                   error={
-                                    recordingShortcut === action.id
-                                      ? shortcutError
+                                    shortcutError?.actionId === action.id
+                                      ? shortcutError.message
                                       : null
                                   }
                                   isRecording={recordingShortcut === action.id}

@@ -1093,6 +1093,29 @@ export async function commitProjectFileMutation<T>(
         throw new Error("The target file changed before deletion.");
       await deleteFileFromDisk(current.absolutePath);
       assertWorkspace();
+      const live = useDocumentStore
+        .getState()
+        .files.find((f) => f.id === current.id);
+      if (live && (live.isDirty || live.content !== current.content)) {
+        // The path lock serializes saves, but typing can continue during Trash.
+        const written = live.content;
+        if (written !== undefined) {
+          await createFileOnDisk(projectRoot, relativePath, written);
+          assertWorkspace();
+          useDocumentStore.setState(({ files }) => ({
+            files: files.map((latest) =>
+              latest.id === current.id
+                ? {
+                    ...latest,
+                    diskContent: written,
+                    isDirty: latest.content !== written,
+                  }
+                : latest,
+            ),
+          }));
+        }
+        throw new Error("File edited during deletion. Undo stopped.");
+      }
       publishDeletedFile(current.id);
     } else {
       if (current?.isDirty) {
@@ -1138,7 +1161,7 @@ export async function commitProjectFileMutation<T>(
       content === null ? undefined : { id: file?.id ?? relativePath, content };
     const recheck = () => {
       if (check(written)?.isDirty)
-        throw new Error("The target file changed while saving.");
+        throw new Error("The target file changed while saving. Try again.");
     };
     const value = await mutation.afterWrite(recheck);
     // coordinateDocumentMutation advances once more when it releases this lock.

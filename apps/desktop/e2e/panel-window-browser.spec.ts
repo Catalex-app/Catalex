@@ -787,3 +787,43 @@ test("Author pop-out keeps Quick Cite and citation insertion local while sharing
     });
   await editor.close();
 });
+
+test("Author editor pop-out blocks Quick Cite and local completion during Rewind", async ({
+  page,
+}) => {
+  await page.goto("/?onboarding-demo&zotero=1");
+  await expect(page.getByTestId("latex-editor-toolbar")).toBeVisible();
+  const opened = page.waitForEvent("popup");
+  await openExpandAction(page, "Editor");
+  await page
+    .getByRole("menuitem", { name: "Pop out Editor", exact: true })
+    .click();
+  const editor = await opened;
+  const content = editor.locator(".cm-content").first();
+  await expect(content).toBeVisible();
+  const rewind = (open: boolean) =>
+    page.evaluate(async (value) => {
+      const path = "/src/renderer/stores/history-workspace-store.ts";
+      const { useHistoryWorkspaceStore } = await import(path);
+      useHistoryWorkspaceStore.getState().setOpen(value);
+    }, open);
+  await rewind(true);
+  await editor.keyboard.press("ControlOrMeta+Shift+k");
+  await expect(editor.getByRole("dialog")).toHaveCount(0);
+  await content.focus();
+  await editor.keyboard.press("ControlOrMeta+Home");
+  await editor.keyboard.insertText("\\cite{vaswani");
+  const local = editor
+    .getByRole("group", { name: "Citation suggestions" })
+    .getByText("vaswani2017attention", { exact: true });
+  await expect(local).toBeVisible();
+  await editor.keyboard.press("Tab");
+  await expect(content).toContainText("\\cite{vaswani");
+  await expect(content).not.toContainText("\\cite{vaswani2017attention");
+  await rewind(false);
+  await editor.keyboard.press("Tab");
+  await expect(content).toContainText("\\cite{vaswani2017attention");
+  await editor.keyboard.press("ControlOrMeta+Shift+k");
+  await expect(editor.getByRole("dialog")).toBeVisible();
+  await editor.close();
+});
