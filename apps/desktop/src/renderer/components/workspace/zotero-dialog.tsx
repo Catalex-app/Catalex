@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,7 +53,10 @@ import {
 } from "@/components/ui/popover";
 import { PopupHeader, PopupSeparator } from "@/components/ui/popup-surface";
 import { Hint } from "@/components/ui/tooltip";
-import { createZoteroContextBadge } from "@/lib/chat-context";
+import {
+  createZoteroContextBadge,
+  mergePendingAttachments,
+} from "@/lib/chat-context";
 import {
   findReferencedBibSources,
   projectBibPaths,
@@ -161,7 +165,11 @@ export function ZoteroDialog({
   onTabChange,
   onOpenChange,
   onOpenApiKeyDialog,
+  originFileId,
+  targetChatId,
 }: {
+  originFileId?: string | null;
+  targetChatId?: string | null;
   open: boolean;
   activeTab: ZoteroDialogTab;
   onTabChange: (tab: ZoteroDialogTab) => void;
@@ -188,7 +196,8 @@ export function ZoteroDialog({
   const files = useDocumentStore((s) => s.files);
   const activeFileId = useDocumentStore((s) => s.activeFileId);
 
-  const enabled = Boolean(projectConfig?.enabled);
+  const effectiveOriginFileId = originFileId ?? activeFileId;
+  const enabled = Boolean(status?.extensionEnabled && projectConfig?.enabled);
   const projectRole = useDocumentStore((s) => s.projectRole);
   const connected = Boolean(status?.connected);
   const duplicateBehavior = projectConfig?.duplicateBehavior ?? "skip";
@@ -222,7 +231,7 @@ export function ZoteroDialog({
   );
   const sourceLabel = useMemo(() => formatZoteroSourceLabel(status), [status]);
   const activeTexContent = useMemo(() => {
-    const active = files.find((file) => file.id === activeFileId);
+    const active = files.find((file) => file.id === effectiveOriginFileId);
     if (
       active &&
       (active.type === "tex" ||
@@ -231,7 +240,7 @@ export function ZoteroDialog({
       return active.content;
     }
     return undefined;
-  }, [files, activeFileId]);
+  }, [files, effectiveOriginFileId]);
   const resolvedBibPath = useMemo(
     () =>
       resolveTargetBibPath(
@@ -324,6 +333,15 @@ export function ZoteroDialog({
   const browseAttemptedForOpenRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
 
+  const attachGeneration = useRef(0);
+  useLayoutEffect(() => {
+    if (!enabled || !connected || projectRole !== "author")
+      pendingOnCloseRef.current = null;
+    return () => {
+      attachGeneration.current++;
+    };
+  }, [open, enabled, connected, projectRoot, projectRole, targetChatId]);
+
   // Cmd+Shift+K and the editor citation popup both open the Cite tab.
   useExtensionAction("zotero-quick-cite", {
     enabled: Boolean(
@@ -357,7 +375,8 @@ export function ZoteroDialog({
       pendingOpenBibPickerRef.current = false;
       const onClose = pendingOnCloseRef.current;
       pendingOnCloseRef.current = null;
-      onClose?.();
+      if (!window.closed && useZoteroStore.getState().status?.extensionEnabled)
+        onClose?.();
     }
     if (!justOpened) return;
 
@@ -760,12 +779,21 @@ export function ZoteroDialog({
     clearError();
     const outcome = await mergeItemsIntoBib(
       selectedItems.map(({ libraryId, key }) => ({ libraryId, key })),
+      { originFileId: effectiveOriginFileId },
     );
-    if (outcome) showZoteroBibMergeToast(outcome);
-  }, [selectedItems, isSyncing, clearError, mergeItemsIntoBib]);
+    if (outcome && !window.closed) showZoteroBibMergeToast(outcome);
+  }, [
+    selectedItems,
+    isSyncing,
+    clearError,
+    mergeItemsIntoBib,
+    effectiveOriginFileId,
+  ]);
 
   const handleAttachToChat = useCallback(async () => {
     if (selectedItems.length === 0 || isAttaching) return;
+    const chatId = targetChatId ?? useAgentChatStore.getState().activeTabId;
+    const generation = attachGeneration.current;
     setIsAttaching(true);
     try {
       const missingRefs: ZoteroItemRef[] = [];
@@ -775,20 +803,35 @@ export function ZoteroDialog({
         }
       }
 
-      if (missingRefs.length > 0) {
-        const fetched = await getItemDetails(missingRefs);
-        for (const detail of fetched) {
-          detailCacheRef.current.set(itemRefId(detail), detail);
-        }
-      }
-
+      const fetched = missingRefs.length
+        ? await getItemDetails(missingRefs)
+        : [];
+      if (window.closed || generation !== attachGeneration.current) return;
+      const doc = useDocumentStore.getState();
+      const state = useZoteroStore.getState();
       const chat = useAgentChatStore.getState();
-      let attachedCount = 0;
-      let singleCitekey = "";
-
-      for (const item of selectedItems) {
+      const target = chat.tabs.find(
+        (tab) => tab.id === chatId && !tab.archived,
+      );
+      if (
+        !projectRoot ||
+        projectRoot !== doc.projectRoot ||
+        doc.projectRole !== "author" ||
+        state.activeProjectRoot !== projectRoot ||
+        !state.status?.extensionEnabled ||
+        !state.projectConfig?.enabled ||
+        chat.chatProjectRoot !== projectRoot ||
+        chat.isLeavingProject ||
+        !target
+      ) {
+        toast.error("The original chat or project is no longer available.");
+        return;
+      }
+      for (const detail of fetched)
+        detailCacheRef.current.set(itemRefId(detail), detail);
+      const badges = selectedItems.map((item) => {
         const detail = detailCacheRef.current.get(itemRefId(item));
-        const badge = createZoteroContextBadge({
+        return createZoteroContextBadge({
           libraryId: detail?.libraryId ?? item.libraryId,
           itemKey: detail?.key ?? item.key,
           citekey: detail?.citekey ?? item.citekey,
@@ -799,20 +842,28 @@ export function ZoteroDialog({
           abstractText: detail?.abstractText ?? null,
           bibtex: detail?.bibtex ?? "",
         });
-        chat.addPendingAttachment(badge);
-        singleCitekey = detail?.citekey ?? item.citekey;
-        attachedCount += 1;
+      });
+      const attachedCount = badges.length;
+      const singleCitekey = badges[0].zotero?.citekey;
+      if (chat.activeTabId === chatId) {
+        for (const badge of badges) chat.addPendingAttachment(badge);
+        if (!targetChatId) chat.requestDrawerOpen();
+      } else {
+        // The pending queue follows the active tab. Preserve the captured tab instead.
+        chat.saveDraft(chatId, {
+          ...target.draft,
+          pinnedContexts: mergePendingAttachments(
+            target.draft.pinnedContexts,
+            badges,
+          ),
+        });
       }
-
-      if (attachedCount > 0) {
-        chat.requestDrawerOpen();
-        toast.success(
-          attachedCount === 1
-            ? `Attached ${singleCitekey} to chat`
-            : `Attached ${attachedCount} references to chat`,
-        );
-        onOpenChange(false);
-      }
+      toast.success(
+        attachedCount === 1
+          ? `Attached ${singleCitekey} to chat`
+          : `Attached ${attachedCount} references to chat`,
+      );
+      onOpenChange(false);
     } catch (err) {
       toast.error(
         err instanceof Error
@@ -822,7 +873,14 @@ export function ZoteroDialog({
     } finally {
       setIsAttaching(false);
     }
-  }, [selectedItems, isAttaching, getItemDetails, onOpenChange]);
+  }, [
+    selectedItems,
+    isAttaching,
+    getItemDetails,
+    onOpenChange,
+    projectRoot,
+    targetChatId,
+  ]);
 
   const handleKeyDown = useCallback(
     (event: React.KeyboardEvent) => {

@@ -9,10 +9,9 @@ import { resolveSelectionContextTarget } from "./agent-chat/chat-composer";
 import { normalizeDocumentText } from "@/lib/document-text";
 import {
   isSelectionRangeContextLabel,
-  zoteroItemSelectUrl,
   type ChatContextBadge,
 } from "@/lib/chat-context";
-import { open as openExternal } from "@/lib/desktop/shell";
+import { resolveChatContextProvider } from "@/lib/extensions/chat-context-providers";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useProposedChangesStore } from "@/stores/proposed-changes-store";
 import { invoke } from "@/lib/desktop/core";
@@ -697,14 +696,8 @@ export function ReviewerWorkflowPanel({
               else selection?.range.clear?.();
             },
             onActivateContext: (context) => {
-              if (context.zotero) {
-                const url = zoteroItemSelectUrl(
-                  context.zotero.libraryId,
-                  context.zotero.itemKey,
-                );
-                if (url) void openExternal(url);
-                return;
-              }
+              const provider = resolveChatContextProvider(context);
+              if (provider) return provider.activate(context);
               if (context.pdf) paper.onActivateContext(context);
               else {
                 const range = stageRange(context);

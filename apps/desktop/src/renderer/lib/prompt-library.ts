@@ -1,3 +1,4 @@
+import { isExtensionChatContext } from "./extensions/chat-context-providers";
 import {
   captureProposedDraft,
   isEarlierDraftContext,
@@ -52,7 +53,7 @@ export function isPromptSelection(context: ChatContextBadge) {
   return (
     !context.comment &&
     !context.imageDataUrl &&
-    !context.zotero &&
+    !isExtensionChatContext(context) &&
     Boolean(context.selectedText.trim()) &&
     (context.selectionPinned || isSelectionRangeContextLabel(context.label)) &&
     !context.selectionKey?.startsWith("file:")

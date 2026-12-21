@@ -176,3 +176,23 @@ describe("Zotero context attachment", () => {
     expect(merged[1].zotero?.libraryId).toBe("group:42");
   });
 });
+
+it("keeps old reference snapshots distinct from similarly labelled selections", () => {
+  const saved = {
+    ...createZoteroContextBadge({
+      libraryId: "user",
+      itemKey: "ABC",
+      citekey: "abc",
+      title: "Quote",
+      bibtex: "",
+    }),
+    attachment: undefined,
+    label: "@sample.tex:1:1-1:6",
+    selectionPinned: true,
+  };
+  const selection = { ...saved, zotero: undefined };
+  expect(isPromptSelection(saved)).toBe(false);
+  expect(isSameSelectionContext(saved, selection)).toBe(false);
+  expect(isSameSelectionContext(selection, saved)).toBe(false);
+  expect(mergePendingAttachments([selection], [saved])).toHaveLength(2);
+});

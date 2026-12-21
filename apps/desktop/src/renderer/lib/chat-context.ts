@@ -1,3 +1,8 @@
+import {
+  resolveChatContextProvider,
+  isExtensionChatContext,
+} from "./extensions/chat-context-providers";
+export { zoteroItemSelectUrl } from "./extensions/chat-context-providers";
 import type { PdfCommentAnchor } from "@/components/workspace/editor/inline-comments";
 import type { PdfSource } from "./mupdf/pdf-source";
 import type { PdfTextRange } from "./mupdf/types";
@@ -52,19 +57,6 @@ export interface ChatContextBadge {
     from?: number;
     to?: number;
   };
-}
-
-export function zoteroItemSelectUrl(
-  libraryId: string,
-  itemKey: string,
-): string | null {
-  const key = itemKey.trim();
-  if (!/^[A-Za-z0-9_-]+$/.test(key)) return null;
-  const lib = libraryId.trim() || "user";
-  if (lib === "user") return `zotero://select/library/items/${key}`;
-  const group = lib.match(/^group:(\d+)$/);
-  if (group) return `zotero://select/groups/${group[1]}/items/${key}`;
-  return null;
 }
 
 export function createZoteroContextBadge(
@@ -146,14 +138,12 @@ export function isSameSelectionContext(
   a: ChatContextBadge,
   b: ChatContextBadge,
 ): boolean {
-  if (a.zotero || b.zotero) {
-    return Boolean(
-      a.zotero &&
-        b.zotero &&
-        a.zotero.libraryId === b.zotero.libraryId &&
-        a.zotero.itemKey === b.zotero.itemKey,
+  const provider = resolveChatContextProvider(a);
+  if (provider)
+    return (
+      provider === resolveChatContextProvider(b) && provider.isSameContext(a, b)
     );
-  }
+  if (isExtensionChatContext(b)) return false;
   if (a.pdf || b.pdf) {
     return Boolean(
       a.pdf &&
@@ -180,7 +170,7 @@ export function mergePendingAttachments(
   const next = [...existing];
   for (const attachment of incoming) {
     const duplicate = next.some((item) =>
-      attachment.zotero || item.zotero
+      isExtensionChatContext(attachment) || isExtensionChatContext(item)
         ? isSameSelectionContext(item, attachment)
         : item.label === attachment.label,
     );

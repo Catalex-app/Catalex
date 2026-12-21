@@ -72,11 +72,13 @@ import {
   isSelectionRangeContextLabel,
   isSameSelectionContext,
   mergePendingAttachments,
-  zoteroItemSelectUrl,
   type PdfSelectionAnchor,
 } from "@/lib/chat-context";
 export { isSelectionRangeContextLabel } from "@/lib/chat-context";
-import { open as openExternal } from "@/lib/desktop/shell";
+import {
+  resolveChatContextProvider,
+  isExtensionChatContext,
+} from "@/lib/extensions/chat-context-providers";
 import { useProjectComments } from "@/components/workspace/editor/use-project-comments";
 import { commentColors } from "@/lib/comment-colors";
 import {
@@ -226,7 +228,8 @@ function pinnedContextsEqual(a: PinnedContext[], b: PinnedContext[]): boolean {
       context.comment?.id === other.comment?.id &&
       context.comment?.agent === other.comment?.agent &&
       JSON.stringify(context.comment) === JSON.stringify(other.comment) &&
-      JSON.stringify(context.zotero) === JSON.stringify(other.zotero)
+      (!(isExtensionChatContext(context) || isExtensionChatContext(other)) ||
+        JSON.stringify(context) === JSON.stringify(other))
     );
   });
 }
@@ -271,6 +274,7 @@ export function resolveSelectionContextTarget(
   context: Pick<PinnedContext, "label" | "filePath"> & Partial<PinnedContext>,
   files: Pick<ProjectFile, "id" | "relativePath" | "content">[],
 ): SelectionContextTarget | null {
+  if (isExtensionChatContext(context)) return null;
   const parsed = parseSelectionContextLabel(context.label);
   if (!parsed) return null;
 
@@ -1719,6 +1723,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       }
       if (
         context &&
+        !isExtensionChatContext(context) &&
         isSelectionRangeContextLabel(context.label) &&
         (!context.selectionPinned ||
           context.label === editorSelection?.label ||
@@ -1759,14 +1764,8 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
 
   const handlePinnedContextActivate = useCallback(
     (context: PinnedContext) => {
-      if (context.zotero) {
-        const url = zoteroItemSelectUrl(
-          context.zotero.libraryId,
-          context.zotero.itemKey,
-        );
-        if (url) void openExternal(url);
-        return;
-      }
+      const provider = resolveChatContextProvider(context);
+      if (provider) return provider.activate(context);
       if (context.comment) {
         window.dispatchEvent(
           new CustomEvent(PDF_COMMENT_NAVIGATE_EVENT, {
@@ -1844,7 +1843,8 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       const retained = prev.filter(
         (context) =>
           keepContext(context) &&
-          (context.selectionPinned ||
+          (isExtensionChatContext(context) ||
+            context.selectionPinned ||
             (!isSelectionRangeContextLabel(context.label) && !context.comment)),
       );
       const target =
@@ -2261,6 +2261,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     Boolean(input.trim()) ||
     pinnedContexts.some(
       (context) =>
+        isExtensionChatContext(context) ||
         Boolean(context.imageDataUrl) ||
         context.selectionKey?.startsWith("file:") ||
         (!context.comment &&
@@ -2304,6 +2305,16 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     // Clear only once the store accepts or safely queues this prompt.
     const contexts =
       composerContext?.prepareContexts?.(pinnedContexts) ?? pinnedContexts;
+    const unavailable = contexts.filter(
+      (context) => resolveChatContextProvider(context)?.isAvailable() === false,
+    );
+    if (
+      unavailable.length &&
+      !window.confirm(
+        `Extension unavailable for ${unavailable.map((context) => context.label).join(", ")}. Send the saved snapshot${unavailable.length > 1 ? "s" : ""} to the agent? Cancel to remove or review the attachments.`,
+      )
+    )
+      return;
     void sendPrompt(
       finalPrompt,
       contexts.length ? contexts : undefined,
@@ -2557,6 +2568,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       maxRows={activeQuestion ? undefined : isExpanded ? 3 : 2}
       className={!isExpanded && !activeQuestion ? "shrink" : undefined}
       isLive={(context) =>
+        !isExtensionChatContext(context) &&
         !context.selectionPinned &&
         (Boolean(context.comment) ||
           isSelectionRangeContextLabel(context.label))
@@ -2597,7 +2609,11 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
                 ),
               )
             }
-            onPreview={() => previewContext(ctx)}
+            onPreview={
+              isExtensionChatContext(ctx)
+                ? undefined
+                : () => previewContext(ctx)
+            }
             onPreviewEnd={clearContextPreview}
           />
         );

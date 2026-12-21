@@ -1,3 +1,4 @@
+import { resolveChatContextProvider } from "./extensions/chat-context-providers";
 import {
   chatContextItems,
   isSelectionRangeContextLabel,
@@ -5,16 +6,9 @@ import {
   type ChatPromptContext,
 } from "./chat-context";
 
-const ZOTERO_ABSTRACT_MAX_CHARS = 2_000;
-
-function truncateText(text: string, maxChars: number): string {
-  const trimmed = text.trim();
-  const characters = Array.from(trimmed);
-  if (characters.length <= maxChars) return trimmed;
-  return `${characters.slice(0, maxChars).join("").trimEnd()}…`;
-}
-
 function formatAttachment(context: ChatContextBadge): string {
+  const provider = resolveChatContextProvider(context);
+  if (provider) return provider.formatPrompt(context);
   const comment = context.comment;
   if (comment) {
     const location = context.pdf
@@ -39,30 +33,6 @@ function formatAttachment(context: ChatContextBadge): string {
       ...(location ? [`Location: ${location}`] : []),
       ...(context.pdf ? [`Selected PDF text:\n${context.selectedText}`] : []),
       `Comment:\n${comment.text}`,
-    ].join("\n");
-  }
-  const zotero = context.zotero;
-  if (zotero) {
-    const authors = zotero.authors
-      ?.map((author) => author.trim())
-      .filter(Boolean);
-    const year = zotero.year?.trim();
-    const venue = zotero.venue?.trim();
-    const abstractText = zotero.abstractText?.trim();
-    const bibtex = zotero.bibtex.trim();
-    return [
-      "[Attached Zotero reference]",
-      `Citekey: ${zotero.citekey}`,
-      `Title: ${zotero.title}`,
-      ...(authors?.length ? [`Authors: ${authors.join(", ")}`] : []),
-      ...(year ? [`Year: ${year}`] : []),
-      ...(venue ? [`Venue: ${venue}`] : []),
-      ...(abstractText
-        ? [
-            `Abstract:\n${truncateText(abstractText, ZOTERO_ABSTRACT_MAX_CHARS)}`,
-          ]
-        : []),
-      ...(bibtex ? [`BibTeX:\n${bibtex}`] : []),
     ].join("\n");
   }
   const range = context.label.match(

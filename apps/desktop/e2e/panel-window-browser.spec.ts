@@ -698,3 +698,92 @@ for (const kind of ["latex", "markdown"] as const) {
     await expect(menuStatistics).toHaveCount(0);
   });
 }
+
+test("Author pop-out keeps Quick Cite and citation insertion local while sharing the bibliography", async ({
+  page,
+}) => {
+  await page.goto("/?onboarding-demo&zotero=1");
+  await expect(page.getByTestId("latex-editor-toolbar")).toBeVisible();
+  await page.evaluate(async () => {
+    const path = "/src/renderer/stores/document-store.ts";
+    const { useDocumentStore } = await import(path);
+    const doc = useDocumentStore.getState();
+    doc.updateFileContent("demo-paper.tex", "\\bibliography{appendix}\n");
+    doc.updateFileContent("short-letter.tex", "\\bibliography{references}\n");
+  });
+  const opened = page.waitForEvent("popup");
+  await openExpandAction(page, "Editor");
+  await page
+    .getByRole("menuitem", { name: "Pop out Editor", exact: true })
+    .click();
+  const editor = await opened;
+  const content = editor.locator(".cm-content").first();
+  await expect(content).toContainText("appendix");
+  await page.evaluate(async () => {
+    const path = "/src/renderer/stores/document-store.ts";
+    const { useDocumentStore } = await import(path);
+    useDocumentStore.getState().setActiveFile("short-letter.tex");
+  });
+  await expect(page.locator(".cm-content").first()).toContainText("references");
+  await content.focus();
+  await editor.keyboard.press("ControlOrMeta+Shift+k");
+  await expect(
+    editor.getByRole("button", { name: "Bibliography options (appendix.bib)" }),
+  ).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const setOwnerTarget = (target: string | null) =>
+    page.evaluate(async (path) => {
+      const storePath = "/src/renderer/stores/zotero-store.ts";
+      const { useZoteroStore } = await import(storePath);
+      await useZoteroStore.getState().setTargetBibPath(path);
+    }, target);
+  await setOwnerTarget("references.bib");
+  await expect(
+    editor.getByRole("button", {
+      name: "Bibliography options (references.bib)",
+    }),
+  ).toBeVisible();
+  await setOwnerTarget(null);
+  await expect(
+    editor.getByRole("button", { name: "Bibliography options (appendix.bib)" }),
+  ).toBeVisible();
+  await editor.keyboard.press("Escape");
+  await expect(editor.getByRole("dialog")).toHaveCount(0);
+  await content.focus();
+  await editor.keyboard.press("ControlOrMeta+Home");
+  await editor.keyboard.insertText("\\cite{dao2022");
+  const suggestions = editor.getByRole("group", {
+    name: "Citation suggestions",
+  });
+  await expect(
+    suggestions.getByTitle(/Adds BibTeX to appendix.bib/),
+  ).toBeVisible();
+  await saveEvidence(
+    editor,
+    test.info().outputPath("popout-citation-target.png"),
+  );
+  await suggestions.getByText("dao2022flashattention", { exact: true }).click();
+  await expect(content).toContainText("dao2022flashattention");
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const path = "/src/renderer/stores/document-store.ts";
+        const { useDocumentStore } = await import(path);
+        const { files, activeFileId } = useDocumentStore.getState();
+        return {
+          activeFileId,
+          updated: files
+            .filter((f: { content?: string }) =>
+              f.content?.includes("dao2022flashattention"),
+            )
+            .map((f: { id: string }) => f.id)
+            .sort(),
+        };
+      }),
+    )
+    .toEqual({
+      activeFileId: "short-letter.tex",
+      updated: ["appendix.bib", "demo-paper.tex"],
+    });
+  await editor.close();
+});

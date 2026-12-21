@@ -243,4 +243,50 @@ describe("useKeyboardShortcuts", () => {
     expect(quickCite()).toBe(true);
     expect(fallback).toHaveBeenCalledOnce();
   });
+
+  it("captures Quick Cite before an inner editor handler can run deleteLine", () => {
+    const run = vi.fn();
+    const innerEditorKeydown = vi.fn();
+    const editor = document.createElement("div");
+    editor.addEventListener("keydown", innerEditorKeydown);
+    container?.appendChild(editor);
+    act(() =>
+      root?.render(
+        <>
+          <Harness />
+          <Owner run={run} />
+        </>,
+      ),
+    );
+    useZoteroStore.setState({
+      status: { extensionEnabled: true } as ZoteroStatus,
+    });
+    const enabledEvent = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      code: "KeyK",
+      key: "K",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    editor.dispatchEvent(enabledEvent);
+    expect(enabledEvent.defaultPrevented).toBe(true);
+    expect(run).toHaveBeenCalledOnce();
+    expect(innerEditorKeydown).not.toHaveBeenCalled();
+
+    useZoteroStore.setState({
+      status: { extensionEnabled: false } as ZoteroStatus,
+    });
+    const disabledEvent = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      code: "KeyK",
+      key: "K",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    editor.dispatchEvent(disabledEvent);
+    expect(disabledEvent.defaultPrevented).toBe(false);
+    expect(innerEditorKeydown).toHaveBeenCalledOnce();
+  });
 });

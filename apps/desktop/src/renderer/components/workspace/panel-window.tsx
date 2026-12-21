@@ -1,7 +1,10 @@
+import { ZoteroDialog, type ZoteroDialogTab } from "./zotero-dialog";
+import { ZoteroApiKeyDialog } from "./zotero-panel";
+import { useZoteroStore } from "@/stores/zotero-store";
 import { ErrorBoundary } from "react-error-boundary";
 import { ErrorFallback } from "@/components/error-fallback";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ReviewerWorkflowPanel } from "../reviewer-workflow";
 import { ReferenceLinks } from "../agent-chat/markdown-renderer";
 import { REVIEW_PAGES } from "@/lib/reviewer-workflow";
@@ -46,6 +49,24 @@ function PanelContent() {
   );
   useWorkspaceTheme(session.mode);
   useKeyboardShortcuts(!session.reviewer);
+  const author = useDocumentStore((state) => state.projectRole === "author");
+  const extensionEnabled = useZoteroStore(
+    (state) => state.status?.extensionEnabled,
+  );
+  const [citeOpen, setCiteOpen] = useState(false);
+  const [citeTab, setCiteTab] = useState<ZoteroDialogTab>("cite");
+  const [apiOpen, setApiOpen] = useState(false);
+  const hostCite =
+    author &&
+    !session.reviewer &&
+    (session.kind === "editor" || session.kind === "chat") &&
+    extensionEnabled;
+  useEffect(() => {
+    if (!hostCite) {
+      setCiteOpen(false);
+      setApiOpen(false);
+    }
+  }, [hostCite]);
   const file = useDocumentStore((state) =>
     state.files.find((file) => file.id === session.fileId),
   );
@@ -256,6 +277,22 @@ function PanelContent() {
           </WorkspacePanel>
         )}
       </div>
+      {hostCite && (
+        <>
+          <ZoteroDialog
+            open={citeOpen}
+            activeTab={citeTab}
+            onOpenChange={setCiteOpen}
+            onTabChange={setCiteTab}
+            originFileId={
+              session.kind === "editor" ? session.fileId : undefined
+            }
+            targetChatId={session.kind === "chat" ? session.chatId : undefined}
+            onOpenApiKeyDialog={() => setApiOpen(true)}
+          />
+          <ZoteroApiKeyDialog open={apiOpen} onOpenChange={setApiOpen} />
+        </>
+      )}
     </div>
   );
 }

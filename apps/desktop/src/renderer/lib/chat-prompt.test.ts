@@ -224,3 +224,18 @@ describe("Zotero reference formatting in chat prompts", () => {
     );
   });
 });
+
+it("keeps an unknown extension snapshot out of the file and selection formatters", () => {
+  const prompt = formatChatPrompt("Review", undefined, [
+    {
+      attachment: true,
+      label: "@file:1:1-1:2",
+      filePath: "other://saved/one",
+      selectedText: "Saved text",
+    },
+  ]);
+  expect(prompt).toContain("[Attached extension snapshot]");
+  expect(prompt).toContain("Saved text");
+  expect(prompt).not.toContain("File:");
+  expect(prompt).not.toContain("[Selected text]");
+});

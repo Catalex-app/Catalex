@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { useCodexSetupStore } from "@/stores/codex-setup-store";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { useAgentChatStore } from "@/stores/agent-chat-store";
+import { useZoteroStore } from "@/stores/zotero-store";
+import { open as openExternal } from "@/lib/desktop/shell";
+import type { ZoteroStatus } from "@/lib/zotero-api";
+import { describe, expect, it, vi } from "vitest";
 import {
+  ChatComposer,
   getMentionFileMatches,
   isSelectionRangeContextLabel,
   parseSelectionContextLabel,
@@ -7,7 +15,10 @@ import {
 } from "@/components/agent-chat/chat-composer";
 import { commandSyntaxForProvider } from "@/components/agent-chat/slash-command-picker";
 import { type ProjectFile, useDocumentStore } from "@/stores/document-store";
-import { captureProposedDraft } from "@/lib/chat-context";
+import {
+  captureProposedDraft,
+  createZoteroContextBadge,
+} from "@/lib/chat-context";
 
 function makeFile(
   relativePath: string,
@@ -220,4 +231,125 @@ it("does not navigate a proposed selection after its sandbox content changes", (
   } finally {
     useDocumentStore.setState({ agentWorkspaceSessionId: previousSession });
   }
+});
+
+it("keeps saved references interactive and removable and asks before sending an unavailable snapshot", async ({
+  onTestFinished,
+}) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const codex = useCodexSetupStore.getState();
+  useCodexSetupStore.setState({
+    status: "ready",
+    checkStatus: async () => {},
+    modelsStatus: "ready",
+    models: [
+      {
+        model: "local",
+        display_name: "Local",
+        description: "",
+        supported_reasoning_efforts: [],
+        default_reasoning_effort: "medium",
+        is_default: true,
+      },
+    ],
+  });
+  const original = useAgentChatStore.getState();
+  const doc = useDocumentStore.getState();
+  const zotero = useZoteroStore.getState();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  onTestFinished(() => {
+    act(() => root.unmount());
+    host.remove();
+    useCodexSetupStore.setState(codex, true);
+    useAgentChatStore.setState(original, true);
+    useDocumentStore.setState(doc, true);
+    useZoteroStore.setState(zotero, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  const saved = createZoteroContextBadge({
+    libraryId: "user",
+    itemKey: "ABC",
+    citekey: "ref",
+    title: "Saved paper",
+    bibtex: "@book{ref}",
+  });
+  expect(
+    resolveSelectionContextTarget({ ...saved, label: "@main.tex:1:1-1:3" }, [
+      { id: "main.tex", relativePath: "main.tex", content: "abc" },
+    ]),
+  ).toBeNull();
+  const sendPrompt = vi.fn(async () => {});
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  useDocumentStore.setState({ projectRoot: "/proj", projectRole: "author" });
+  useAgentChatStore.setState({
+    selectedProvider: "codex",
+    selectedCodexModel: "local",
+    chatProjectRoot: "/proj",
+    pendingAttachments: [saved],
+    sendPrompt,
+  });
+  const enable = (extensionEnabled: boolean) =>
+    useZoteroStore.setState({ status: { extensionEnabled } as ZoteroStatus });
+  enable(true);
+  await act(async () => root.render(<ChatComposer isOpen />));
+
+  const chip = () => host.querySelector<HTMLElement>("[data-zotero-chip]")!;
+  expect(chip().getAttribute("aria-label")).toBe(
+    "Open Zotero reference Saved paper",
+  );
+  const send = () =>
+    act(async () => {
+      host.querySelector("textarea")!.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  await send();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(sendPrompt).toHaveBeenCalledOnce();
+  sendPrompt.mockClear();
+  await act(async () => enable(false));
+  expect(chip().dataset.unavailable).toBe("true");
+  await send();
+  expect(confirm).toHaveBeenCalledWith(
+    expect.stringContaining("saved snapshot"),
+  );
+  expect(sendPrompt).not.toHaveBeenCalled();
+  await act(async () => {
+    enable(true);
+    useDocumentStore.setState({ projectRole: "reviewer" });
+  });
+  expect(chip().dataset.unavailable).toBe("true");
+  await act(async () => chip().click());
+  expect(openExternal).toHaveBeenCalledWith(
+    "zotero://select/library/items/ABC",
+  );
+  confirm.mockReturnValue(true);
+  await send();
+  expect(sendPrompt).toHaveBeenCalledWith(
+    "",
+    [saved],
+    false,
+    expect.any(Function),
+  );
+  await act(async () =>
+    chip()
+      .querySelector<HTMLButtonElement>('[aria-label="Remove context"]')!
+      .click(),
+  );
+  expect(useAgentChatStore.getState().tabs[0].draft.pinnedContexts).toEqual([]);
 });

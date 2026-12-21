@@ -15,7 +15,6 @@ import {
   PopupSeparator,
   popupSurfaceClassName,
 } from "@/components/ui/popup-surface";
-import { projectBibPaths, resolveTargetBibPath } from "@/lib/bibliography";
 import {
   buildProjectCitationIndex,
   getCitationContextAtCursor,
@@ -26,19 +25,17 @@ import {
   type ProjectCitationEntry,
 } from "@/lib/citation-index";
 import { cn } from "@/lib/utils";
-import type { ZoteroItemSummary } from "@/lib/zotero-api";
 import {
-  findProjectCitationForZoteroItem,
-  formatAuthorsShort,
-} from "@/lib/zotero-scope";
+  CITATION_SOURCE_PROVIDERS,
+  useCitationSources,
+  type CitationProviderCandidate,
+  type CitationSourceProvider,
+} from "@/lib/extensions/citation-providers";
 import { checkWorkspaceOperation } from "@/lib/extensions/workspace-guard";
 import {
   useDocumentStore,
   getWorkspaceMutationSnapshot,
 } from "@/stores/document-store";
-import { useZoteroStore } from "@/stores/zotero-store";
-import { showZoteroBibMergeToast } from "../zotero-dialog";
-import { runExtensionAction } from "@/lib/extensions/actions";
 import { animateEditorPopup } from "./popup-animation";
 
 export interface CitationControls {
@@ -46,7 +43,7 @@ export interface CitationControls {
   key: (key: string) => boolean;
 }
 
-type Candidate = ProjectCitationEntry | ZoteroItemSummary;
+type Candidate = ProjectCitationEntry | CitationProviderCandidate;
 type Hover = NonNullable<ReturnType<typeof getCitationKeyAtPosition>>;
 
 // Start on a complete line so the parser sees any preceding comment marker.
@@ -113,39 +110,10 @@ function groupBySource(matches: ProjectCitationEntry[], query: string) {
 }
 
 function metadata(entry: Candidate) {
-  return [formatAuthorsShort(entry.authors), entry.year, entry.venue]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-function useZoteroMatches(query: string | null) {
-  const scope = useZoteroStore((s) => s.projectConfig?.scope);
-  const root = useZoteroStore((s) => s.activeProjectRoot);
-  const requestId = useRef(0);
-  const [items, setItems] = useState<ZoteroItemSummary[] | null>(null);
-  useLayoutEffect(() => {
-    setItems(null);
-    if (query === null) return;
-    const id = ++requestId.current;
-    const timer = window.setTimeout(async () => {
-      try {
-        const result = await useZoteroStore.getState().searchItems({
-          scopeMode: "project",
-          query: query.trim() || undefined,
-          limit: 15,
-          offset: 0,
-        });
-        if (id === requestId.current) setItems(result.items);
-      } catch {
-        if (id === requestId.current) setItems([]);
-      }
-    }, 180);
-    return () => {
-      requestId.current++;
-      window.clearTimeout(timer);
-    };
-  }, [query, scope, root]);
-  return items;
+  const { authors } = entry;
+  const byline =
+    authors.length > 2 ? `${authors[0]} et al.` : authors.join(" & ");
+  return [byline, entry.year, entry.venue].filter(Boolean).join(" · ");
 }
 
 function editorBlocked(view: EditorView) {
@@ -170,31 +138,29 @@ async function mergeCitation(
   view: EditorView,
   from: number,
   to: number,
-  item: ZoteroItemSummary,
+  item: CitationProviderCandidate,
 ) {
   const { activeFileId, projectRoot } = useDocumentStore.getState();
   const { workspaceGeneration } = getWorkspaceMutationSnapshot();
   const beforeText = view.state.sliceDoc(from, to);
   const { doc, selection } = view.state;
   const focused = view.hasFocus;
-  const { libraryId, key, citekey } = item;
+  const provider = CITATION_SOURCE_PROVIDERS.find(
+    (source) => source.id === item.providerId,
+  );
+  if (!provider) return;
   let outcome;
   try {
-    outcome = await useZoteroStore
-      .getState()
-      .mergeItemsIntoBib([{ libraryId, key }]);
-    if (!outcome)
-      throw new Error(
-        useZoteroStore.getState().error || "Zotero sync unavailable",
-      );
+    outcome = await provider.accept(item, { originFileId: activeFileId });
   } catch (error) {
+    if (window.closed) return;
     toast.error("Could not update project .bib", {
       description: String(error),
     });
     return;
   }
-  showZoteroBibMergeToast(outcome);
-  const finalKey = outcome.itemKeyMap[`${libraryId}:${key}`] ?? citekey;
+  if (!outcome || window.closed) return;
+  const { finalKey } = outcome;
   const current = useDocumentStore.getState();
   if (
     view.dom.isConnected &&
@@ -244,8 +210,6 @@ export function CitationPopup({
 }) {
   const files = useDocumentStore((s) => s.files);
   const activeFileId = useDocumentStore((s) => s.activeFileId);
-  const config = useZoteroStore((s) => s.projectConfig);
-  const status = useZoteroStore((s) => s.status);
   const [context, setContext] = useState<CitationContext | null>(null);
   const [hover, setHover] = useState<Hover | null>(null);
   const [active, setActive] = useState(0);
@@ -280,54 +244,35 @@ export function CitationPopup({
     () => groupBySource(local, completion?.query ?? ""),
     [local, completion?.query],
   );
-  const zotero =
-    (status?.extensionEnabled ?? true) &&
-    !!config?.enabled &&
-    !!status?.connected;
-  const items = useZoteroMatches(
-    zotero && completion ? completion.query : null,
+  const sources = useCitationSources(
+    files,
+    activeFileId,
+    completion?.query ?? null,
   );
-  const remote =
-    (zotero && completion ? items : null)?.filter((item) => {
-      const mapped = config?.itemKeyMap?.[`${item.libraryId}:${item.key}`];
-      return (
-        item.citekey &&
-        !findProjectCitationForZoteroItem(index, config?.itemKeyMap, item) &&
-        !(mapped && completion?.existingKeys.has(mapped)) &&
-        !completion?.existingKeys.has(item.citekey)
-      );
-    }) ?? [];
-  const showTarget = remote.length > 0;
-  const targetBibPath = useMemo(() => {
-    if (!showTarget) return "";
-    const activeFile = files.find((f) => f.id === activeFileId);
-    const activeTexContent =
-      activeFile &&
-      (activeFile.type === "tex" ||
-        activeFile.relativePath.toLowerCase().endsWith(".tex"))
-        ? activeFile.content
-        : undefined;
-    return resolveTargetBibPath(config?.targetBibPath, files, activeTexContent);
-  }, [showTarget, files, activeFileId, config?.targetBibPath]);
-  const targetBibLabel = useMemo(() => {
-    if (!targetBibPath) return "";
-    const name = basename(targetBibPath);
-    const duplicate = projectBibPaths(files).some(
-      (path) =>
-        path !== targetBibPath &&
-        basename(path).toLowerCase() === name.toLowerCase(),
-    );
-    return duplicate ? targetBibPath : name;
-  }, [files, targetBibPath]);
-  const candidates: Candidate[] = [
-    ...localGroups.flatMap((group) => group.entries),
-    ...remote,
-  ];
-  const hasAnySource = zotero || (index?.entries.length ?? 0) > 0;
+  const candidates: Candidate[] = localGroups.flatMap((group) => group.entries);
+  const groups = sources
+    .filter((source) => source.enabled)
+    .map((source) => {
+      const start = candidates.length;
+      const entries =
+        source.items?.filter(
+          (item) =>
+            index &&
+            completion &&
+            !source.provider.isDuplicateInIndex(
+              item,
+              index,
+              completion.existingKeys,
+            ),
+        ) ?? [];
+      candidates.push(...entries);
+      return { ...source, start, entries };
+    });
+  const loading = groups.some((group) => !group.items);
   const open =
     !!completion &&
-    hasAnySource &&
-    (zotero || !!local.length || !!completion.query);
+    (groups.length > 0 ||
+      (!!index?.entries.length && (!!local.length || !!completion.query)));
   const current = active < candidates.length ? active : 0;
 
   function cancelHoverTimers() {
@@ -375,24 +320,45 @@ export function CitationPopup({
     setContext(null);
   }
 
-  useEffect(() => {
-    return () => {
+  const picker = useRef<CitationSourceProvider | null>(null);
+  useLayoutEffect(() => {
+    if (
+      !editable ||
+      !sources.some((s) => s.enabled && s.provider === picker.current)
+    )
+      picker.current = null;
+  });
+  useLayoutEffect(
+    () => () => {
+      picker.current = null;
       if (reopenFrame.current !== null)
         window.cancelAnimationFrame(reopenFrame.current);
-    };
-  }, []);
+    },
+    [view],
+  );
 
-  function openTargetBibPicker() {
+  function openTargetBibPicker(provider: CitationSourceProvider) {
     const { activeFileId: originFileId, projectRoot: originProjectRoot } =
       useDocumentStore.getState();
     const initialQuery = completion?.query.trim() || undefined;
+    const { workspaceGeneration } = getWorkspaceMutationSnapshot();
 
     function onClose() {
+      if (picker.current !== provider) return;
       if (reopenFrame.current !== null)
         window.cancelAnimationFrame(reopenFrame.current);
       reopenFrame.current = window.requestAnimationFrame(() => {
         reopenFrame.current = null;
-        if (!view.dom.isConnected || view.state.readOnly) return;
+        if (
+          picker.current !== provider ||
+          window.closed ||
+          getWorkspaceMutationSnapshot().workspaceGeneration !==
+            workspaceGeneration ||
+          !view.dom.isConnected ||
+          editorBlocked(view)
+        )
+          return;
+        picker.current = null;
         const current = useDocumentStore.getState();
         if (
           current.activeFileId !== originFileId ||
@@ -404,13 +370,8 @@ export function CitationPopup({
       });
     }
 
-    if (
-      runExtensionAction("zotero-quick-cite", {
-        initialQuery,
-        openTargetBibPicker: true,
-        onClose,
-      })
-    ) {
+    if (provider.openTargetPicker({ initialQuery, originFileId, onClose })) {
+      picker.current = provider;
       dismiss();
     }
   }
@@ -420,7 +381,7 @@ export function CitationPopup({
       return;
     const { from, to } = completion;
     dismiss();
-    if ("citekey" in entry) {
+    if ("providerId" in entry) {
       merging.current = true;
       void mergeCitation(view, from, to, entry).finally(() => {
         merging.current = false;
@@ -549,7 +510,7 @@ export function CitationPopup({
       view.scrollDOM.removeEventListener("scroll", position);
       window.removeEventListener("resize", position);
     };
-  }, [view, anchor, open, candidates.length, localGroups, hover, items]);
+  }, [view, anchor, open, candidates.length, localGroups, hover, loading]);
   useLayoutEffect(() => {
     const dom = surface.current;
     if (!dom) return;
@@ -564,14 +525,14 @@ export function CitationPopup({
   if (!open && !hover) return null;
 
   function row(entry: Candidate, i: number) {
-    const external = "citekey" in entry;
-    const key = external ? entry.citekey : entry.key;
+    const external = "providerId" in entry;
+    const key = entry.key;
     const meta = metadata(entry);
     return (
       <button
         type="button"
         data-citation-candidate=""
-        key={external ? `z:${entry.libraryId}:${entry.key}` : key}
+        key={external ? `${entry.providerId}:${entry.id}` : key}
         ref={i === current ? selected : null}
         tabIndex={-1}
         onMouseMove={() => setActive(i)}
@@ -670,29 +631,45 @@ export function CitationPopup({
               {group.entries.map((entry, i) => row(entry, group.start + i))}
             </Fragment>
           ))}
-          {zotero && (items === null || showTarget) && (
-            <>
-              {localGroups.length > 0 && <PopupSeparator />}
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1">
-                <span className="shrink-0">From Zotero</span>
-                {!items ? (
-                  <LoaderIcon className="size-3 animate-spin" />
-                ) : (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    title={`Adds BibTeX to ${targetBibPath} · Click to change in Zotero`}
-                    className="min-w-0 truncate text-muted-foreground transition-colors hover:text-foreground"
-                    onClick={openTargetBibPicker}
-                  >
-                    → {targetBibLabel}
-                  </button>
-                )}
-              </div>
-              {remote.map((entry, i) => row(entry, i + local.length))}
-            </>
+          {groups.map(
+            ({
+              provider,
+              items,
+              entries,
+              start,
+              targetBibPath,
+              targetBibLabel,
+              canOpenTargetPicker,
+            }) =>
+              (!items || entries.length > 0) && (
+                <Fragment key={provider.id}>
+                  {start > 0 && <PopupSeparator />}
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1">
+                    <span className="shrink-0">From {provider.label}</span>
+                    {!items ? (
+                      <LoaderIcon className="size-3 animate-spin" />
+                    ) : (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        title={
+                          canOpenTargetPicker
+                            ? `Adds BibTeX to ${targetBibPath} · Click to change in ${provider.label}`
+                            : `Adds BibTeX to ${targetBibPath}`
+                        }
+                        className="min-w-0 truncate text-muted-foreground transition-colors hover:text-foreground"
+                        disabled={!canOpenTargetPicker}
+                        onClick={() => openTargetBibPicker(provider)}
+                      >
+                        → {targetBibLabel}
+                      </button>
+                    )}
+                  </div>
+                  {entries.map((entry, i) => row(entry, i + start))}
+                </Fragment>
+              ),
           )}
-          {!candidates.length && (!zotero || items) && (
+          {!candidates.length && !loading && (
             <div className="px-2.5 py-1">No matches</div>
           )}
         </>

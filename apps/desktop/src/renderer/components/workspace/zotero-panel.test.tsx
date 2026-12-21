@@ -199,11 +199,15 @@ function makeConfig(
 }
 
 function ControlledZoteroDialog({
+  originFileId,
+  targetChatId,
   initialOpen = true,
   initialTab = "cite",
   onOpenChangeSpy,
   onOpenApiKeyDialog = vi.fn(),
 }: {
+  originFileId?: string;
+  targetChatId?: string;
   initialOpen?: boolean;
   initialTab?: ZoteroDialogTab;
   onOpenChangeSpy?: (open: boolean) => void;
@@ -213,6 +217,8 @@ function ControlledZoteroDialog({
   const [activeTab, setActiveTab] = useState<ZoteroDialogTab>(initialTab);
   return (
     <ZoteroDialog
+      originFileId={originFileId}
+      targetChatId={targetChatId}
       open={open}
       activeTab={activeTab}
       onTabChange={(tab) => {
@@ -1267,6 +1273,120 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(papers.textContent).not.toContain("Load more");
   });
 
+  it.each([
+    "switched",
+    "archived",
+    "disabled",
+    "project",
+    "explicit",
+  ])("uses the child bibliography and rechecks the captured chat when %s", async (scenario) => {
+    const chat = useAgentChatStore.getState();
+    const first = chat.tabs[0];
+    const second = {
+      ...first,
+      id: "second",
+      draft: { input: "keep", pinnedContexts: [] },
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      useAgentChatStore.setState({
+        chatProjectRoot: "/proj",
+        tabs: [first, second],
+        activeTabId: first.id,
+        pendingAttachments: [],
+      });
+      useDocumentStore.setState({
+        files: [
+          makeFile("main.tex", "\\bibliography{references}"),
+          makeFile("child.tex", "\\bibliography{child}"),
+          makeFile("references.bib"),
+          makeFile("child.bib"),
+        ],
+      });
+      const mergeItemsIntoBib = vi.fn(async () => null);
+      let finish!: (items: ZoteroItemDetail[]) => void;
+      const delayed = new Promise<ZoteroItemDetail[]>((resolve) => {
+        finish = resolve;
+      });
+      useZoteroStore.setState({
+        mergeItemsIntoBib,
+        refreshBrowse: async () => {},
+        searchItems: async () => ({
+          items: [ITEM_A, ITEM_B],
+          totalResults: 2,
+          effectiveScope: "project",
+        }),
+        getItemDetails: async (refs) =>
+          refs.some((ref) => ref.key === ITEM_B.key) ? delayed : [DETAIL_A],
+      });
+      await act(async () =>
+        root.render(
+          <ControlledZoteroDialog
+            originFileId="child.tex"
+            targetChatId={scenario === "explicit" ? second.id : undefined}
+          />,
+        ),
+      );
+      await act(async () => {
+        await vi.runOnlyPendingTimersAsync();
+      });
+      expect(
+        document.querySelector(
+          'button[aria-label="Bibliography options (child.bib)"]',
+        ),
+      ).not.toBeNull();
+      const papers = document.querySelector('[data-zotero-card="papers"]')!;
+      await act(async () =>
+        papers
+          .querySelector<HTMLButtonElement>('button[role="checkbox"]')!
+          .click(),
+      );
+      const input = papers.querySelector(
+        "input[aria-label='Search Zotero references']",
+      )!;
+      await act(async () => {
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+        );
+      });
+      expect(mergeItemsIntoBib).toHaveBeenCalledWith(expect.any(Array), {
+        originFileId: "child.tex",
+      });
+      const attach = [...document.querySelectorAll("button")].find(
+        (b) => b.textContent?.trim() === "Attach to chat",
+      )!;
+      await act(async () => attach.click());
+      expect(useAgentChatStore.getState().pendingAttachments).toEqual([]);
+      await act(async () => {
+        if (scenario === "archived")
+          useAgentChatStore.setState({
+            tabs: [{ ...first, archived: true }, second],
+          });
+        if (scenario === "switched")
+          useAgentChatStore.setState({ activeTabId: second.id });
+        if (scenario === "disabled")
+          useZoteroStore.setState({
+            status: { ...CONNECTED_STATUS, extensionEnabled: false },
+          });
+        if (scenario === "project")
+          useDocumentStore.setState({ projectRoot: "/other" });
+        finish([DETAIL_A, DETAIL_B]);
+      });
+      const latest = useAgentChatStore.getState();
+      expect(latest.pendingAttachments).toEqual([]);
+      expect(latest.tabs[0].draft.pinnedContexts).toHaveLength(
+        scenario === "switched" ? 2 : 0,
+      );
+      expect(latest.tabs[1].draft.pinnedContexts).toHaveLength(
+        scenario === "explicit" ? 2 : 0,
+      );
+      expect(latest.tabs[1].draft.input).toBe("keep");
+    } finally {
+      useAgentChatStore.setState(chat, true);
+      vi.useRealTimers();
+    }
+  });
+
   it("separates Cite previews from selection, selects only visible papers and resets on scope changes", async ({
     onTestFinished,
   }) => {
@@ -1400,6 +1520,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
       }
       expect(mergeItemsIntoBib).toHaveBeenCalledWith(
         items.map(({ libraryId, key }) => ({ libraryId, key })),
+        { originFileId: "main.tex" },
       );
     };
     await filterPapers("Attention");
@@ -1777,6 +1898,16 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(bibPopover()).toBeNull();
     await act(async () => close());
     expect(onClose).toHaveBeenCalledOnce();
+    await act(async () => {
+      runExtensionAction("zotero-quick-cite", { onClose });
+    });
+    await act(async () =>
+      useZoteroStore.setState({
+        status: { ...CONNECTED_STATUS, extensionEnabled: false },
+      }),
+    );
+    await act(async () => close());
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("allows target selection without results and flags only mismatched TeX links", async () => {
@@ -1992,9 +2123,11 @@ describe("ZoteroPanel & ZoteroDialog", () => {
 
     const addPendingAttachment = vi.fn();
     const requestDrawerOpen = vi.fn();
+    const oldRoot = useAgentChatStore.getState().chatProjectRoot;
     const prevAddPending = useAgentChatStore.getState().addPendingAttachment;
     const prevRequestDrawer = useAgentChatStore.getState().requestDrawerOpen;
     useAgentChatStore.setState({
+      chatProjectRoot: "/proj",
       addPendingAttachment,
       requestDrawerOpen,
     });
@@ -2201,10 +2334,13 @@ describe("ZoteroPanel & ZoteroDialog", () => {
       expect(trigger.disabled).toBe(true);
       await act(async () => useZoteroStore.setState({ isSyncing: false }));
       await act(async () => addButton.click());
-      expect(mergeItemsIntoBib).toHaveBeenCalledWith([
-        { libraryId: "user", key: "ITEM_A" },
-        { libraryId: "group:9", key: "ITEM_B" },
-      ]);
+      expect(mergeItemsIntoBib).toHaveBeenCalledWith(
+        [
+          { libraryId: "user", key: "ITEM_A" },
+          { libraryId: "group:9", key: "ITEM_B" },
+        ],
+        { originFileId: "main.tex" },
+      );
       expect(onInsert).not.toHaveBeenCalled();
       expect(onOpenChangeSpy).not.toHaveBeenCalled();
       undo.mockResolvedValueOnce(false);
@@ -2287,10 +2423,13 @@ describe("ZoteroPanel & ZoteroDialog", () => {
         );
       });
       expect(mergeItemsIntoBib).toHaveBeenCalledTimes(2);
-      expect(mergeItemsIntoBib).toHaveBeenLastCalledWith([
-        { libraryId: "user", key: "ITEM_A" },
-        { libraryId: "group:9", key: "ITEM_B" },
-      ]);
+      expect(mergeItemsIntoBib).toHaveBeenLastCalledWith(
+        [
+          { libraryId: "user", key: "ITEM_A" },
+          { libraryId: "group:9", key: "ITEM_B" },
+        ],
+        { originFileId: "main.tex" },
+      );
       expect(toast.success).toHaveBeenCalledWith(
         "Synced bib/custom.bib · 2 added",
         expect.objectContaining({
@@ -2306,6 +2445,7 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     } finally {
       window.removeEventListener("catalex-insert-editor-text", onInsert);
       useAgentChatStore.setState({
+        chatProjectRoot: oldRoot,
         addPendingAttachment: prevAddPending,
         requestDrawerOpen: prevRequestDrawer,
       });

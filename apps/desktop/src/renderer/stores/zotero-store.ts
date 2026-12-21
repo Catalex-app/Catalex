@@ -2,7 +2,11 @@ import {
   normalizeRelativeBibPath,
   resolveTargetBibPath,
 } from "@/lib/bibliography";
-import { create } from "zustand";
+import {
+  createPanelStore,
+  getPanelWindowSession,
+} from "@/lib/panel-window-runtime";
+import { bindChatContextAvailability } from "@/lib/extensions/chat-context-providers";
 import {
   browseZotero,
   clearZoteroWebApiKey,
@@ -141,6 +145,10 @@ export interface ZoteroBibMergeOutcome extends ZoteroBibMergeResponse {
   undo: (() => Promise<boolean>) | null;
 }
 
+interface MergeOptions {
+  originFileId?: string | null;
+}
+
 interface ZoteroState {
   activeProjectRoot: string | null;
   status: ZoteroStatus | null;
@@ -167,9 +175,12 @@ interface ZoteroState {
   updateProjectScope: (scope: ZoteroProjectScope) => Promise<void>;
   setTargetBibPath: (path: string | null) => Promise<void>;
   setDuplicateBehavior: (behavior: ZoteroDuplicateBehavior) => Promise<void>;
-  syncScopeToBib: () => Promise<ZoteroBibMergeOutcome | null>;
+  syncScopeToBib: (
+    options?: MergeOptions,
+  ) => Promise<ZoteroBibMergeOutcome | null>;
   mergeItemsIntoBib: (
     items: ZoteroItemRef[],
+    options?: MergeOptions,
   ) => Promise<ZoteroBibMergeOutcome | null>;
   searchItems: (
     request?: Omit<ZoteroSearchRequest, "projectRoot"> & {
@@ -181,6 +192,11 @@ interface ZoteroState {
     includeFulltext?: boolean,
   ) => Promise<ZoteroItemDetail[]>;
 }
+
+const create = createPanelStore("zotero");
+let statusSeq = 0;
+let browseSeq = 0;
+let configSeq = 0;
 
 export const useZoteroStore = create<ZoteroState>((set, get) => {
   async function saveBibSetting(
@@ -207,10 +223,13 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
     }
   }
 
-  async function applyBibMerge(params: {
-    mode: ZoteroBibMergeMode;
-    items?: ZoteroItemRef[];
-  }): Promise<ZoteroBibMergeOutcome | null> {
+  async function applyBibMerge(
+    params: {
+      mode: ZoteroBibMergeMode;
+      items?: ZoteroItemRef[];
+    },
+    options?: MergeOptions,
+  ): Promise<ZoteroBibMergeOutcome | null> {
     if (get().isSyncing) return null;
     const { projectRoot, projectRole } = useDocumentStore.getState();
     const expected = getWorkspaceMutationSnapshot();
@@ -248,7 +267,13 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
         set({ activeProjectRoot: projectRoot, projectConfig: config });
       }
       const doc = useDocumentStore.getState();
-      const active = doc.files.find((f) => f.id === doc.activeFileId);
+      const origin =
+        options?.originFileId === undefined
+          ? doc.activeFileId
+          : options.originFileId;
+      const active = doc.files.find((f) => f.id === origin);
+      if (options?.originFileId && !active)
+        throw new Error("The originating file is no longer available.");
       const targetBibPath = resolveTargetBibPath(
         config.targetBibPath,
         doc.files,
@@ -511,60 +536,63 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
           : { projectConfig: null }),
       });
 
+      const seq = ++configSeq;
       try {
         await runLegacyMigrationOnce();
       } catch (err) {
         log.warn("Legacy Zotero migration failed", { error: String(err) });
       }
+      if (get().activeProjectRoot !== projectRoot) return;
+      // A project-only broadcast can supersede this config fetch during
+      // migration, but it cannot take the place of the initial status probe.
+      if (seq !== configSeq) {
+        if (!get().isLoadingStatus && !get().status)
+          await get().refreshStatus();
+        return;
+      }
 
-      set({ isLoadingStatus: true });
+      const previous = get().projectConfig;
       try {
-        const [status, projectConfig] = await Promise.all([
-          getZoteroStatus(),
-          projectRoot
-            ? getZoteroProjectConfig(projectRoot)
-            : Promise.resolve(null),
+        const [, config] = await Promise.all([
+          get().refreshStatus(),
+          projectRoot ? getZoteroProjectConfig(projectRoot) : null,
         ]);
-
-        if (get().activeProjectRoot !== projectRoot) {
-          set({ status, isLoadingStatus: false });
+        if (seq !== configSeq || get().activeProjectRoot !== projectRoot)
           return;
+        if (get().projectConfig === previous) {
+          set({
+            projectConfig:
+              projectRoot && config
+                ? mergePendingScope(projectRoot, config)
+                : config,
+          });
         }
-
-        set({
-          status,
-          projectConfig:
-            projectRoot && projectConfig
-              ? mergePendingScope(projectRoot, projectConfig)
-              : projectConfig,
-          isLoadingStatus: false,
-        });
-
+        const { status, projectConfig } = get();
         if (
-          status.extensionEnabled &&
+          status?.extensionEnabled &&
           projectConfig?.enabled &&
           status.connected
-        ) {
+        )
           await get().refreshBrowse();
-        }
       } catch (err) {
+        if (seq !== configSeq) return;
         log.warn("Failed to initialize Zotero state", { error: String(err) });
-        set({
-          error: errorMessage(err, "Failed to initialize Zotero."),
-          isLoadingStatus: false,
-        });
+        set({ error: errorMessage(err, "Failed to initialize Zotero.") });
       }
     },
 
     clearError: () => set({ error: null }),
 
     refreshStatus: async () => {
+      const seq = ++statusSeq;
       set({ isLoadingStatus: true });
       try {
         const status = await getZoteroStatus();
+        if (seq !== statusSeq) return null;
         set({ status, isLoadingStatus: false });
         return status;
       } catch (err) {
+        if (seq !== statusSeq) return null;
         set({
           error: errorMessage(err, "Failed to check Zotero status."),
           isLoadingStatus: false,
@@ -576,20 +604,25 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
     refreshBrowse: async (options = {}) => {
       const projectRoot =
         options.projectRoot ?? get().activeProjectRoot ?? undefined;
+      if (get().status?.extensionEnabled === false) return;
+      const seq = ++browseSeq;
+      const statusAtStart = statusSeq;
       set({ isLoadingBrowse: true, error: null });
       try {
         const result = await browseZotero({
           ...options,
           projectRoot,
         });
+        if (seq !== browseSeq) return;
         set({
-          status: result.status,
+          ...(statusAtStart === statusSeq ? { status: result.status } : {}),
           libraries: result.libraries,
           collections: result.collections,
           tags: result.tags,
           isLoadingBrowse: false,
         });
       } catch (err) {
+        if (seq !== browseSeq) return;
         log.error("Failed to browse Zotero", { error: String(err) });
         set({
           error: errorMessage(err, "Failed to load Zotero libraries."),
@@ -804,9 +837,10 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
         "Failed to update duplicate behavior.",
       ),
 
-    syncScopeToBib: () => applyBibMerge({ mode: "scope" }),
+    syncScopeToBib: (options) => applyBibMerge({ mode: "scope" }, options),
 
-    mergeItemsIntoBib: (items) => applyBibMerge({ mode: "items", items }),
+    mergeItemsIntoBib: (items, options) =>
+      applyBibMerge({ mode: "items", items }, options),
 
     searchItems: async (request = {}) => {
       while (activeScopeFlush) {
@@ -833,10 +867,13 @@ export function handleZoteroConfigChanged(payload: unknown) {
   const state = useZoteroStore.getState();
   const isGlobalChange = !data?.projectRoot;
   if (isGlobalChange) {
-    const wasConnected = Boolean(state.status?.connected);
+    const wasConnected = Boolean(
+      state.status?.extensionEnabled && state.status.connected,
+    );
     void state.refreshStatus().then((nextStatus) => {
       const latest = useZoteroStore.getState();
       if (
+        latest.activeProjectRoot === state.activeProjectRoot &&
         !wasConnected &&
         nextStatus?.extensionEnabled &&
         nextStatus.connected &&
@@ -851,10 +888,14 @@ export function handleZoteroConfigChanged(payload: unknown) {
     if ((inFlightScopeCountByProject.get(activeRoot) ?? 0) > 0) {
       return;
     }
+    const request = ++configSeq;
+    const before = state.projectConfig;
     const seqBefore = latestScopeSeqByProject.get(activeRoot) ?? 0;
     void getZoteroProjectConfig(activeRoot)
       .then((config) => {
         if (
+          request === configSeq &&
+          useZoteroStore.getState().projectConfig === before &&
           useZoteroStore.getState().activeProjectRoot === activeRoot &&
           (inFlightScopeCountByProject.get(activeRoot) ?? 0) === 0 &&
           (latestScopeSeqByProject.get(activeRoot) ?? 0) === seqBefore
@@ -866,12 +907,58 @@ export function handleZoteroConfigChanged(payload: unknown) {
   }
 }
 
-// Cross-window synchronization driven by Rust `zotero:config-changed` broadcasts.
-const unlistenZoteroConfig =
-  typeof window !== "undefined"
+// Saved attachments can be read without importing this store or initializing a connector.
+bindChatContextAvailability("zotero", {
+  get: () =>
+    useDocumentStore.getState().projectRole === "author" &&
+    useZoteroStore.getState().status?.extensionEnabled === true,
+  subscribe(listener) {
+    const stopStatus = useZoteroStore.subscribe(listener);
+    const stopRole = useDocumentStore.subscribe(listener);
+    return () => {
+      stopStatus();
+      stopRole();
+    };
+  },
+});
+
+// Only the owner invalidates requests and receives native broadcasts. Even an
+// A -> B -> A transition must disqualify responses from the first project.
+if (typeof window !== "undefined" && !getPanelWindowSession()) {
+  const stop = useZoteroStore.subscribe((state, previous) => {
+    const switched = state.activeProjectRoot !== previous.activeProjectRoot;
+    const toggled =
+      state.status?.extensionEnabled !== previous.status?.extensionEnabled;
+    if (switched) configSeq++;
+    if (!switched && !toggled) return;
+    statusSeq++;
+    browseSeq++;
+    useZoteroStore.setState({
+      isLoadingStatus: false,
+      isLoadingBrowse: false,
+      ...(switched || !state.status?.extensionEnabled
+        ? { libraries: [], collections: [], tags: [] }
+        : {}),
+    });
+  });
+  // Settings owns its own status listener while the connector page is mounted.
+  const settingsWindow = new URLSearchParams(window.location.search).has(
+    "settings",
+  );
+  const unlisten = !settingsWindow
     ? window.catalex?.listen("zotero:config-changed", handleZoteroConfigChanged)
     : undefined;
-
-if (import.meta.hot) {
-  import.meta.hot.dispose(() => unlistenZoteroConfig?.());
+  const resync = () => {
+    if (
+      useZoteroStore.getState().activeProjectRoot &&
+      useDocumentStore.getState().projectRole === "author"
+    )
+      handleZoteroConfigChanged(null);
+  };
+  if (!settingsWindow) window.addEventListener("focus", resync);
+  import.meta.hot?.dispose(() => {
+    stop();
+    unlisten?.();
+    window.removeEventListener("focus", resync);
+  });
 }

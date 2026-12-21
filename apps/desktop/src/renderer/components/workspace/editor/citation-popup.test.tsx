@@ -279,9 +279,10 @@ it("follows the visible source groups through duplicate filenames and into Zoter
   expect(press("Enter")).toBe(true);
   await advance(0);
   expect(view.state.doc.toString()).toBe("\\cite{zeta");
-  expect(mergeItemsIntoBib).toHaveBeenCalledWith([
-    { libraryId: "user", key: "remote" },
-  ]);
+  expect(mergeItemsIntoBib).toHaveBeenCalledWith(
+    [{ libraryId: "user", key: "remote" }],
+    { originFileId: "main.tex" },
+  );
 
   // Zebra sorts last across files, but Tab must stay in the appendix group.
   insert(", ");
@@ -538,9 +539,10 @@ it("deduplicates both Zotero key forms, waits for the final key and offers Undo"
   press("Enter");
   expect(view.state.doc.toString()).toBe("\\cite{");
   expect(popup()).toBeNull();
-  expect(mergeItemsIntoBib).toHaveBeenCalledWith([
-    { libraryId: "user", key: "new" },
-  ]);
+  expect(mergeItemsIntoBib).toHaveBeenCalledWith(
+    [{ libraryId: "user", key: "new" }],
+    { originFileId: "main.tex" },
+  );
   await act(async () => finish(outcome));
   expect(view.state.doc.toString()).toBe("\\cite{new2026a");
   expect(popup()).toBeNull();
@@ -776,4 +778,53 @@ it("inserts the final key once and warns without Undo when only metadata fails",
     { description: "Sync state changed" },
   );
   expect(toast.success).not.toHaveBeenCalled();
+});
+
+it.each([
+  "disabled",
+  "unmounted",
+  "read-only",
+  "disconnected",
+])("cancels picker focus return when %s", async (scenario) => {
+  connect();
+  searchItems.mockResolvedValue(results(paper("new", "new2026")));
+  await render();
+  insert("\\cite{new");
+  await advance(180);
+  const { onClose } = clickTarget();
+  const focus = vi.spyOn(view, "focus");
+  act(() => {
+    if (scenario === "disabled") connect(false);
+    if (scenario === "unmounted") root.render(null);
+    if (scenario === "read-only")
+      useDocumentStore.setState({ isAgentWorkspaceReadOnly: true });
+    if (scenario === "disconnected") host.remove();
+  });
+  focus.mockClear();
+  onClose!();
+  act(() => vi.advanceTimersToNextFrame());
+  expect(focus).not.toHaveBeenCalled();
+  expect(popup()).toBeNull();
+});
+
+it("lets the owner finish a merge without updating a closed child window", async () => {
+  connect();
+  searchItems.mockResolvedValue(results(paper("new", "new2026")));
+  let complete!: (outcome: ZoteroBibMergeOutcome) => void;
+  mergeItemsIntoBib.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  await render();
+  insert("\\cite{new");
+  await advance(180);
+  press("Enter");
+  expect(mergeItemsIntoBib).toHaveBeenCalledOnce();
+  vi.stubGlobal("closed", true);
+  await act(async () => complete(outcome));
+  expect(view.state.doc.toString()).toBe("\\cite{new");
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.info).not.toHaveBeenCalled();
 });

@@ -119,7 +119,10 @@ export function useKeyboardShortcuts(enableWorkspaceShortcuts = true) {
       }
 
       if (action === "zotero-quick-cite") {
-        if (runExtensionAction(action)) e.preventDefault();
+        if (runExtensionAction(action)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
         return;
       }
 
@@ -129,9 +132,10 @@ export function useKeyboardShortcuts(enableWorkspaceShortcuts = true) {
       }
     };
 
-    window.addEventListener("keydown", handleKeyDown);
+    // Capture before CodeMirror's defaultKeymap (e.g. Mod-Shift-k deleteLine).
+    window.addEventListener("keydown", handleKeyDown, true);
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
     };
   }, [enableWorkspaceShortcuts, keyboardShortcutOverrides]);
 }

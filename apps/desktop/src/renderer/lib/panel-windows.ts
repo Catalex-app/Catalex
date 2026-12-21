@@ -1,3 +1,4 @@
+import { useZoteroStore } from "@/stores/zotero-store";
 import { LARGE_FILE_THRESHOLD } from "./project-files";
 import { agentProjectRoot } from "./agent-runtime-project";
 import { browserHarness, hostInvoke } from "./desktop/bridge";
@@ -80,6 +81,7 @@ export function openPanelWindow(
     projectRoot: state.projectRoot,
     document: useDocumentStore,
     stores: {
+      ...(state.projectRole === "author" ? { zotero: useZoteroStore } : {}),
       chat: chatView?.store ?? useAgentChatStore,
       settings: useSettingsStore,
       projects: useProjectStore,

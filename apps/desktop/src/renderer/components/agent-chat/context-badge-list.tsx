@@ -1,4 +1,9 @@
 import {
+  resolveChatContextProvider,
+  isExtensionChatContext,
+  useChatContextAvailable,
+} from "@/lib/extensions/chat-context-providers";
+import {
   useEffect,
   useLayoutEffect,
   useRef,
@@ -13,7 +18,7 @@ import {
   isSelectionRangeContextLabel,
   type ChatContextBadge,
 } from "@/lib/chat-context";
-import { BookOpenIcon, FileIcon, PinIcon, XIcon } from "lucide-react";
+import { FileIcon, PinIcon, XIcon } from "lucide-react";
 import { Hint } from "@/components/ui/tooltip";
 import { ChatImagePreview } from "./chat-image-preview";
 import { cn } from "@/lib/utils";
@@ -214,16 +219,21 @@ export function ContextBadgeList({
       >
         {[
           entries.filter(
-            (entry) => entry.context.attachment || entry.context.imageDataUrl,
+            (entry) =>
+              isExtensionChatContext(entry.context) ||
+              entry.context.attachment ||
+              entry.context.imageDataUrl,
           ),
           entries.filter(
             (entry) =>
+              !isExtensionChatContext(entry.context) &&
               !entry.context.attachment &&
               !entry.context.imageDataUrl &&
               !entry.context.comment,
           ),
           entries.filter(
             (entry) =>
+              !isExtensionChatContext(entry.context) &&
               !entry.context.attachment &&
               !entry.context.imageDataUrl &&
               entry.context.comment,
@@ -298,12 +308,21 @@ export function ContextBadge({
   tooltip?: string;
   className?: string;
 }) {
+  const provider = resolveChatContextProvider(ctx);
+  const available = useChatContextAvailable(provider);
+  const unavailable = !!onRemove && !available;
+  const Icon = provider?.icon ?? FileIcon;
+  const attachment = Boolean(provider || ctx.attachment);
   const showPin =
+    !provider &&
     (onPin || onRemove) &&
     (ctx.comment || isSelectionRangeContextLabel(ctx.label));
-  const zoteroTooltip = ctx.zotero
-    ? `${ctx.zotero.title || ctx.zotero.citekey}${ctx.zotero.year ? ` (${ctx.zotero.year})` : ""}`
-    : undefined;
+  const providerTooltip =
+    provider &&
+    (unavailable
+      ? `${provider.tooltip(ctx)} · Extension unavailable. Saved snapshot only.`
+      : provider.tooltip(ctx));
+  if (provider && !onActivate) onActivate = () => provider.activate(ctx);
   const badge = ctx.imageDataUrl ? (
     <span
       className="inline-flex max-w-full items-center gap-1 rounded-sm border border-border bg-transparent py-0.5 pr-0.5 pl-1 font-mono text-muted-foreground text-xs transition-colors hover:border-muted-foreground/50 hover:bg-muted/50 hover:text-foreground"
@@ -314,7 +333,7 @@ export function ContextBadge({
         sourcePath={ctx.filePath}
         alt={ctx.label}
         label={ctx.label}
-        tooltip={ctx.attachment ? ctx.filePath : undefined}
+        tooltip={attachment ? ctx.filePath : undefined}
         thumbnailClassName="size-4 shrink-0 rounded-sm border-0 object-cover"
       />
       {onRemove && (
@@ -334,13 +353,14 @@ export function ContextBadge({
       {...(onActivate && {
         role: "button",
         tabIndex: 0,
-        "aria-label": ctx.zotero
-          ? `Open Zotero reference ${ctx.zotero.title || ctx.zotero.citekey}`
-          : `Show ${ctx.comment ? "comment @" : ctx.selectionKey?.startsWith("file:") ? "file " : "selection "}${ctx.label}`,
+        "aria-label":
+          provider?.ariaLabel(ctx) ??
+          `Show ${ctx.comment ? "comment @" : ctx.selectionKey?.startsWith("file:") ? "file " : "selection "}${ctx.label}`,
       })}
-      data-attachment-chip={ctx.attachment ? "true" : undefined}
-      data-zotero-chip={ctx.zotero ? "true" : undefined}
-      data-selection-chip={ctx.comment || ctx.attachment ? undefined : "true"}
+      data-attachment-chip={attachment ? "true" : undefined}
+      {...(provider && { [provider.dataAttribute]: "true" })}
+      data-unavailable={unavailable || undefined}
+      data-selection-chip={ctx.comment || attachment ? undefined : "true"}
       data-comment-chip={ctx.comment ? "true" : undefined}
       data-selection-pinned={Boolean(pinned)}
       style={
@@ -368,10 +388,10 @@ export function ContextBadge({
       onBlur={onPreviewEnd}
       className={cn(
         "inline-flex max-w-full cursor-pointer items-center gap-1 rounded-sm py-0.5 pr-0.5 pl-1 font-mono text-xs transition-colors focus-visible:outline-none focus-visible:ring-2",
-        ctx.attachment
+        attachment
           ? "border border-border bg-transparent text-muted-foreground hover:border-muted-foreground/50 hover:bg-muted/50 hover:text-foreground focus-visible:ring-ring/50"
           : "focus-visible:ring-blue-500/50",
-        ctx.attachment
+        attachment
           ? ""
           : ctx.comment
             ? ctx.comment.agent
@@ -380,6 +400,7 @@ export function ContextBadge({
                 ? "bg-[var(--comment-chip-color)] text-white hover:bg-[color-mix(in_srgb,var(--comment-chip-color)_92%,black)]"
                 : "bg-[#eab308] text-white hover:bg-[#d6a207]"
             : "bg-muted text-muted-foreground hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/40 dark:hover:text-blue-300",
+        unavailable && "opacity-70",
         className,
       )}
       title={
@@ -392,12 +413,7 @@ export function ContextBadge({
             (ctx.proposedDraft ? ctx.selectedText : undefined))
       }
     >
-      {ctx.attachment &&
-        (ctx.zotero ? (
-          <BookOpenIcon aria-hidden="true" className="size-3 shrink-0" />
-        ) : (
-          <FileIcon aria-hidden="true" className="size-3 shrink-0" />
-        ))}
+      {attachment && <Icon aria-hidden="true" className="size-3 shrink-0" />}
       {draftLabel && (
         <span className="shrink-0 font-sans" data-proposed-draft-context="true">
           {draftLabel} ·
@@ -478,7 +494,7 @@ export function ContextBadge({
   );
   const hint =
     tooltip ??
-    zoteroTooltip ??
-    (ctx.attachment && !ctx.imageDataUrl ? ctx.filePath : undefined);
+    providerTooltip ??
+    (attachment && !ctx.imageDataUrl ? ctx.filePath : undefined);
   return hint !== undefined ? <Hint content={hint}>{badge}</Hint> : badge;
 }

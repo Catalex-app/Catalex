@@ -117,6 +117,129 @@ function resetStores() {
 describe("useZoteroStore", () => {
   beforeEach(resetStores);
 
+  it.each([
+    "project",
+    "disabled",
+    "newer",
+  ])("discards late status and browse responses after %s", async (reason) => {
+    let resolveStatus!: (status: ZoteroStatus) => void;
+    let resolveBrowse!: (value: unknown) => void;
+    vi.mocked(invoke)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStatus = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveBrowse = resolve;
+          }),
+      );
+    const status = useZoteroStore.getState().refreshStatus();
+    const browse = useZoteroStore.getState().refreshBrowse();
+    const updated = {
+      ...LOCAL_STATUS,
+      extensionEnabled: reason !== "disabled",
+      connected: false,
+    };
+    if (reason === "newer") {
+      vi.mocked(invoke).mockResolvedValueOnce(updated).mockResolvedValueOnce({
+        status: updated,
+        libraries: [],
+        collections: [],
+        tags: [],
+      });
+      await useZoteroStore.getState().refreshStatus();
+      await useZoteroStore.getState().refreshBrowse();
+    } else {
+      useZoteroStore.setState({
+        status: updated,
+        activeProjectRoot: reason === "project" ? "/other" : "/proj",
+      });
+    }
+    resolveStatus(LOCAL_STATUS);
+    resolveBrowse({
+      status: LOCAL_STATUS,
+      libraries: [{ id: "old" }],
+      collections: [],
+      tags: [],
+    });
+    await Promise.all([status, browse]);
+    expect(useZoteroStore.getState()).toMatchObject({
+      status: updated,
+      libraries: [],
+      isLoadingBrowse: false,
+      isLoadingStatus: false,
+    });
+  });
+
+  it("refreshes status and project settings on owner focus", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) =>
+      cmd === "zotero_status"
+        ? LOCAL_STATUS
+        : { ...DEFAULT_CONFIG, targetBibPath: "focused.bib" },
+    );
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() =>
+      expect(useZoteroStore.getState().projectConfig?.targetBibPath).toBe(
+        "focused.bib",
+      ),
+    );
+    expect(
+      vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "zotero_status"),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    "items",
+    "scope",
+  ])("resolves the initiating file for %s merges without changing the owner tab", async (mode) => {
+    useDocumentStore.setState({
+      files: [
+        makeFile({
+          relativePath: "main.tex",
+          content: "\\bibliography{references}",
+        }),
+        makeFile({
+          relativePath: "child.tex",
+          content: "\\bibliography{child}",
+        }),
+        makeFile({ relativePath: "references.bib", content: "% owner" }),
+        makeFile({ relativePath: "child.bib", content: "% child" }),
+      ],
+    });
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "save_file_if_unchanged") return { written: true };
+      if (command === "zotero_prepare_bib_merge")
+        return {
+          mergedBibtex: "% child\n@book{new}",
+          addedCount: 1,
+          updatedCount: 0,
+          itemKeyMap: { "user:ID": "new" },
+        };
+      if (command === "zotero_record_sync")
+        return { ...DEFAULT_CONFIG, targetBibPath: "child.bib" };
+      throw new Error(`Unexpected command: ${command}`);
+    });
+    const options = { originFileId: "child.tex" };
+    const state = useZoteroStore.getState();
+    const result =
+      mode === "scope"
+        ? await state.syncScopeToBib(options)
+        : await state.mergeItemsIntoBib(
+            [{ libraryId: "user", key: "ID" }],
+            options,
+          );
+    expect(result?.targetBibPath).toBe("child.bib");
+    expect(useDocumentStore.getState().activeFileId).toBe("main.tex");
+    expect(useDocumentStore.getState().files[2].content).toBe("% owner");
+    expect(useDocumentStore.getState().files[3].content).toContain(
+      "@book{new}",
+    );
+  });
+
   it("saves only the duplicate setting and publishes the returned project config", async () => {
     const updated = {
       ...DEFAULT_CONFIG,
@@ -1395,4 +1518,49 @@ describe("useZoteroStore", () => {
     );
     expect(useZoteroStore.getState().libraries).toHaveLength(1);
   });
+});
+
+it("shares the opener store and registers native and focus listeners only in the owner", async ({
+  onTestFinished,
+}) => {
+  const listen = vi.fn((_event: string) => () => {});
+  vi.stubGlobal("catalex", { listen });
+  const add = vi.spyOn(window, "addEventListener");
+  const originalUrl = location.href;
+  onTestFinished(() => {
+    history.replaceState(null, "", originalUrl);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+  vi.resetModules();
+  const owner = (await import("./zotero-store")).useZoteroStore;
+  const nativeCount = () =>
+    listen.mock.calls.filter(([event]) => event === "zotero:config-changed")
+      .length;
+  expect(nativeCount()).toBe(1);
+  const focusCount = () =>
+    add.mock.calls.filter(([event]) => event === "focus").length;
+  expect(focusCount()).toBeGreaterThan(0);
+  const count = focusCount();
+  history.replaceState(null, "", "?panel-window=child");
+  vi.stubGlobal("opener", {
+    location,
+    __catalexPanelSessions: new Map([
+      [
+        "child",
+        {
+          kind: "editor",
+          fileId: "child.tex",
+          document: useDocumentStore,
+          stores: { zotero: owner },
+        },
+      ],
+    ]),
+  });
+  vi.resetModules();
+  const child = (await import("./zotero-store")).useZoteroStore;
+  expect(child.getState()).toBe(owner.getState());
+  expect(nativeCount()).toBe(1);
+  expect(focusCount()).toBe(count);
 });
