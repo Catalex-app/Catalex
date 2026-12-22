@@ -213,6 +213,42 @@ describe("SettingsWindow", () => {
     act(() => button!.click());
   }
 
+  it("exports a starter and copies the authoring instructions from Manage", async () => {
+    ensureDesktopBrowserMocks();
+    const harness = browserHarness()!;
+    const writeText = vi.fn();
+    const host = vi.mocked(invoke);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      host.mockImplementation(async (cmd, args) => harness.invoke(cmd, args));
+      vi.mocked(openFolder).mockResolvedValueOnce("/starter");
+      clickButton("Manage");
+      expect(container.textContent).toContain("Authoring Kit");
+      expect(
+        container.querySelector('[aria-label="Starter template"]')?.textContent,
+      ).toBe("Declarative");
+      await act(async () => clickButton("Export starter"));
+      expect(host).toHaveBeenCalledWith("extensions_export_starter", {
+        destinationDir: "/starter",
+        template: "declarative",
+      });
+      await act(async () => clickButton("Copy prompt"));
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /AGENTS\.md.*extension\.schema\.json.*--check-extension/,
+        ),
+      );
+      await act(async () => clickButton("Copy AGENTS.md path"));
+      expect(writeText).toHaveBeenLastCalledWith(
+        "/mock/catalex/extensions-sdk/AGENTS.md",
+      );
+    } finally {
+      host.mockReset();
+      vi.unstubAllGlobals();
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    }
+  });
+
   it("reviews a draft, retries changed files, manages fields and persists role ordering", async () => {
     ensureDesktopBrowserMocks();
     const harness = browserHarness()!;

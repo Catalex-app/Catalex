@@ -14,7 +14,7 @@ import {
   isActiveExtension,
   resolveExtensionIcon,
 } from "./custom-types";
-import { SidebarRow } from "@/components/workspace/sidebar-layout";
+import { CustomExtensionSidebarPanel } from "@/components/workspace/custom-extension-sidebar-panel";
 import { type ComponentType, useEffect, useMemo, useState } from "react";
 import {
   ZoteroDialog,
@@ -95,19 +95,27 @@ export function customSidebarSections(
             title: sidebar.title ?? name,
             Icon: resolveExtensionIcon(icon),
             defaultBodyHeight: sidebar.defaultHeight,
-            Content: CustomExtensionSidebarPlaceholder,
           },
         ]
       : [];
   });
 }
 
-function CustomExtensionSidebarPlaceholder({
-  onOpenSettings,
-}: {
-  onOpenSettings: () => void;
-}) {
-  return <SidebarRow onClick={onOpenSettings}>Open settings</SidebarRow>;
+function panelFor(id: string): SidebarExtension["Content"] {
+  return function CustomSidebarContent({ onOpenSettings }) {
+    const extension = useCustomExtensionsStore((s) =>
+      s.extensions.find((entry) => entry.id === id),
+    );
+    return (
+      extension && (
+        <CustomExtensionSidebarPanel
+          key={extension.installedDigest}
+          extension={extension}
+          onOpenSettings={onOpenSettings}
+        />
+      )
+    );
+  };
 }
 
 export interface SidebarExtension {
@@ -139,11 +147,31 @@ export function useSidebarExtensions(
     if (supported && interactive && isDesktop()) void init(projectRoot);
   }, [supported, interactive, init, projectRoot]);
 
+  // Keep component identity across focus refreshes and sidebar reorders.
+  // IDs cannot include commas. Only a change to the set needs new wrappers.
+  const ids = extensions
+    .map((entry) => entry.id)
+    .sort()
+    .join(",");
+  const panels = useMemo(
+    () =>
+      new Map(
+        ids
+          .split(",")
+          .filter(Boolean)
+          .map((id) => [customExtensionSectionId(id), panelFor(id)]),
+      ),
+    [ids],
+  );
+
   return useMemo(() => {
     const sections: SidebarExtension[] = customSidebarSections(
       extensions,
       role,
-    );
+    ).map((section) => ({
+      ...section,
+      Content: panels.get(section.key)!,
+    }));
     if (supported && (!loaded || enabled)) {
       const status = !projectEnabled
         ? "disabled"
@@ -168,6 +196,7 @@ export function useSidebarExtensions(
     projectEnabled,
     connected,
     extensions,
+    panels,
     role,
     order,
   ]);

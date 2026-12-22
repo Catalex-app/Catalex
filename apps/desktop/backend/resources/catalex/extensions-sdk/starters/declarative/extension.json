@@ -1,0 +1,39 @@
+{
+  "$schema": "./extension.schema.json",
+  "schemaVersion": 1,
+  "id": "paper-links",
+  "name": "Paper Links",
+  "version": "1.0.0",
+  "description": "Open arXiv and copy a search query for recent papers.",
+  "icon": "link",
+  "roles": ["author", "reviewer"],
+  "settings": [
+    {
+      "type": "string",
+      "id": "topic",
+      "label": "Research topic",
+      "description": "A personal reminder for your next search."
+    }
+  ],
+  "sidebar": {
+    "defaultHeight": 128,
+    "items": [
+      { "type": "status", "label": "Source", "value": "arXiv" },
+      {
+        "type": "action",
+        "label": "Copy search query",
+        "action": { "type": "copy_text", "text": "scientific writing" }
+      },
+      {
+        "type": "action",
+        "label": "Open arXiv",
+        "action": { "type": "open_url", "url": "https://arxiv.org/" }
+      },
+      {
+        "type": "action",
+        "label": "Research topic",
+        "action": { "type": "open_settings" }
+      }
+    ]
+  }
+}

@@ -68,6 +68,13 @@ fn extension_request(service: &ServiceContext, command: &str, args: &Value) -> R
     let id = || argument::<String>(args, "id");
     let draft = || argument::<std::path::PathBuf>(args, "draftDir");
     let output = match command {
+        "extensions_authoring_info" => return result(crate::custom_extensions::authoring_info(&service.resource_dir)),
+        "extensions_export_starter" => return result(extensions.export_starter(
+            &service.resource_dir,
+            &argument::<std::path::PathBuf>(args, "destinationDir")?,
+            &argument::<String>(args, "template")?,
+        )),
+        "extensions_invoke_sidebar_action" => return Err(json!("MCP runtime is not enabled yet.")),
         "extensions_list" => return result(extensions.list()),
         "extensions_preview_draft" => return result(extensions.preview_draft(&draft()?)),
         "extensions_get_settings" => return result(extensions.get_settings(&id()?)),

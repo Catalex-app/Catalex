@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/dialog";
 import { open } from "@/lib/desktop/dialog";
 import {
+  type StarterTemplateInfo,
   type DraftPreview,
   type InstalledExtensionSummary,
   resolveExtensionIcon,
@@ -39,6 +40,7 @@ import { useSettingsStore } from "@/stores/settings-store";
 import { useCustomExtensionsStore } from "@/stores/custom-extensions-store";
 import { useZoteroStore } from "@/stores/zotero-store";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
+import { SettingsDropdown } from "./settings-dropdown";
 import { SettingsSwitch } from "./settings-switch";
 import { broadcastSettingsChanged } from "./solar-mode-effect";
 
@@ -348,10 +350,14 @@ export function ExtensionsManage({
     sidebarOrder,
     setEnabled,
     setSidebarOrder,
+    getAuthoringInfo,
+    exportStarter,
     error,
     loaded,
   } = useCustomExtensionsStore();
   const actions = useExtensionActions();
+  const [template, setTemplate] =
+    useState<StarterTemplateInfo["id"]>("declarative");
   const [pending, setPending] = useState(false);
   async function change(action: () => Promise<void>) {
     setPending(true);
@@ -362,6 +368,13 @@ export function ExtensionsManage({
     } finally {
       setPending(false);
     }
+  }
+  function copyGuide(field: "agentsGuidePath" | "agentPrompt") {
+    void change(async () => {
+      const info = await getAuthoringInfo();
+      await navigator.clipboard.writeText(info[field]);
+      toast.success("Copied");
+    });
   }
   function toggleBuiltin(id: BuiltinExtensionId, next: boolean) {
     if (id === "spelling") {
@@ -575,6 +588,70 @@ export function ExtensionsManage({
           })}
         </SettingsGroup>
       </div>
+      <SettingsGroup title="Authoring Kit">
+        <SettingsRow
+          title="Starter template"
+          contentClassName="flex-wrap gap-1 font-sans"
+        >
+          <SettingsDropdown<StarterTemplateInfo["id"]>
+            ariaLabel="Starter template"
+            value={template}
+            onChange={setTemplate}
+            disabled={pending}
+            options={[
+              {
+                value: "declarative",
+                label: "Declarative",
+                labelClassName: "font-sans",
+              },
+              {
+                value: "mcp-node",
+                label: "MCP (Node)",
+                labelClassName: "font-sans",
+              },
+            ]}
+          />
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={pending}
+            onClick={() =>
+              void change(async () => {
+                const destination = await open({
+                  directory: true,
+                  title: "Choose an empty folder for the starter extension",
+                });
+                if (!destination) return;
+                await exportStarter(destination, template);
+                toast.success("Starter exported");
+              })
+            }
+          >
+            <FolderOpenIcon /> Export starter
+          </Button>
+        </SettingsRow>
+        <SettingsRow
+          title="Agent prompt"
+          contentClassName="flex-wrap gap-1 font-sans"
+        >
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={pending}
+            onClick={() => copyGuide("agentsGuidePath")}
+          >
+            Copy AGENTS.md path
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={pending}
+            onClick={() => copyGuide("agentPrompt")}
+          >
+            Copy prompt
+          </Button>
+        </SettingsRow>
+      </SettingsGroup>
       {actions.dialog}
     </section>
   );

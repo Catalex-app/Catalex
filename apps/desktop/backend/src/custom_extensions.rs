@@ -525,6 +525,96 @@ pub struct ExtensionSettings {
     secret_keys_set: Vec<String>,
 }
 
+#[derive(Serialize)]
+pub struct StarterTemplateInfo {
+    id: &'static str,
+    label: &'static str,
+}
+
+const TEMPLATES: [StarterTemplateInfo; 2] = [
+    StarterTemplateInfo {
+        id: "declarative",
+        label: "Declarative",
+    },
+    StarterTemplateInfo {
+        id: "mcp-node",
+        label: "MCP (Node)",
+    },
+];
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthoringInfo {
+    sdk_dir: PathBuf,
+    agents_guide_path: PathBuf,
+    schema_path: PathBuf,
+    cli_check_command: String,
+    templates: [StarterTemplateInfo; 2],
+    agent_prompt: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportStarterResult {
+    destination_dir: PathBuf,
+    manifest_path: PathBuf,
+}
+
+fn resolve_sdk_root(resource_dir: &Path) -> Result<PathBuf, String> {
+    #[cfg(debug_assertions)]
+    let resource_dir = {
+        let _ = resource_dir;
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("resources")
+    };
+    let root = directory(
+        &resource_dir
+            .join(crate::branding::NAMESPACE)
+            .join("extensions-sdk"),
+    )?;
+    let starters = directory(&root.join("starters"))?;
+    for template in TEMPLATES {
+        let dir = directory(&starters.join(template.id))?;
+        if !file_exists(&dir.join("extension.json"))? {
+            return Err(format!("Missing starter manifest in {}", dir.display()));
+        }
+    }
+    for name in ["AGENTS.md", "extension.schema.json"] {
+        if !file_exists(&root.join(name))? {
+            return Err(format!("Missing {name} in {}", root.display()));
+        }
+    }
+    Ok(root)
+}
+
+pub fn authoring_info(resource_dir: &Path) -> Result<AuthoringInfo, String> {
+    let sdk_dir = resolve_sdk_root(resource_dir)?;
+    let agents_guide_path = sdk_dir.join("AGENTS.md");
+    let schema_path = sdk_dir.join("extension.schema.json");
+    let executable = std::env::current_exe().map_err(problem)?;
+    let path = executable.to_str().ok_or("Invalid executable path.")?;
+    #[cfg(windows)]
+    let command = format!("& '{}'", path.replace('\'', "''"));
+    #[cfg(not(windows))]
+    let command = format!("'{}'", path.replace('\'', "'\\''"));
+    let cli_check_command = format!("{command} --check-extension . --json");
+    let agent_prompt = format!(
+        "Build a Catalex extension in my exported starter folder. Read {} and {} first. \
+         Ask what I want it to do, prefer declarative actions, and explain any local code. \
+         From the draft folder run {cli_check_command} and fix diagnostics until valid. \
+         Leave installation and trust to me.",
+        agents_guide_path.display(),
+        schema_path.display(),
+    );
+    Ok(AuthoringInfo {
+        sdk_dir,
+        agents_guide_path,
+        schema_path,
+        cli_check_command,
+        templates: TEMPLATES,
+        agent_prompt,
+    })
+}
+
 pub struct CustomExtensionService {
     base_data_dir: PathBuf,
     lock: Mutex<()>,
@@ -718,6 +808,68 @@ impl CustomExtensionService {
         })
     }
 
+    pub fn export_starter(
+        &self,
+        resource_dir: &Path,
+        destination_dir: &Path,
+        template: &str,
+    ) -> Result<ExportStarterResult, String> {
+        if !TEMPLATES.iter().any(|entry| entry.id == template) {
+            return Err("Unknown starter template.".into());
+        }
+        let sdk = resolve_sdk_root(resource_dir)?;
+        let mut files = collect(&sdk.join("starters").join(template), false)?;
+        for name in ["AGENTS.md", "extension.schema.json"] {
+            let mut bytes = Vec::new();
+            open_file(&sdk.join(name))?
+                .read_to_end(&mut bytes)
+                .map_err(problem)?;
+            files.insert(
+                name.into(),
+                SnapshotFile {
+                    bytes,
+                    executable: false,
+                },
+            );
+        }
+        let destination: PathBuf = destination_dir.components().collect();
+        if !destination.is_absolute()
+            || destination
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err("Choose an absolute path without parent references.".into());
+        }
+        let parent = destination.parent().ok_or("Choose a starter folder.")?;
+        // Inspect every component before canonicalization can hide a link.
+        for ancestor in parent.ancestors() {
+            if !metadata(ancestor)?.is_some_and(|m| m.is_dir()) {
+                return Err("Choose an existing parent directory.".into());
+            }
+        }
+        let storage = self.storage()?;
+        if directory(parent)?.starts_with(&storage.root) {
+            return Err("Choose a folder outside extension storage.".into());
+        }
+        if metadata(&destination)?.is_none() {
+            fs::create_dir(&destination).map_err(problem)?;
+        }
+        let destination_dir = storage.draft(&destination)?;
+        if fs::read_dir(&destination_dir)
+            .map_err(problem)?
+            .next()
+            .is_some()
+        {
+            return Err("Choose an empty folder for the starter extension.".into());
+        }
+        // stage_snapshot uses create_new for each file, even after the empty check.
+        stage_snapshot(&destination_dir, &files)?;
+        Ok(ExportStarterResult {
+            manifest_path: destination_dir.join("extension.json"),
+            destination_dir,
+        })
+    }
+
     pub fn list(&self) -> Result<ExtensionList, String> {
         let s = self.storage()?;
         let extensions = s
@@ -787,7 +939,9 @@ impl CustomExtensionService {
             installed_at: chrono::Utc::now().to_rfc3339(),
             source_path_hint,
             mcp_enabled: keep_mcp.is_some_and(|r| r.mcp_enabled),
-            enabled_tools: keep_mcp.map(|r| r.enabled_tools.clone()).unwrap_or_default(),
+            enabled_tools: keep_mcp
+                .map(|r| r.enabled_tools.clone())
+                .unwrap_or_default(),
             discovered_tools: vec![],
         };
         let stage = s.installed.join(format!("{id}.staging.{}", Uuid::new_v4()));
@@ -943,6 +1097,77 @@ mod tests {
     use super::*;
     use serde_json::json;
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn authoring_kit_and_exported_starters_validate_offline() -> TestResult {
+        let f = Fixture::new()?;
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let info = authoring_info(&resources)?;
+        assert!(info.agents_guide_path.is_file() && info.schema_path.is_file());
+        assert!(info.agent_prompt.contains("--check-extension . --json"));
+        assert!(info.agent_prompt.contains("AGENTS.md"));
+        let root = f.temp.path().canonicalize()?;
+        for template in info.templates {
+            let source = info.sdk_dir.join("starters").join(template.id);
+            assert!(check_extension_dir(&source).valid);
+            let dest = root.join(template.id);
+            if template.id == "declarative" {
+                fs::create_dir(&dest)?;
+            }
+            let exported = f.service.export_starter(&resources, &dest, template.id)?;
+            assert_eq!(exported.destination_dir, dest);
+            assert_eq!(exported.manifest_path, dest.join("extension.json"));
+            assert!(check_extension_dir(&dest).valid);
+            for name in ["AGENTS.md", "extension.schema.json"] {
+                assert_eq!(
+                    fs::read(dest.join(name))?,
+                    fs::read(info.sdk_dir.join(name))?
+                );
+            }
+            for entry in fs::read_dir(source)? {
+                let entry = entry?;
+                assert_eq!(
+                    fs::read(dest.join(entry.file_name()))?,
+                    fs::read(entry.path())?
+                );
+            }
+            fs::write(&exported.manifest_path, "keep")?;
+            assert!(f
+                .service
+                .export_starter(&resources, &dest, template.id)
+                .is_err());
+            assert_eq!(fs::read(&exported.manifest_path)?, b"keep");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn starter_export_rejects_invalid_paths_and_templates() -> TestResult {
+        let f = Fixture::new()?;
+        let root = f.temp.path().canonicalize()?;
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let export = |path: &Path| f.service.export_starter(&resources, path, "declarative");
+        let empty = root.join("empty");
+        fs::create_dir(&empty)?;
+        assert!(f
+            .service
+            .export_starter(&resources, &empty, "../mcp-node")
+            .is_err());
+        assert!(export(&root.join("missing/child")).is_err());
+        assert!(export(&root.join("empty/../draft2")).is_err());
+        let storage = f.service.storage()?.root;
+        assert!(export(&storage.join("installed/new")).is_err());
+        assert!(!storage.join("installed/new").exists());
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&empty, &link)?;
+            assert!(export(&link).is_err());
+            assert!(export(&link.join("child")).is_err());
+        }
+        assert!(fs::read_dir(empty)?.next().is_none());
+        Ok(())
+    }
 
     struct Fixture {
         temp: tempfile::TempDir,

@@ -15,6 +15,7 @@ Reference for how the app behaves. Open only the file the question needs; do not
 | Compiling, the PDF preview, compile errors, Markdown, editing tools | `docs/writing.md` |
 | Comments and how they follow the text | `docs/comments.md` |
 | Zotero and bibliographies | `docs/references.md` |
+| Extensions, sidebar order, installing or building an extension | `docs/extensions.md` |
 | Agents: context, skills, instructions, drafts and review, document tools | `docs/agents.md` |
 | Reviewer mode: review sections, assessment, Trace, Full Review, rounds | `docs/reviewer.md` |
 | Rewind, Git, Overleaf, backups, local data | `docs/sync-and-recovery.md` |

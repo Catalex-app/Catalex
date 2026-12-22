@@ -5,6 +5,9 @@ import { isDesktop } from "@/lib/desktop/bridge";
 import { invoke } from "@/lib/desktop/core";
 import { listen } from "@/lib/desktop/event";
 import type {
+  AuthoringInfo,
+  ExportStarterResult,
+  StarterTemplateInfo,
   DraftPreview,
   ExtensionList,
   ExtensionSettings,
@@ -15,6 +18,16 @@ interface CustomExtensionsState extends ExtensionList {
   loaded: boolean;
   loading: boolean;
   error: string | null;
+  getAuthoringInfo(): Promise<AuthoringInfo>;
+  exportStarter(
+    destinationDir: string,
+    template: StarterTemplateInfo["id"],
+  ): Promise<ExportStarterResult>;
+  invokeSidebarAction(
+    id: string,
+    tool: string,
+    args: Record<string, unknown>,
+  ): Promise<unknown>;
   refresh(): Promise<void>;
   previewDraft(draftDir: string): Promise<DraftPreview>;
   installFromDraft(
@@ -69,6 +82,15 @@ export const useCustomExtensionsStore = create<CustomExtensionsState>(
             });
         }
       },
+      getAuthoringInfo: () => invoke("extensions_authoring_info"),
+      exportStarter: (destinationDir, template) =>
+        invoke("extensions_export_starter", { destinationDir, template }),
+      invokeSidebarAction: (id, tool, args) =>
+        invoke("extensions_invoke_sidebar_action", {
+          id,
+          tool,
+          arguments: args,
+        }),
       previewDraft: (draftDir) =>
         invoke("extensions_preview_draft", { draftDir }),
       installFromDraft: (draftDir, expectedDigest, trustMcp) =>

@@ -279,7 +279,22 @@ export function ensureDesktopBrowserMocks() {
       description: "Track papers and reading notes.",
       icon: "book-open",
       roles: ["author", "reviewer"],
-      sidebar: { defaultHeight: 140, items: [] },
+      sidebar: {
+        defaultHeight: 240,
+        items: [
+          { type: "status", label: "Collection", value: "Research" },
+          {
+            type: "action",
+            label: "Show papers",
+            action: { type: "mcp_tool", tool: "list_papers", arguments: {} },
+          },
+          {
+            type: "action",
+            label: "Open settings",
+            action: { type: "open_settings" },
+          },
+        ],
+      },
       settings: [
         {
           id: "sync",
@@ -863,6 +878,11 @@ export function ensureDesktopBrowserMocks() {
         "Select extension folder"
       )
         return "/tmp/reading-list";
+      if (
+        (args.options as { title?: string })?.title ===
+        "Choose an empty folder for the starter extension"
+      )
+        return "/tmp/starter";
       return "/tmp/typora-themes";
     }
     if (
@@ -1184,6 +1204,47 @@ Making some problems
       const settings = extensionSettings.get(id);
       let result: InstalledExtensionSummary | null = null;
       switch (cmd) {
+        case "extensions_authoring_info": {
+          const sdkDir = "/mock/catalex/extensions-sdk";
+          const agentsGuidePath = `${sdkDir}/AGENTS.md`;
+          const schemaPath = `${sdkDir}/extension.schema.json`;
+          const cliCheckCommand = "catalex-desktop --check-extension . --json";
+          return {
+            sdkDir,
+            agentsGuidePath,
+            schemaPath,
+            cliCheckCommand,
+            templates: [
+              { id: "declarative", label: "Declarative" },
+              { id: "mcp-node", label: "MCP (Node)" },
+            ],
+            agentPrompt: `Read ${agentsGuidePath} and ${schemaPath}. Build my extension in the starter folder and run ${cliCheckCommand} there.`,
+          };
+        }
+        case "extensions_export_starter":
+          return {
+            destinationDir: args.destinationDir,
+            manifestPath: `${args.destinationDir}/extension.json`,
+          };
+        case "extensions_invoke_sidebar_action":
+          return {
+            status: "2 papers",
+            items: [
+              {
+                title: "Attention Is All You Need",
+                subtitle: "Vaswani et al.",
+                badge: "2017",
+                copyText: "Vaswani et al. (2017)",
+                url: "https://arxiv.org/abs/1706.03762",
+              },
+              {
+                title: "Deep Residual Learning for Image Recognition",
+                subtitle: "He et al.",
+                badge: "2015",
+                url: "https://arxiv.org/abs/1512.03385",
+              },
+            ],
+          };
         case "extensions_list":
           return structuredClone(extensionList);
         case "extensions_preview_draft":

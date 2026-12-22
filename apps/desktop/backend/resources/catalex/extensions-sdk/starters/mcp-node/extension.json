@@ -1,0 +1,44 @@
+{
+  "$schema": "./extension.schema.json",
+  "schemaVersion": 1,
+  "id": "paper-notes-mcp",
+  "name": "Paper Notes",
+  "version": "1.0.0",
+  "description": "Browse sample paper notes by topic.",
+  "icon": "book-open",
+  "settings": [
+    {
+      "type": "string",
+      "id": "collection",
+      "label": "Collection",
+      "default": "Reading list"
+    },
+    {
+      "type": "secret",
+      "id": "token",
+      "label": "API key",
+      "description": "Reserved for your own integration. Leave blank for the sample."
+    }
+  ],
+  "sidebar": {
+    "defaultHeight": 200,
+    "items": [
+      {
+        "type": "action",
+        "label": "Show notes",
+        "action": { "type": "mcp_tool", "tool": "list_notes", "arguments": {} }
+      },
+      {
+        "type": "action",
+        "label": "Collection settings",
+        "action": { "type": "open_settings" }
+      }
+    ]
+  },
+  "mcp": {
+    "command": "node",
+    "args": ["${extensionDir}/server.mjs"],
+    "env": { "NOTES_COLLECTION": "${setting:collection}" },
+    "promptRule": "Use list_notes to find sample paper notes by topic."
+  }
+}

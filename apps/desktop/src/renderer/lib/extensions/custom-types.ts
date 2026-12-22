@@ -138,3 +138,85 @@ export function isActiveExtension(
     !!extension.manifest
   );
 }
+
+export interface StarterTemplateInfo {
+  id: "declarative" | "mcp-node";
+  label: string;
+}
+export interface AuthoringInfo {
+  sdkDir: string;
+  agentsGuidePath: string;
+  schemaPath: string;
+  cliCheckCommand: string;
+  templates: StarterTemplateInfo[];
+  agentPrompt: string;
+}
+export interface ExportStarterResult {
+  destinationDir: string;
+  manifestPath: string;
+}
+
+export interface SidebarActionResultItem {
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  copyText?: string;
+  url?: string;
+}
+export interface SidebarActionResult {
+  status?: string;
+  text?: string;
+  items?: SidebarActionResultItem[];
+}
+
+export function isSafeHttpsUrl(value: unknown): value is string {
+  if (
+    typeof value !== "string" ||
+    !/^https:\/\/[^/?#]/.test(value) ||
+    /[\s\p{Cc}\\]/u.test(value)
+  )
+    return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && Boolean(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function boundedString(value: unknown, limit: number) {
+  if (typeof value !== "string") return undefined;
+  return Array.from(value.slice(0, limit * 2))
+    .slice(0, limit)
+    .join("");
+}
+
+export function parseSidebarActionResult(raw: unknown): SidebarActionResult {
+  const result: SidebarActionResult = {};
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const { status, text, items } = raw as Record<string, unknown>;
+    result.status = boundedString(status, 120);
+    result.text = boundedString(text, 1000);
+    if (Array.isArray(items)) {
+      result.items = [];
+      for (const item of items.slice(0, 20)) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+        const title = boundedString(item.title, 120);
+        if (!title?.trim()) continue;
+        result.items.push({
+          title,
+          subtitle: boundedString(item.subtitle, 200),
+          badge: boundedString(item.badge, 32),
+          copyText: boundedString(item.copyText, 4096),
+          url:
+            isSafeHttpsUrl(item.url) && item.url.length <= 4096
+              ? item.url
+              : undefined,
+        });
+      }
+    }
+  }
+  if (!result.status?.trim() && !result.text?.trim() && !result.items?.length)
+    throw new Error("The tool returned no displayable result.");
+  return result;
+}
