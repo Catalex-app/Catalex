@@ -64,6 +64,13 @@ pub enum ZoteroTransport {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct ZoteroAgentToolInfo {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ZoteroStatus {
     pub extension_enabled: bool,
     pub connected: bool,
@@ -81,6 +88,9 @@ pub struct ZoteroStatus {
     pub local_endpoint: String,
     pub bbt_endpoint: String,
     pub web_endpoint: String,
+    pub mcp_enabled: bool,
+    pub available_tools: Vec<ZoteroAgentToolInfo>,
+    pub enabled_tools: Vec<String>,
 }
 
 impl ZoteroStatus {
@@ -115,6 +125,15 @@ pub struct ZoteroConnectorSettingsPatch {
     pub web_enabled: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     pub local_port: Option<Option<u16>>,
+    pub mcp_enabled: Option<bool>,
+    pub enabled_tools: Option<Vec<String>>,
+    pub tool_toggle: Option<ZoteroToolToggle>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ZoteroToolToggle {
+    pub name: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -433,6 +452,10 @@ struct ZoteroGlobalConfig {
     web_user_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     web_username: Option<String>,
+    #[serde(default = "default_true")]
+    mcp_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled_tools: Option<Vec<String>>,
 }
 
 impl ZoteroGlobalConfig {
@@ -442,7 +465,20 @@ impl ZoteroGlobalConfig {
             local_enabled: false,
             bbt_enabled: false,
             web_enabled: false,
+            mcp_enabled: false,
+            enabled_tools: Some(Vec::new()),
             ..Self::default()
+        }
+    }
+
+    fn effective_enabled_tools(&self) -> Vec<String> {
+        match &self.enabled_tools {
+            None => TOOLS.iter().map(|tool| tool.name.to_string()).collect(),
+            Some(selected) => TOOLS
+                .iter()
+                .filter(|tool| selected.iter().any(|name| name == tool.name))
+                .map(|tool| tool.name.to_string())
+                .collect(),
         }
     }
 }
@@ -458,8 +494,20 @@ impl Default for ZoteroGlobalConfig {
             web_api_key: None,
             web_user_id: None,
             web_username: None,
+            mcp_enabled: true,
+            enabled_tools: None,
         }
     }
+}
+
+fn available_agent_tools() -> Vec<ZoteroAgentToolInfo> {
+    TOOLS
+        .iter()
+        .map(|tool| ZoteroAgentToolInfo {
+            name: tool.name.to_string(),
+            description: tool.description.to_string(),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -850,10 +898,21 @@ impl ZoteroService {
     }
 
     fn write_global_config(&self, config: &ZoteroGlobalConfig) -> Result<(), String> {
-        let path = self.global_config_path();
-        write_json_atomic(&path, config, true)?;
-        self.policy.committed(None, config.extension_enabled);
+        write_json_atomic(&self.global_config_path(), config, true)?;
+        let active = config.extension_enabled && config.mcp_enabled;
+        let tools = config.effective_enabled_tools();
+        self.policy.commit_tools(None, |name| active && tools.iter().any(|tool| tool == name));
         Ok(())
+    }
+
+    pub fn is_agent_tool_enabled(&self, tool_name: &str) -> bool {
+        let global = self.read_global_config();
+        global.extension_enabled
+            && global.mcp_enabled
+            && global
+                .effective_enabled_tools()
+                .iter()
+                .any(|name| name == tool_name)
     }
 
     fn project_config_path(
@@ -1208,6 +1267,7 @@ impl ZoteroService {
         };
         let web_configured = web_creds.is_some();
 
+        let enabled_tools = global.effective_enabled_tools();
         let mut status = ZoteroStatus {
             extension_enabled: global.extension_enabled,
             connected: false,
@@ -1225,6 +1285,9 @@ impl ZoteroService {
             local_endpoint,
             bbt_endpoint,
             web_endpoint,
+            mcp_enabled: global.mcp_enabled,
+            available_tools: available_agent_tools(),
+            enabled_tools,
         };
         if !status.extension_enabled {
             return (status, None);
@@ -1269,10 +1332,33 @@ impl ZoteroService {
         if let Some(Some(0)) = patch.local_port {
             return Err("Local port must be between 1 and 65535.".into());
         }
-
         {
             let _guard = self.config_lock.lock().await;
             let mut global = self.read_global_config_checked()?;
+            if patch.tool_toggle.is_some() && patch.enabled_tools.is_some() {
+                return Err("Specify either enabledTools or toolToggle.".into());
+            }
+            let validate_tool = |name: &str| {
+                if TOOLS.iter().any(|tool| tool.name == name) {
+                    Ok(())
+                } else {
+                    Err(format!("Unknown Zotero agent tool: {name}"))
+                }
+            };
+            if let Some(toggle) = patch.tool_toggle {
+                validate_tool(&toggle.name)?;
+                let mut tools = global.effective_enabled_tools();
+                tools.retain(|name| name != &toggle.name);
+                if toggle.enabled {
+                    tools.push(toggle.name);
+                }
+                global.enabled_tools = Some(tools);
+            } else if let Some(tools) = patch.enabled_tools {
+                for name in &tools {
+                    validate_tool(name)?;
+                }
+                global.enabled_tools = Some(tools);
+            }
             if let Some(extension_enabled) = patch.extension_enabled {
                 global.extension_enabled = extension_enabled;
             }
@@ -1290,6 +1376,9 @@ impl ZoteroService {
                     Some(port) if port != DEFAULT_LOCAL_PORT => Some(port),
                     _ => None,
                 };
+            }
+            if let Some(mcp_enabled) = patch.mcp_enabled {
+                global.mcp_enabled = mcp_enabled;
             }
             self.write_global_config(&global)?;
         }

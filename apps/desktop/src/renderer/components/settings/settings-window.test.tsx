@@ -124,6 +124,23 @@ describe("SettingsWindow", () => {
     localEndpoint: "http://127.0.0.1:23119/api",
     bbtEndpoint: "http://127.0.0.1:23119/better-bibtex/json-rpc",
     webEndpoint: "https://api.zotero.org",
+    mcpEnabled: true,
+    availableTools: [
+      {
+        name: "zotero_browse",
+        description: "Scope, collections, tags, optional targetBibPath.",
+      },
+      {
+        name: "zotero_search",
+        description: "Search project scope or all Zotero.",
+      },
+      {
+        name: "zotero_get_item",
+        description:
+          "Get 1-10 items with BibTeX, abstracts, notes and highlights.",
+      },
+    ],
+    enabledTools: ["zotero_browse", "zotero_search", "zotero_get_item"],
   };
 
   const disabled = {
@@ -223,22 +240,45 @@ describe("SettingsWindow", () => {
       host.mockImplementation(async (cmd, args) => harness.invoke(cmd, args));
       vi.mocked(openFolder).mockResolvedValueOnce("/starter");
       clickButton("Manage");
-      expect(container.textContent).toContain("Authoring Kit");
       expect(
-        container.querySelector('[aria-label="Starter template"]')?.textContent,
-      ).toBe("Declarative");
-      await act(async () => clickButton("Export starter"));
+        container.querySelector("nav .lucide-blocks")?.closest("button")
+          ?.textContent,
+      ).toBe("Manage");
+      expect(container.querySelector('[aria-label^="Configure "]')).toBeNull();
+      expect(container.textContent).toContain("No sidebar extensions enabled.");
+      const select = async (label: string) => {
+        const trigger = Array.from(container.querySelectorAll("button")).find(
+          (el) => el.textContent?.trim() === "Authoring kit",
+        )!;
+        await act(async () => {
+          trigger.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+          );
+        });
+        const item = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent === label);
+        expect(item, label).toBeDefined();
+        await act(async () => item!.click());
+      };
+      await select("Export Declarative starter…");
       expect(host).toHaveBeenCalledWith("extensions_export_starter", {
         destinationDir: "/starter",
         template: "declarative",
       });
-      await act(async () => clickButton("Copy prompt"));
+      vi.mocked(openFolder).mockResolvedValueOnce("/node");
+      await select("Export MCP (Node) starter…");
+      expect(host).toHaveBeenCalledWith("extensions_export_starter", {
+        destinationDir: "/node",
+        template: "mcp-node",
+      });
+      await select("Copy agent prompt");
       expect(writeText).toHaveBeenCalledWith(
         expect.stringMatching(
           /AGENTS\.md.*extension\.schema\.json.*--check-extension/,
         ),
       );
-      await act(async () => clickButton("Copy AGENTS.md path"));
+      await select("Copy AGENTS.md path");
       expect(writeText).toHaveBeenLastCalledWith(
         "/mock/catalex/extensions-sdk/AGENTS.md",
       );
@@ -305,7 +345,13 @@ describe("SettingsWindow", () => {
         title: "Select extension folder",
       });
       expect(dialog().textContent).toContain("Reviewer access");
+      expect(dialog().textContent).not.toMatch(
+        /toggles will reset|Keeps saved secrets|Removes unused secrets/,
+      );
       expect(dialog().textContent).toContain("your user account");
+      expect(dialog().textContent).toContain(
+        "Agent guidance: Use Reading List tools",
+      );
       expect(dialog().textContent).toContain(`\${secret:token}`);
       expect(dialog().querySelector("details pre")?.textContent).toContain(
         "+++ b/extension.json",
@@ -314,23 +360,111 @@ describe("SettingsWindow", () => {
       expect(host).toHaveBeenCalledWith("extensions_install", {
         draftDir: "/draft",
         expectedDigest: "1.0.0",
+        expectedPreviousRevision: null,
         trustMcp: true,
       });
       expect(dialog().textContent).toContain("Draft changed");
       await button("Preview again");
       await button("Install & Trust");
       expect(nav()).toContain("Reading List");
-      expect(
-        container.querySelector('[aria-label="Reviewer"]')?.textContent,
-      ).not.toContain("Zotero");
-      await button("Move Reading List up");
+      expect(container.textContent).toContain("1.0.0 · Author · Reviewer");
+      const panel = container.querySelector("#sidebar-order-panel")!;
+      const core = () =>
+        Array.from(
+          panel.querySelectorAll("[data-sidebar-order-core]"),
+          (item) => item.textContent,
+        );
+      const coreIcons = () =>
+        Array.from(
+          panel.querySelectorAll("[data-sidebar-order-core] svg"),
+          (svg) =>
+            Array.from(svg.classList).find(
+              (name) => name.startsWith("lucide-") && name !== "lucide",
+            ),
+        );
+      const row = (title: string) =>
+        panel.querySelector<HTMLButtonElement>(
+          `[aria-label="Reorder ${title}"]`,
+        )!;
+      const press = async (el: Element, key: string) =>
+        act(async () => {
+          el.dispatchEvent(
+            new KeyboardEvent("keydown", { bubbles: true, key }),
+          );
+        });
+      const tab = (role: string) =>
+        container.querySelector(`#sidebar-order-tab-${role}`)!;
+      expect(panel.querySelector(".lucide-lock")).toBeNull();
+      expect(core()).toEqual([
+        "Files",
+        "Outline",
+        "System Prompts",
+        "Comments",
+      ]);
+      expect(coreIcons()).toEqual([
+        "lucide-folder",
+        "lucide-list",
+        "lucide-bot-message-square",
+        "lucide-message-square-text",
+      ]);
+      await press(tab("author"), "ArrowRight");
+      expect(document.activeElement).toBe(tab("reviewer"));
+      expect(core()).toEqual(["Review", "Files", "Outline", "Comments"]);
+      expect(coreIcons()).toEqual([
+        "lucide-list-checks",
+        "lucide-folder",
+        "lucide-list",
+        "lucide-message-square-text",
+      ]);
+      expect(panel.textContent).not.toContain("Zotero");
+      expect(row("Reading List").draggable).toBe(false);
+      await press(tab("reviewer"), "Home");
+      await press(tab("author"), "End");
+      await press(tab("reviewer"), "ArrowLeft");
+      expect(document.activeElement).toBe(tab("author"));
+      expect(row("Reading List").draggable).toBe(true);
+      await press(row("Reading List"), "ArrowUp");
       expect(store.getState().sidebarOrder).toEqual({
         author: ["reading-list", "zotero"],
         reviewer: [],
       });
-      await button("Move Reading List down");
+      expect(store.getState().extensions[0].discoveredTools).toEqual([]);
+      act(() =>
+        store.setState({
+          sidebarOrder: {
+            author: ["reading-list", "hidden", "zotero"],
+            reviewer: [],
+          },
+        }),
+      );
+      const transfer = { setData: vi.fn() };
+      const drag = async (title: string, type: string) =>
+        act(async () => {
+          row(title).dispatchEvent(
+            Object.assign(
+              new Event(type, { bubbles: true, cancelable: true }),
+              { dataTransfer: transfer },
+            ),
+          );
+        });
+      await drag("Reading List", "dragstart");
+      await drag("Zotero", "dragover");
+      await drag("Zotero", "drop");
       expect(store.getState().sidebarOrder.author).toEqual([
         "zotero",
+        "hidden",
+        "reading-list",
+      ]);
+      await press(row("Reading List"), "ArrowUp");
+      expect(store.getState().sidebarOrder.author).toEqual([
+        "reading-list",
+        "hidden",
+        "zotero",
+      ]);
+      await press(row("Reading List"), "ArrowDown");
+      expect(store.getState().sidebarOrder.author).toEqual([
+        "zotero",
+        "hidden",
         "reading-list",
       ]);
       await button("Enable Reading List");
@@ -350,6 +484,11 @@ describe("SettingsWindow", () => {
       search("");
       await button("Enable Reading List");
       await button("Reading List");
+      expect(host).toHaveBeenCalledWith("extensions_refresh_mcp_tools", {
+        id: "reading-list",
+      });
+      expect(container.textContent).toContain("Use Reading List tools");
+      const expectedRevision = store.getState().extensions[0].installRevision;
       const toolSwitch = () =>
         container.querySelector<HTMLButtonElement>(
           '[role="switch"][aria-label="list_papers"]',
@@ -367,12 +506,14 @@ describe("SettingsWindow", () => {
       expect(toolSwitch().getAttribute("aria-checked")).toBe("false");
       await button("list_papers");
       expect(host).toHaveBeenCalledWith("extensions_set_tool_enabled", {
+        expectedRevision,
         id: "reading-list",
         tool: "list_papers",
         enabled: true,
       });
       await button("Expose tools to agents");
       expect(host).toHaveBeenCalledWith("extensions_set_mcp_enabled", {
+        expectedRevision,
         id: "reading-list",
         enabled: false,
       });
@@ -419,10 +560,45 @@ describe("SettingsWindow", () => {
       });
       await button("Clear");
       expect(container.textContent).not.toContain("Saved");
+      await act(async () => {
+        await store
+          .getState()
+          .setSecret("reading-list", "token", "private-value");
+        await store
+          .getState()
+          .setSecret("reading-list", "legacy", "private-value");
+      });
       await button("Update from folder");
       expect(dialog().textContent).toContain("1 modified");
+      expect(dialog().textContent).toContain(
+        "agent tool toggles will reset after update",
+      );
+      expect(dialog().textContent).toContain("Keeps saved secrets: token");
+      expect(dialog().textContent).toContain("Removes unused secrets: legacy");
+      expect(dialog().textContent).not.toContain("private-value");
       await button("Update & Trust");
+      expect(host).toHaveBeenCalledWith(
+        "extensions_install",
+        expect.objectContaining({ expectedPreviousRevision: expectedRevision }),
+      );
+      expect(store.getState().extensions[0].installRevision).not.toBe(
+        expectedRevision,
+      );
       expect(container.textContent).toContain("1.1.0");
+      expect(store.getState().extensions[0].enabledTools).toEqual([]);
+      expect(
+        (await store.getState().getSettings("reading-list")).secretKeysSet,
+      ).toEqual(["token"]);
+      await button("Expose tools to agents");
+      await button("list_papers");
+      await button("Update from folder");
+      expect(dialog().textContent).not.toMatch(
+        /toggles will reset|Removes unused secrets/,
+      );
+      await button("Update & Trust");
+      expect(store.getState().extensions[0].enabledTools).toEqual([
+        "list_papers",
+      ]);
       expect(input("Collection").value).toBe("New papers");
       await act(async () => store.getState().setEnabled("reading-list", false));
       expect(
@@ -461,9 +637,13 @@ describe("SettingsWindow", () => {
       expect(container.querySelector('[aria-label="Reviewer"]')).toBeNull();
       await act(async () => store.getState().refresh());
       await button("Reading List");
+      const scroll =
+        input("Collection").closest<HTMLElement>(".app-scrollbar")!;
+      scroll.scrollTop = 135;
       await button("Remove");
       expect(dialog().textContent).toContain("saved secrets");
       await button("Remove", dialog());
+      expect(scroll.scrollTop).toBe(0);
       expect(nav()).not.toContain("Reading List");
       expect(container.textContent).toContain(
         "No custom extensions installed.",
@@ -487,6 +667,11 @@ describe("SettingsWindow", () => {
           digest: null,
           capabilities: [],
           isUpdate: false,
+          expectedPreviousRevision: null,
+          baselineTampered: false,
+          resetsAgentTools: false,
+          retainedSecretKeys: [],
+          removedSecretKeys: [],
           diagnostics: [
             { severity: "error", field: "id", message: "Invalid ID" },
           ],
@@ -795,15 +980,25 @@ describe("SettingsWindow", () => {
   });
 
   it("moves the Zotero switch to Manage and returns there after external disable", async () => {
-    const updateConnectorSettings = vi.fn(async ({ extensionEnabled }) => {
-      const status = {
-        ...connectedStatus,
-        extensionEnabled,
-        connected: extensionEnabled,
-      };
-      useZoteroStore.setState({ status });
-      return status;
-    });
+    const updateConnectorSettings = vi.fn(
+      async (patch: {
+        extensionEnabled?: boolean;
+        mcpEnabled?: boolean;
+        toolToggle?: { name: string; enabled: boolean };
+      }) => {
+        const current = useZoteroStore.getState().status ?? connectedStatus;
+        const extensionEnabled =
+          patch.extensionEnabled ?? current.extensionEnabled;
+        const status: ZoteroStatus = {
+          ...current,
+          ...patch,
+          extensionEnabled,
+          connected: extensionEnabled,
+        };
+        useZoteroStore.setState({ status });
+        return status;
+      },
+    );
     act(() =>
       useZoteroStore.setState({
         status: connectedStatus,
@@ -831,6 +1026,25 @@ describe("SettingsWindow", () => {
     expect((await openZoteroSettings()).textContent).toContain(
       "Local · Better BibTeX",
     );
+    const zoteroSection = container.querySelector(
+      '[aria-label="Zotero settings"]',
+    )!;
+    expect(zoteroSection.textContent).toContain("Agent Tools (MCP)");
+    const getItemToggle = zoteroSection.querySelector<HTMLButtonElement>(
+      '[aria-label="zotero_get_item"]',
+    )!;
+    await act(async () => getItemToggle.click());
+    expect(updateConnectorSettings).toHaveBeenLastCalledWith({
+      toolToggle: { name: "zotero_get_item", enabled: false },
+    });
+    const exposeToggle = zoteroSection.querySelector<HTMLButtonElement>(
+      '[aria-label="Expose tools to agents"]',
+    )!;
+    await act(async () => exposeToggle.click());
+    expect(updateConnectorSettings).toHaveBeenLastCalledWith({
+      mcpEnabled: false,
+    });
+    expect(getItemToggle.disabled).toBe(true);
     act(() => useZoteroStore.setState({ status: disabled }));
     expect(
       container.querySelector('[aria-label="Manage extensions"]'),
@@ -982,6 +1196,10 @@ describe("SettingsWindow", () => {
         "zotero-bbt",
         "zotero-web-api",
         "zotero-web-api-key",
+        "zotero-mcp",
+        "zotero-tool-zotero_browse",
+        "zotero-tool-zotero_search",
+        "zotero-tool-zotero_get_item",
       ],
     );
     for (const row of rows) {

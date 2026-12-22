@@ -84,7 +84,11 @@ export function CustomExtensionSidebarPanel({
         clear();
         setRunning(index);
         try {
-          const raw = await invoke(extension.id, action.tool, action.arguments);
+          const raw = await invoke(
+            extension.id,
+            index,
+            extension.installRevision,
+          );
           setResult(parseSidebarActionResult(raw));
         } catch (e) {
           setError(
@@ -225,6 +229,11 @@ export function CustomExtensionSidebarPanel({
                   {result.text}
                 </p>
               )}
+          {result?.items && result.totalItems !== undefined && (
+            <p className="px-[var(--sidebar-inset)] py-1 text-[11px] text-muted-foreground">
+              Showing {result.items.length} of {result.totalItems} items
+            </p>
+          )}
         </div>
       )}
     </SidebarSectionBody>

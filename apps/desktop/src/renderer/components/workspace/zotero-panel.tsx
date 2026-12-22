@@ -79,9 +79,6 @@ export function ZoteroPanel({
   const state = formatZoteroConnectionState(status, {
     isLoading: isLoadingStatus,
   });
-  const sourceTitle = connected
-    ? state.sourceLabel
-    : (state.sidebarHint ?? (state.dialogDescription || state.overviewLabel));
 
   const handleRetry = async () => {
     const nextStatus = await refreshStatus();
@@ -138,23 +135,22 @@ export function ZoteroPanel({
               <SidebarRowIcon className="text-foreground">
                 <Link2Icon className="size-4" />
               </SidebarRowIcon>
-              <span
-                className="min-w-0 flex-1 truncate text-xs"
-                title={sourceTitle}
-                role="group"
-                aria-label={`Source · ${state.compactLabel}${state.sidebarHint ? `, ${state.sidebarHint}` : ""}`}
-              >
-                <span className="text-foreground">Source</span>
-                <span className="text-muted-foreground">
-                  {" "}
-                  · {state.compactLabel}
-                </span>
-                {!connected && state.sidebarHint && (
-                  <span className="block truncate text-[10px] text-muted-foreground leading-3">
-                    {state.sidebarHint}
+              <Hint content={state.sidebarTooltip}>
+                <span
+                  data-zotero-source-label
+                  // biome-ignore lint/a11y/noNoninteractiveTabindex: Focus reveals the tooltip even when Retry is absent.
+                  tabIndex={0}
+                  className="min-w-0 flex-1 truncate rounded-sm text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  role="group"
+                  aria-label={`Source · ${state.compactLabel}, ${state.sidebarTooltip}`}
+                >
+                  <span className="text-foreground">Source</span>
+                  <span className="text-muted-foreground">
+                    {" "}
+                    · {state.compactLabel}
                   </span>
-                )}
-              </span>
+                </span>
+              </Hint>
               {!connected && (
                 <Hint content="Retry connection">
                   <button

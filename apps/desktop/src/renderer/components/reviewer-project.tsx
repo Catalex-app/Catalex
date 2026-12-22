@@ -143,9 +143,11 @@ import {
   useSidebarFileRefresh,
 } from "@/components/workspace/sidebar";
 import {
+  CORE_SIDEBAR_SECTIONS,
   SidebarSectionFrame,
   allocateSidebarSectionHeights,
   sidebarSectionBaseHeight,
+  sidebarStackClassName,
   useSidebarStackHeight,
   SidebarSectionBody,
   SidebarSectionHeader,
@@ -278,7 +280,6 @@ export function ReviewerProjectScreen({
     tracks: [] as HeaderTrack[],
   });
   const trafficLightInset = useTrafficLightInset();
-  const sidebarStack = useSidebarStackHeight();
   const [resizing, setResizing] = useState(false);
   const filesSize = useBottomSectionResize(220, undefined, setResizing);
   const outlineSize = useBottomSectionResize(180, undefined, setResizing);
@@ -414,6 +415,7 @@ export function ReviewerProjectScreen({
     projectId && sourceRoot
       ? reviewerProjectCommentScope(sourceRoot, projectId)
       : null;
+  const sidebarStack = useSidebarStackHeight(Boolean(commentScope));
   const fileRefresh = useSidebarFileRefresh(commentScope ?? sourceRoot);
   useEffect(() => {
     if (commentScope)
@@ -774,6 +776,7 @@ export function ReviewerProjectScreen({
         ]),
       ),
     },
+    reviewerExtensions.length > 0,
   );
   useLayoutEffect(() => {
     if (choosingFiles) return;
@@ -1743,7 +1746,10 @@ export function ReviewerProjectScreen({
                 ref={sidebarStack.ref}
                 data-sidebar-content-stack={freeform ? "files" : undefined}
                 data-sidebar-content-active={freeform ? "true" : undefined}
-                className="flex min-h-0 flex-1 flex-col overflow-hidden"
+                className={sidebarStackClassName(
+                  sidebarStack.height,
+                  sectionHeights,
+                )}
               >
                 <SidebarSectionFrame
                   section="review"
@@ -1755,8 +1761,10 @@ export function ReviewerProjectScreen({
                   <SidebarSectionHeader
                     section="review"
                     wideActions
-                    title="Review"
-                    icon={<ListChecksIcon className="size-3.5" />}
+                    title={CORE_SIDEBAR_SECTIONS.review.title}
+                    icon={
+                      <CORE_SIDEBAR_SECTIONS.review.Icon className="size-3.5" />
+                    }
                     actions={
                       sourceRoot &&
                       reviewId && (
@@ -1857,6 +1865,13 @@ export function ReviewerProjectScreen({
                     }}
                   />
                 </SidebarSectionFrame>
+                {commentScope && (
+                  <CommentVisibilitySection
+                    layout={sidebarStack.comments}
+                    commentScope={commentScope}
+                    hidePreviewToggle
+                  />
+                )}
                 {reviewerExtensions.map((extension) => (
                   <ReviewerExtensionSection
                     key={extension.key}
@@ -1868,12 +1883,6 @@ export function ReviewerProjectScreen({
                   />
                 ))}
               </div>
-              {commentScope && (
-                <CommentVisibilitySection
-                  commentScope={commentScope}
-                  hidePreviewToggle
-                />
-              )}
               <SidebarUtilityControls mode={appearanceMode} />
             </aside>
           </ProjectSidebarPanel>
@@ -1992,6 +2001,8 @@ function ReviewerExtensionSection({
     defaultBodyHeight,
     undefined,
     setResizing,
+    !collapsed,
+    height,
   );
   useLayoutEffect(() => {
     onSize(key, sidebarSectionBaseHeight(collapsed, false, size.height));
@@ -2018,6 +2029,7 @@ function ReviewerExtensionSection({
         className="min-h-0 flex-1 overflow-hidden"
       >
         <Content
+          section={key}
           onOpenSettings={() =>
             void invoke("open_settings_window", { section: key })
           }

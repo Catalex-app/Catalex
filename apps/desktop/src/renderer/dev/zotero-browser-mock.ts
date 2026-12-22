@@ -1,4 +1,5 @@
 import type {
+  ZoteroAgentToolInfo,
   ZoteroBibMergeMode,
   ZoteroBibMergeResponse,
   ZoteroBrowseResult,
@@ -31,6 +32,21 @@ export const DEMO_ZOTERO_SCENARIOS = {
 
 export type DemoZoteroScenario = keyof typeof DEMO_ZOTERO_SCENARIOS;
 
+const DEMO_ZOTERO_TOOLS: ZoteroAgentToolInfo[] = [
+  {
+    name: "zotero_browse",
+    description: "Scope, collections, tags, optional targetBibPath.",
+  },
+  {
+    name: "zotero_search",
+    description: "Search project scope or all Zotero.",
+  },
+  {
+    name: "zotero_get_item",
+    description: "Get 1-10 items with BibTeX, abstracts, notes and highlights.",
+  },
+];
+
 interface DemoZoteroGlobalState {
   scenario: DemoZoteroScenario;
   extensionEnabled: boolean;
@@ -41,6 +57,8 @@ interface DemoZoteroGlobalState {
   webApiKey: string | null;
   webUsername: string | null;
   webUserId: string | null;
+  mcpEnabled: boolean;
+  enabledTools: string[];
 }
 
 interface DemoZoteroState extends DemoZoteroGlobalState {
@@ -547,6 +565,8 @@ function createInitialState(): DemoZoteroState {
     webApiKey: null,
     webUsername: null,
     webUserId: null,
+    mcpEnabled: true,
+    enabledTools: DEMO_ZOTERO_TOOLS.map((tool) => tool.name),
     libraries: structuredClone(INITIAL_LIBRARIES),
     collections: structuredClone(INITIAL_COLLECTIONS),
     items: structuredClone(INITIAL_ITEMS),
@@ -596,6 +616,15 @@ function hydrateGlobalStateFromStorage(state: DemoZoteroState) {
     if ("webUserId" in parsed) {
       state.webUserId = parsed.webUserId ?? null;
     }
+    if (typeof parsed.mcpEnabled === "boolean") {
+      state.mcpEnabled = parsed.mcpEnabled;
+    }
+    if (Array.isArray(parsed.enabledTools)) {
+      const allowed = new Set(DEMO_ZOTERO_TOOLS.map((tool) => tool.name));
+      state.enabledTools = parsed.enabledTools.filter(
+        (name): name is string => typeof name === "string" && allowed.has(name),
+      );
+    }
   } catch {
     // Ignore malformed demo state.
   }
@@ -614,6 +643,8 @@ function persistGlobalStateToStorage(state: DemoZoteroState) {
       webApiKey: state.webApiKey,
       webUsername: state.webUsername,
       webUserId: state.webUserId,
+      mcpEnabled: state.mcpEnabled,
+      enabledTools: state.enabledTools,
     };
     localStorage.setItem(DEMO_ZOTERO_STORAGE_KEY, JSON.stringify(payload));
   } catch {
@@ -726,6 +757,9 @@ function buildStatus(localOnly = false): ZoteroStatus {
     localEndpoint: `http://127.0.0.1:${localPort}/api`,
     bbtEndpoint: `http://127.0.0.1:${localPort}/better-bibtex/json-rpc`,
     webEndpoint: DEMO_WEB_ENDPOINT,
+    mcpEnabled: demoState.mcpEnabled,
+    availableTools: DEMO_ZOTERO_TOOLS,
+    enabledTools: [...demoState.enabledTools],
   };
 }
 
@@ -1068,6 +1102,21 @@ export async function handleDemoZoteroCommand(
       }
       if (typeof patch.webEnabled === "boolean") {
         demoState.webEnabled = patch.webEnabled;
+      }
+      if (typeof patch.mcpEnabled === "boolean") {
+        demoState.mcpEnabled = patch.mcpEnabled;
+      }
+      if (patch.enabledTools || patch.toolToggle) {
+        const names = DEMO_ZOTERO_TOOLS.map((tool) => tool.name);
+        const selected = new Set(patch.enabledTools ?? demoState.enabledTools);
+        if (patch.toolToggle) {
+          const { name, enabled } = patch.toolToggle;
+          if (patch.enabledTools || !names.includes(name))
+            throw new Error("Invalid tool toggle.");
+          if (enabled) selected.add(name);
+          else selected.delete(name);
+        }
+        demoState.enabledTools = names.filter((name) => selected.has(name));
       }
       persistGlobalStateToStorage(demoState);
       await emitEvent("zotero:config-changed", { projectRoot: null });

@@ -25,8 +25,8 @@ interface CustomExtensionsState extends ExtensionList {
   ): Promise<ExportStarterResult>;
   invokeSidebarAction(
     id: string,
-    tool: string,
-    args: Record<string, unknown>,
+    actionIndex: number,
+    expectedRevision: string,
   ): Promise<unknown>;
   refreshMcpTools(id: string): Promise<InstalledExtensionSummary>;
   setMcpEnabled(id: string, enabled: boolean): Promise<void>;
@@ -37,8 +37,9 @@ interface CustomExtensionsState extends ExtensionList {
     draftDir: string,
     expectedDigest: string,
     trustMcp: boolean,
+    expectedPreviousRevision: string | null,
   ): Promise<InstalledExtensionSummary>;
-  removeExtension(id: string): Promise<void>;
+  removeExtension(id: string, expectedRevision: string): Promise<void>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
   setSidebarOrder(role: ProjectRole, order: string[]): Promise<void>;
   getSettings(id: string): Promise<ExtensionSettings>;
@@ -49,13 +50,20 @@ interface CustomExtensionsState extends ExtensionList {
 
 export const useCustomExtensionsStore = create<CustomExtensionsState>(
   (set, get) => {
-    let sequence = 0;
+    let pendingRefresh: Promise<void> | undefined;
+    let dirty = false;
+    function revision(id: string) {
+      const extension = get().extensions.find((entry) => entry.id === id);
+      if (!extension) throw new Error("Extension is no longer installed.");
+      return extension.installRevision;
+    }
     async function mutate<T = void>(
       command: string,
       args: Record<string, unknown>,
     ) {
       const result = await invoke<T>(command, args);
-      await get().refresh();
+      // The native change event precedes the mutation reply.
+      await (pendingRefresh ?? get().refresh());
       return result;
     }
     return {
@@ -64,35 +72,44 @@ export const useCustomExtensionsStore = create<CustomExtensionsState>(
       loaded: false,
       loading: false,
       error: null,
-      async refresh() {
-        const request = ++sequence;
+      refresh() {
         if (!isDesktop()) {
           set({ loaded: true, loading: false, error: null });
-          return;
+          return Promise.resolve();
         }
-        set({ loading: true });
-        try {
-          const list = await invoke<ExtensionList>("extensions_list");
-          if (request === sequence)
-            set({ ...list, loaded: true, loading: false, error: null });
-        } catch (error) {
-          if (request === sequence)
-            set({
-              extensions: [],
-              loaded: true,
-              loading: false,
-              error: String(error),
-            });
+        if (pendingRefresh) {
+          dirty = true;
+          return pendingRefresh;
         }
+        async function read() {
+          set({ loading: true });
+          try {
+            do {
+              dirty = false;
+              try {
+                const list = await invoke<ExtensionList>("extensions_list");
+                if (!dirty) set({ ...list, loaded: true, error: null });
+              } catch (error) {
+                if (!dirty)
+                  set({ extensions: [], loaded: true, error: String(error) });
+              }
+            } while (dirty);
+          } finally {
+            pendingRefresh = undefined;
+            set({ loading: false });
+          }
+        }
+        pendingRefresh = read();
+        return pendingRefresh;
       },
       getAuthoringInfo: () => invoke("extensions_authoring_info"),
       exportStarter: (destinationDir, template) =>
         invoke("extensions_export_starter", { destinationDir, template }),
-      invokeSidebarAction: (id, tool, args) =>
+      invokeSidebarAction: (id, actionIndex, expectedRevision) =>
         invoke("extensions_invoke_sidebar_action", {
           id,
-          tool,
-          arguments: args,
+          actionIndex,
+          expectedRevision,
         }),
       refreshMcpTools: async (id) => {
         try {
@@ -101,32 +118,66 @@ export const useCustomExtensionsStore = create<CustomExtensionsState>(
             { id },
           );
         } finally {
-          await get().refresh();
+          await (pendingRefresh ?? get().refresh());
         }
       },
       setMcpEnabled: (id, enabled) =>
-        mutate("extensions_set_mcp_enabled", { id, enabled }),
+        mutate("extensions_set_mcp_enabled", {
+          id,
+          enabled,
+          expectedRevision: revision(id),
+        }),
       setToolEnabled: (id, tool, enabled) =>
-        mutate("extensions_set_tool_enabled", { id, tool, enabled }),
+        mutate("extensions_set_tool_enabled", {
+          id,
+          tool,
+          enabled,
+          expectedRevision: revision(id),
+        }),
       previewDraft: (draftDir) =>
         invoke("extensions_preview_draft", { draftDir }),
-      installFromDraft: (draftDir, expectedDigest, trustMcp) =>
+      installFromDraft: (
+        draftDir,
+        expectedDigest,
+        trustMcp,
+        expectedPreviousRevision,
+      ) =>
         mutate<InstalledExtensionSummary>("extensions_install", {
           draftDir,
           expectedDigest,
+          expectedPreviousRevision,
           trustMcp,
         }),
-      removeExtension: (id) => mutate("extensions_remove", { id }),
+      removeExtension: (id, expectedRevision) =>
+        mutate("extensions_remove", { id, expectedRevision }),
       setEnabled: (id, enabled) =>
-        mutate("extensions_set_enabled", { id, enabled }),
+        mutate("extensions_set_enabled", {
+          id,
+          enabled,
+          expectedRevision: revision(id),
+        }),
       setSidebarOrder: (role, order) =>
         mutate("extensions_set_sidebar_order", { role, order }),
       getSettings: (id) => invoke("extensions_get_settings", { id }),
       updateSettings: (id, values) =>
-        invoke("extensions_update_settings", { id, values }),
+        mutate("extensions_update_settings", {
+          id,
+          values,
+          expectedRevision: revision(id),
+        }),
       setSecret: (id, key, value) =>
-        invoke("extensions_set_secret", { id, key, value }),
-      clearSecret: (id, key) => invoke("extensions_clear_secret", { id, key }),
+        mutate("extensions_set_secret", {
+          id,
+          key,
+          value,
+          expectedRevision: revision(id),
+        }),
+      clearSecret: (id, key) =>
+        mutate("extensions_clear_secret", {
+          id,
+          key,
+          expectedRevision: revision(id),
+        }),
     };
   },
 );
@@ -140,7 +191,10 @@ function refreshOnChange() {
 export function useCustomExtensionSync() {
   useEffect(() => {
     if (++owners === 1) {
-      if (isDesktop()) stop = listen("extensions:changed", refreshOnChange);
+      if (isDesktop())
+        stop = listen("extensions:changed", refreshOnChange).catch(
+          () => () => {},
+        );
       window.addEventListener("focus", refreshOnChange);
       refreshOnChange();
     }

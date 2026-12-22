@@ -202,7 +202,23 @@ let browseSeq = 0;
 let configSeq = 0;
 
 export const useZoteroStore = create<ZoteroState>((set, get) => {
-  function publishConnectorStatus(status: ZoteroStatus) {
+  const pendingTools = new Map<
+    string,
+    NonNullable<ZoteroConnectorSettingsPatch["toolToggle"]>
+  >();
+  function withPendingTools(status: ZoteroStatus): ZoteroStatus {
+    if (!pendingTools.size) return status;
+    const enabledTools = status.availableTools
+      .map((tool) => tool.name)
+      .filter(
+        (name) =>
+          pendingTools.get(name)?.enabled ?? status.enabledTools.includes(name),
+      );
+    return { ...status, enabledTools };
+  }
+
+  function publishConnectorStatus(next: ZoteroStatus) {
+    const status = withPendingTools(next);
     set(
       status.connected
         ? { status }
@@ -613,7 +629,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
       try {
         const status = await getZoteroStatus();
         if (seq !== statusSeq) return null;
-        set({ status, isLoadingStatus: false });
+        set({ status: withPendingTools(status), isLoadingStatus: false });
         return status;
       } catch (err) {
         if (seq !== statusSeq) return null;
@@ -703,7 +719,16 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
       const wasConnected = Boolean(get().status?.connected);
       set({ isLoadingStatus: false, error: null });
       try {
-        const status = await setZoteroConnectorSettings(patch);
+        const toggle = patch.toolToggle;
+        const current = get().status;
+        if (toggle && current) {
+          pendingTools.set(toggle.name, toggle);
+          set({ status: withPendingTools(current) });
+        }
+        const status = await setZoteroConnectorSettings(patch).finally(() => {
+          if (toggle && pendingTools.get(toggle.name) === toggle)
+            pendingTools.delete(toggle.name);
+        });
         // Settings still needs its own acknowledgement for shortcut reconciliation.
         if (seq !== statusSeq) return status;
         publishConnectorStatus(status);
@@ -712,7 +737,8 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
         }
         return status;
       } catch (err) {
-        if (seq !== statusSeq) return null;
+        if (patch.toolToggle) await get().refreshStatus();
+        else if (seq !== statusSeq) return null;
         set({
           error: errorMessage(
             err,

@@ -404,12 +404,14 @@ test("does not complete twice if interrupt fails after the final result", async 
 
 const scoped = {
   ...start,
+  capabilitiesFingerprint: "original-schema",
   tools: ["read_pdf", "ask_user"],
   preapprovedTools: ["read_pdf"],
   mcp: { ...start.mcp, headers: { Authorization: "first", Scope: "test" } },
 };
 
 test.each([
+  ["catalog metadata", { capabilitiesFingerprint: "changed-schema" }],
   ["tools", { tools: [...scoped.tools, "view_pdf"] }],
   ["preapprovedTools", { preapprovedTools: [] }],
   [

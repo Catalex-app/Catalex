@@ -141,7 +141,7 @@ describe("built-in extensions", () => {
 
   it("redirects disabled sub-settings to the enable switch", () => {
     const { settings } = getBuiltinExtension("zotero");
-    expect(settings.getSearchEntries(true)).toHaveLength(7);
+    expect(settings.getSearchEntries(true)).toHaveLength(8);
     for (const entry of settings.getSearchEntries(true))
       expect(entry.scrollRowId).toBe(
         entry.id === settings.enableRowId ? "zotero-status" : entry.id,

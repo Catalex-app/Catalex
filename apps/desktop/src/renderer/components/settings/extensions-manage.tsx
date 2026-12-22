@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
-  ArrowDownIcon,
-  ArrowUpIcon,
+  ChevronDownIcon,
+  GripVerticalIcon,
   FolderOpenIcon,
   Trash2Icon,
   type LucideIcon,
@@ -12,6 +12,10 @@ import {
   parseCustomExtensionSectionId,
 } from "../../../builtin-extensions";
 import type { ProjectRole } from "../../../project-role";
+import {
+  CORE_SIDEBAR_ORDER,
+  CORE_SIDEBAR_SECTIONS,
+} from "@/components/workspace/sidebar-layout";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,6 +26,7 @@ import {
 } from "@/components/ui/dialog";
 import { open } from "@/lib/desktop/dialog";
 import {
+  type ExtensionRole,
   type StarterTemplateInfo,
   type DraftPreview,
   type InstalledExtensionSummary,
@@ -34,19 +39,38 @@ import {
 } from "@/lib/extensions/registry";
 import {
   customSidebarSections,
+  mergeSidebarOrder,
   orderSidebarExtensions,
 } from "@/lib/extensions/sidebar-sections";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useCustomExtensionsStore } from "@/stores/custom-extensions-store";
 import { useZoteroStore } from "@/stores/zotero-store";
-import { SettingsGroup, SettingsRow } from "./settings-layout";
-import { SettingsDropdown } from "./settings-dropdown";
+import {
+  SettingsGroup,
+  SettingsRow,
+  SettingsTabBar,
+  PROJECT_ROLE_TABS,
+} from "./settings-layout";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
 import { SettingsSwitch } from "./settings-switch";
 import { broadcastSettingsChanged } from "./solar-mode-effect";
 
-export function roleLabel(roles: readonly ProjectRole[]) {
+export function roleLabel(roles: readonly ExtensionRole[]) {
   return roles
-    .map((role) => (role === "author" ? "Author" : "Reviewer"))
+    .map((role) =>
+      role === "welcome"
+        ? "Welcome"
+        : role === "author"
+          ? "Author"
+          : "Reviewer",
+    )
     .join(" · ");
 }
 const badge =
@@ -96,12 +120,44 @@ function ReviewDetails({ preview }: { preview: DraftPreview }) {
           </span>
         )}
       </div>
+      {preview.isUpdate && (
+        <div className="wrap-anywhere space-y-1 empty:hidden">
+          {preview.resetsAgentTools && (
+            <p>
+              Extension files or roles changed — agent tool toggles will reset
+              after update.
+            </p>
+          )}
+          {preview.retainedSecretKeys.length > 0 && (
+            <p>Keeps saved secrets: {preview.retainedSecretKeys.join(", ")}</p>
+          )}
+          {preview.removedSecretKeys.length > 0 && (
+            <p>
+              Removes unused secrets: {preview.removedSecretKeys.join(", ")}
+            </p>
+          )}
+        </div>
+      )}
+      {preview.baselineTampered && (
+        <p
+          role="alert"
+          className="rounded-lg bg-amber-500/10 p-2 text-amber-800 dark:text-amber-300"
+        >
+          Installed files were modified outside Catalex — showing all incoming
+          files for full review.
+        </p>
+      )}
       {mcp && (
         <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2">
           <p className="font-medium">
             Local MCP runs as your user account and can access your files and
             network.
           </p>
+          {mcp.promptRule && (
+            <p className="wrap-anywhere whitespace-pre-wrap">
+              Agent guidance: {mcp.promptRule}
+            </p>
+          )}
           <pre className="whitespace-pre-wrap font-mono text-[11px]">
             {JSON.stringify(
               { command: mcp.command, args: mcp.args, env: mcp.env },
@@ -256,7 +312,10 @@ export function useExtensionActions() {
                   disabled={busy}
                   onClick={() =>
                     void run(async () => {
-                      await removeExtension(removing.id);
+                      await removeExtension(
+                        removing.id,
+                        removing.installRevision,
+                      );
                       close();
                     })
                   }
@@ -286,6 +345,7 @@ export function useExtensionActions() {
                           review.draftDir,
                           digest,
                           Boolean(preview?.manifest?.mcp),
+                          preview?.expectedPreviousRevision ?? null,
                         );
                         close();
                       })
@@ -306,7 +366,7 @@ function extensionLabel(
   Icon: LucideIcon,
   name: string,
   description: string,
-  roles: readonly ProjectRole[],
+  roles: readonly ExtensionRole[],
   version?: string,
   problem?: string,
 ) {
@@ -316,17 +376,13 @@ function extensionLabel(
       <div className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-1.5 text-sm">
           <span className="font-medium">{name}</span>
-          {version && (
-            <span className="font-mono text-muted-foreground text-xs">
-              {version}
-            </span>
-          )}
-          {problem ? (
+          <span className="text-muted-foreground text-xs">
+            {[version, roleLabel(roles)].filter(Boolean).join(" · ")}
+          </span>
+          {problem && (
             <span className="rounded-md bg-destructive/10 px-1.5 text-destructive text-xs">
               {problem}
             </span>
-          ) : (
-            <span className={badge}>{roleLabel(roles)}</span>
           )}
         </div>
         <p className="text-muted-foreground text-xs">{description}</p>
@@ -337,10 +393,8 @@ function extensionLabel(
 
 export function ExtensionsManage({
   onReenabled,
-  onConfigure,
 }: {
   onReenabled: (id: BuiltinExtensionId) => void;
-  onConfigure: (id: BuiltinExtensionId) => void;
 }) {
   const enabled = useEnabledExtensions();
   const zoteroError = useZoteroStore((s) => s.error);
@@ -356,8 +410,8 @@ export function ExtensionsManage({
     loaded,
   } = useCustomExtensionsStore();
   const actions = useExtensionActions();
-  const [template, setTemplate] =
-    useState<StarterTemplateInfo["id"]>("declarative");
+  const [role, setRole] = useState<ProjectRole>("author");
+  const [drag, setDrag] = useState<{ key: string; over?: string } | null>(null);
   const [pending, setPending] = useState(false);
   async function change(action: () => Promise<void>) {
     setPending(true);
@@ -388,12 +442,51 @@ export function ExtensionsManage({
         if (next && updated?.extensionEnabled) onReenabled(id);
       });
   }
+  function exportTemplate(template: StarterTemplateInfo["id"]) {
+    void change(async () => {
+      const destination = await open({
+        directory: true,
+        title: "Choose an empty folder for the starter extension",
+      });
+      if (!destination) return;
+      await exportStarter(destination, template);
+      toast.success("Starter exported");
+    });
+  }
+
+  const sections: { key: string; title: string; Icon: LucideIcon }[] =
+    customSidebarSections(extensions, role);
+  if (role === "author" && enabled.zotero)
+    sections.unshift({
+      key: "zotero",
+      title: ZOTERO_EXTENSION.name,
+      Icon: ZOTERO_EXTENSION.icon,
+    });
+  const ordered = orderSidebarExtensions(sections, sidebarOrder[role]);
+  const sortable = ordered.length > 1;
+  const source = ordered.findIndex(({ key }) => key === drag?.key);
+  function move(from: number, to: number) {
+    if (pending || from < 0 || from === to || to < 0 || to >= ordered.length)
+      return;
+    const order = ordered.map(
+      ({ key }) => parseCustomExtensionSectionId(key) ?? key,
+    );
+    order.splice(to, 0, ...order.splice(from, 1));
+    const merged = mergeSidebarOrder(
+      extensions,
+      role,
+      sidebarOrder[role],
+      order,
+    );
+    void change(() => setSidebarOrder(role, merged));
+  }
+
   return (
     <section
       aria-label="Manage extensions"
       className="[&_[data-settings-row-id^=manage-ext-]]:sm:grid-cols-[minmax(0,1fr)_auto]"
     >
-      <SettingsGroup title="Built-in Extensions">
+      <SettingsGroup title="Built-in">
         {BUILTIN_EXTENSIONS.map(({ id, icon, name, description, roles }) => (
           <SettingsRow
             key={id}
@@ -402,16 +495,6 @@ export function ExtensionsManage({
             titleAction={extensionLabel(icon, name, description, roles)}
             contentClassName="gap-1 font-sans"
           >
-            {enabled[id] && (
-              <Button
-                size="xs"
-                variant="ghost"
-                aria-label={`Configure ${name}`}
-                onClick={() => onConfigure(id)}
-              >
-                Configure
-              </Button>
-            )}
             <SettingsSwitch
               label={
                 id === "zotero" ? "Enable Zotero extension" : "Spell Check"
@@ -429,18 +512,44 @@ export function ExtensionsManage({
         )}
       </SettingsGroup>
       <SettingsGroup
-        title="Custom Extensions"
+        title="Installed"
         titleAction={
-          <Button
-            size="xs"
-            variant="outline"
-            data-settings-row-id="install-extension"
-            disabled={actions.busy}
-            onClick={() => actions.previewFolder()}
-          >
-            <FolderOpenIcon />
-            Install from folder
-          </Button>
+          <div className="flex flex-wrap justify-end gap-1.5">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="xs" variant="ghost" disabled={pending}>
+                  Authoring kit <ChevronDownIcon />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  onSelect={() => exportTemplate("declarative")}
+                >
+                  Export Declarative starter…
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => exportTemplate("mcp-node")}>
+                  Export MCP (Node) starter…
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => copyGuide("agentPrompt")}>
+                  Copy agent prompt
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => copyGuide("agentsGuidePath")}>
+                  Copy AGENTS.md path
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button
+              size="xs"
+              variant="outline"
+              data-settings-row-id="install-extension"
+              disabled={actions.busy}
+              onClick={() => actions.previewFolder()}
+            >
+              <FolderOpenIcon />
+              Install from folder
+            </Button>
+          </div>
         }
       >
         {error ? (
@@ -513,145 +622,121 @@ export function ExtensionsManage({
       </SettingsGroup>
       <div data-settings-row-id="sidebar-order">
         <SettingsGroup title="Sidebar Order">
-          <p className="pt-2 text-muted-foreground text-xs">
-            Core sections (Files, Outline, System Prompts) stay fixed.
-          </p>
-          {(["author", "reviewer"] as const).map((role) => {
-            const sections: { key: string; title: string; Icon: LucideIcon }[] =
-              customSidebarSections(extensions, role);
-            if (role === "author" && enabled.zotero)
-              sections.unshift({
-                key: "zotero",
-                title: ZOTERO_EXTENSION.name,
-                Icon: ZOTERO_EXTENSION.icon,
-              });
-            const ordered = orderSidebarExtensions(
-              sections,
-              sidebarOrder[role],
-            );
-            if (!ordered.length && role === "reviewer") return null;
-            function move(index: number, offset: number) {
-              const order = ordered.map(
-                ({ key }) => parseCustomExtensionSectionId(key) ?? key,
+          <div className="flex justify-start pt-3 pb-3">
+            <SettingsTabBar
+              id="sidebar-order"
+              panelId="sidebar-order-panel"
+              label="Sidebar role"
+              value={role}
+              options={PROJECT_ROLE_TABS}
+              onChange={(next) => {
+                setDrag(null);
+                setRole(next);
+              }}
+            />
+          </div>
+          <div
+            id="sidebar-order-panel"
+            role="tabpanel"
+            aria-labelledby={`sidebar-order-tab-${role}`}
+            className="overflow-hidden rounded-xl border border-border/60 bg-background/50 dark:bg-muted/20"
+          >
+            <div className="border-border/60 border-b bg-muted/40 px-3 py-1.5 font-medium text-[11px] text-muted-foreground">
+              Workspace
+            </div>
+            {CORE_SIDEBAR_ORDER[role].map((key) => {
+              const { title, Icon } = CORE_SIDEBAR_SECTIONS[key];
+              return (
+                <div
+                  key={key}
+                  data-sidebar-order-core={key}
+                  className="flex h-8 items-center gap-2 px-3 text-muted-foreground text-xs"
+                >
+                  <Icon className="size-3.5 shrink-0" />
+                  <span className="truncate">{title}</span>
+                </div>
               );
-              const target = index + offset;
-              [order[index], order[target]] = [order[target], order[index]];
-              void change(() => setSidebarOrder(role, order));
-            }
-            const label = roleLabel([role]);
-            return (
-              <div key={role} role="group" aria-label={label}>
-                <h3 className="pt-3 font-medium text-muted-foreground text-xs">
-                  {label}
-                </h3>
-                {!ordered.length && (
-                  <p className="py-2 text-muted-foreground text-xs">
-                    No sidebar extensions enabled.
-                  </p>
+            })}
+            <div className="border-border/60 border-y bg-muted/40 px-3 py-1.5 font-medium text-[11px] text-muted-foreground">
+              Extensions
+            </div>
+            {!ordered.length && (
+              <p className="py-3 text-center text-muted-foreground text-xs">
+                No sidebar extensions enabled.
+              </p>
+            )}
+            {ordered.map(({ key, title, Icon }, index) => (
+              <button
+                key={key}
+                type="button"
+                aria-label={`Reorder ${title}`}
+                aria-roledescription="sortable"
+                aria-keyshortcuts="ArrowUp ArrowDown"
+                aria-disabled={!sortable || pending}
+                draggable={sortable && !pending}
+                className={cn(
+                  "relative flex h-9 w-full items-center gap-2 bg-background px-3 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                  sortable &&
+                    !pending &&
+                    "cursor-grab hover:bg-accent active:cursor-grabbing",
+                  drag?.over === key &&
+                    source >= 0 &&
+                    source !== index &&
+                    "after:absolute after:inset-x-2 after:h-0.5 after:rounded-full after:bg-primary",
+                  source < index ? "after:bottom-0" : "after:top-0",
                 )}
-                {ordered.map(({ key, title, Icon }, index) => (
-                  <SettingsRow
-                    key={key}
-                    title=""
-                    titleAction={
-                      <div className="flex min-w-0 items-center gap-2">
-                        <Icon className="size-4 shrink-0 text-muted-foreground" />
-                        <span className="max-w-[45vw] truncate font-sans text-sm">
-                          {title}
-                        </span>
-                      </div>
-                    }
-                    contentClassName="gap-1 font-sans"
-                  >
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={`Move ${title} up`}
-                      disabled={pending || index === 0}
-                      onClick={() => move(index, -1)}
-                    >
-                      <ArrowUpIcon />
-                    </Button>
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={`Move ${title} down`}
-                      disabled={pending || index === ordered.length - 1}
-                      onClick={() => move(index, 1)}
-                    >
-                      <ArrowDownIcon />
-                    </Button>
-                  </SettingsRow>
-                ))}
-              </div>
-            );
-          })}
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowUp" && event.key !== "ArrowDown")
+                    return;
+                  event.preventDefault();
+                  move(index, index + (event.key === "ArrowUp" ? -1 : 1));
+                }}
+                onDragStart={(event) => {
+                  event.dataTransfer.effectAllowed = "move";
+                  event.dataTransfer.setData(
+                    "application/x-catalex-sidebar-section",
+                    key,
+                  );
+                  setDrag({ key });
+                }}
+                onDragOver={(event) => {
+                  if (!drag || source < 0) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "move";
+                  if (drag.over !== key) setDrag({ ...drag, over: key });
+                }}
+                onDragLeave={(event) => {
+                  if (
+                    drag?.over === key &&
+                    !event.currentTarget.contains(
+                      event.relatedTarget as Node | null,
+                    )
+                  )
+                    setDrag({ key: drag.key });
+                }}
+                onDrop={(event) => {
+                  if (!drag) return;
+                  event.preventDefault();
+                  setDrag(null);
+                  move(source, index);
+                }}
+                onDragEnd={() => setDrag(null)}
+              >
+                <GripVerticalIcon
+                  className={cn(
+                    "size-3.5 shrink-0",
+                    sortable && !pending
+                      ? "text-muted-foreground/60"
+                      : "text-muted-foreground/25",
+                  )}
+                />
+                <Icon className="size-4 shrink-0 text-muted-foreground" />
+                <span className="truncate">{title}</span>
+              </button>
+            ))}
+          </div>
         </SettingsGroup>
       </div>
-      <SettingsGroup title="Authoring Kit">
-        <SettingsRow
-          title="Starter template"
-          contentClassName="flex-wrap gap-1 font-sans"
-        >
-          <SettingsDropdown<StarterTemplateInfo["id"]>
-            ariaLabel="Starter template"
-            value={template}
-            onChange={setTemplate}
-            disabled={pending}
-            options={[
-              {
-                value: "declarative",
-                label: "Declarative",
-                labelClassName: "font-sans",
-              },
-              {
-                value: "mcp-node",
-                label: "MCP (Node)",
-                labelClassName: "font-sans",
-              },
-            ]}
-          />
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={pending}
-            onClick={() =>
-              void change(async () => {
-                const destination = await open({
-                  directory: true,
-                  title: "Choose an empty folder for the starter extension",
-                });
-                if (!destination) return;
-                await exportStarter(destination, template);
-                toast.success("Starter exported");
-              })
-            }
-          >
-            <FolderOpenIcon /> Export starter
-          </Button>
-        </SettingsRow>
-        <SettingsRow
-          title="Agent prompt"
-          contentClassName="flex-wrap gap-1 font-sans"
-        >
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={pending}
-            onClick={() => copyGuide("agentsGuidePath")}
-          >
-            Copy AGENTS.md path
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={pending}
-            onClick={() => copyGuide("agentPrompt")}
-          >
-            Copy prompt
-          </Button>
-        </SettingsRow>
-      </SettingsGroup>
       {actions.dialog}
     </section>
   );

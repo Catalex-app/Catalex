@@ -62,6 +62,7 @@ function setup(developmentUrl?: string) {
     return reviewer;
   }
   return {
+    windows,
     win,
     other,
     projects,
@@ -348,4 +349,109 @@ it("rejects malformed, sibling, traversal and symlink draft destinations even un
     if (path.isAbsolute(file))
       await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
   }
+});
+
+it("restricts extension administration to the registered Settings window", async () => {
+  const { win, windows, projects, invoke, enterReview, request } = setup();
+  for (const senderId of ["main", "popout", "reviewer-1", "settings"]) {
+    if (senderId === "reviewer-1") enterReview();
+    else projects.captureSender.mockReturnValue({ win, senderId });
+    expect(await invoke("zotero_set_connector_settings")).toEqual({
+      error: expect.stringContaining("Settings"),
+    });
+    for (const op of [
+      "install",
+      "refresh_mcp_tools",
+      "get_settings",
+      "set_enabled",
+      "export_starter",
+      "set_secret",
+      "remove",
+    ]) {
+      expect(
+        await invoke(`extensions_${op}`, { senderId: "settings" }),
+      ).toEqual({ error: expect.stringContaining("Settings") });
+    }
+    expect(await invoke("extensions_invoke_sidebar_action")).toEqual({
+      result: "native",
+    });
+    request.mockResolvedValueOnce({
+      result: {
+        sidebarOrder: {
+          author: ["a", "zotero", "private"],
+          reviewer: ["private", "a", "zotero"],
+        },
+        extensions: [
+          { id: "home", manifest: { roles: ["welcome"] } },
+          {
+            id: "a",
+            manifest: { roles: ["author", "reviewer"] },
+            sourcePathHint: "private",
+            lastStderr: "private",
+          },
+        ],
+      },
+    });
+    const reply = await invoke("extensions_list");
+    expect(reply).toMatchObject({ result: { extensions: [{ id: "a" }] } });
+    expect(JSON.stringify(reply)).not.toContain("private");
+    expect(reply).toHaveProperty(
+      "result.sidebarOrder",
+      senderId === "reviewer-1"
+        ? { author: [], reviewer: ["a"] }
+        : { author: ["a", "zotero"], reviewer: [] },
+    );
+  }
+  windows.set("settings", win);
+  expect(await invoke("zotero_set_connector_settings")).toEqual({
+    result: "native",
+  });
+  expect(await invoke("extensions_install")).toEqual({ result: "native" });
+});
+
+it("checks the save root and target before conflict reads or writes", async () => {
+  const { source, files, invoke, request, projects, win, enterReview } =
+    await reviewerFiles();
+  const storage = path.join(source, "extensions");
+  await fs.mkdir(storage);
+  await files.deny(storage);
+  await fs.writeFile(path.join(storage, "token"), "secret");
+  await fs.symlink(storage, path.join(source, "alias"));
+  const save = (
+    projectRoot: string,
+    filePath: string,
+    expected: string | null,
+  ) =>
+    invoke("save_file_if_unchanged", {
+      projectRoot,
+      filePath,
+      expected,
+      content: "changed",
+    });
+  for (const reviewer of [false, true]) {
+    if (reviewer) enterReview(source);
+    else projects.captureSender.mockReturnValue({ win, senderId: "main" });
+    for (const expected of [null, "secret"]) {
+      for (const file of [
+        "extensions/token",
+        "alias/token",
+        "alias/missing",
+        "../token",
+      ]) {
+        expect(await save(source, file, expected)).toEqual({
+          error: expect.any(String),
+        });
+      }
+      expect(await save(storage, "token", expected)).toEqual({
+        error: expect.any(String),
+      });
+    }
+  }
+  await fs.mkdir(path.join(source, "other"));
+  expect(await save(path.join(source, "other"), "ok", null)).toHaveProperty(
+    "error",
+  );
+  expect(request).not.toHaveBeenCalled();
+  expect(await save(source, "ok", null)).toEqual({ result: "native" });
+  expect(await fs.readFile(path.join(storage, "token"), "utf8")).toBe("secret");
 });

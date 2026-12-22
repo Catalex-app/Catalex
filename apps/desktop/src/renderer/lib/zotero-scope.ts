@@ -217,7 +217,7 @@ export function formatZoteroConnectionState(
     overviewLabel,
     sourceLabel: overviewLabel,
     compactLabel: checking ? "Checking…" : "Offline",
-    sidebarHint: null as string | null,
+    sidebarTooltip: checking ? "Checking Zotero connection…" : overviewLabel,
     settingsHint: null as string | null,
     dialogTitle: overviewLabel,
     dialogDescription: "",
@@ -233,15 +233,17 @@ export function formatZoteroConnectionState(
       : status.bbtAvailable
         ? "Local · Better BibTeX"
         : "Local";
+    const sourceLabel = web
+      ? label
+      : status.bbtAvailable
+        ? "Local · Zotero + BBT"
+        : "Local · Zotero";
     return {
       ...base,
       kind: "connected" as const,
       overviewLabel: label,
-      sourceLabel: web
-        ? label
-        : status.bbtAvailable
-          ? "Local · Zotero + BBT"
-          : "Local · Zotero",
+      sourceLabel,
+      sidebarTooltip: sourceLabel,
       compactLabel: web ? "Web" : status.bbtAvailable ? "Local, BBT" : "Local",
       dialogTitle: label,
     };
@@ -251,10 +253,12 @@ export function formatZoteroConnectionState(
     kind: Exclude<ZoteroConnectionKind, "loading" | "connected">,
     dialogTitle: string,
     dialogDescription: string,
+    sidebarTooltip = dialogDescription,
   ) {
     return {
       ...base,
       kind,
+      sidebarTooltip,
       dialogTitle,
       dialogDescription,
       settingsHint: dialogDescription,
@@ -297,29 +301,31 @@ export function formatZoteroConnectionState(
         "local_api_disabled",
         "Local API disabled",
         `Enable Local API in Zotero Settings → Advanced.${fallback}`,
+        "Enable Local API in Zotero Settings → Advanced.",
       ),
       compactLabel: "API disabled",
     };
   }
   const port = status.localPort === 23119 ? "" : ` (port ${status.localPort})`;
   if (status.localStatus === "not_running") {
-    const sidebarHint = `Is Zotero open?${port}`;
+    const prompt = `Is Zotero open?${port}`;
     return {
       ...disconnected(
         "local_not_running",
         "Is Zotero open?",
         `Start Zotero Desktop${port} and retry.${fallback}`,
+        prompt,
       ),
-      sidebarHint,
       settingsHint: status.webEnabled
-        ? `${sidebarHint} A Web API key enables fallback.`
-        : sidebarHint,
+        ? `${prompt} A Web API key enables fallback.`
+        : prompt,
     };
   }
   return disconnected(
     "local_error",
     "Could not reach Zotero",
     `Check the local connection${port} and retry.${fallback}`,
+    `Check the local connection${port} and retry.`,
   );
 }
 

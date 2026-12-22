@@ -34,6 +34,6 @@ In **Settings → Rendering**, choose a preview theme. You can assign separate l
 
 Use find and replace to work through a document, and the outline or minimap to move through longer files. The formatting toolbar provides common text, heading, list, link, and math actions appropriate to the active document.
 
-Spell check supports US and UK English and runs locally. In **Settings → Appearance**, enable it and choose the language. Use spelling suggestions or teach Catalex a word you want it to remember; code, commands, and other non-prose regions are handled separately from ordinary text.
+Spell check supports US and UK English and runs locally. Toggle Spell Check in **Settings → Extensions → Manage**. Choose the language and edit your dictionary in **Settings → Extensions → Spell Check**. Use spelling suggestions or teach Catalex a word you want it to remember; code, commands, and other non-prose regions are handled separately from ordinary text.
 
 For citations, use your existing `.bib` files or connect [Zotero](references.md). For feedback, see [Comments](comments.md). Earlier file versions are available in [Rewind](sync-and-recovery.md#rewind).

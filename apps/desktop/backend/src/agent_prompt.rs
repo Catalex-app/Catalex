@@ -52,7 +52,23 @@ fn comment_rules() -> &'static str {
     "To leave a comment, use create_comment with a project-relative path and an exact passage; for a standalone PDF, call read_pdf first and pass its page and fingerprint. Comment changes apply directly in every approval mode. Use list_comments before editing, resolving, or deleting, and reread on a revision conflict. Before changing existing comments, briefly say what you intend; one notice can cover a related group and needs no reply. Prefer resolving to deleting; delete only when asked. When a comment should be resolved because of text you propose in this draft, call resolve_comment with when \"accepted\": the app resolves it once the user accepts every proposed edit in that file, and keeps it open otherwise. Do not wait for the text decision and do not resolve such a comment now. Never edit the comment storage files comments.json or comments-agents.json."
 }
 
-pub(crate) const AUTHOR_ZOTERO_RULE: &str = r#"Zotero: Check the draft's .bib files first and reuse existing citekeys. Search the project scope with zotero_search. Use scope: "all" only if needed. Use zotero_browse for collections, tags, and the optional targetBibPath. Check that path against the draft. Use zotero_get_item for abstracts, notes, highlights, and BibTeX. Verify the metadata before citing, especially fallback @misc or Untitled entries. Request includeFulltext: true only when you need the paper text, which may be unavailable or truncated at 12,000 characters. Never invent citations or BibTeX entries. Report missing papers or an offline connection and ask whether Zotero Desktop is open if needed. Edit .bib files and \cite{...} in the draft as usual."#;
+pub(crate) fn author_zotero_rule(active: &[&str]) -> Option<String> {
+    if active.is_empty() {
+        return None;
+    }
+    let mut rule = String::from("Zotero: Check the draft's .bib files first and reuse existing citekeys.");
+    if active.contains(&"zotero_search") {
+        rule.push_str(r#" Search the project scope with zotero_search. Use scope: "all" only if needed."#);
+    }
+    if active.contains(&"zotero_browse") {
+        rule.push_str(" Use zotero_browse for collections, tags, and the optional targetBibPath. Check that path against the draft.");
+    }
+    if active.contains(&"zotero_get_item") {
+        rule.push_str(" Use zotero_get_item for abstracts, notes, highlights, and BibTeX. Request includeFulltext: true only when you need the paper text, which may be unavailable or truncated at 12,000 characters.");
+    }
+    rule.push_str(r" Verify the metadata before citing, especially fallback @misc or Untitled entries. Never invent citations or BibTeX entries. Report missing papers or an offline connection and ask whether Zotero Desktop is open if needed. Edit .bib files and \cite{...} in the draft as usual.");
+    Some(rule)
+}
 
 pub(crate) fn system_prompt(provider: Provider, role: ProjectRole) -> &'static str {
     match role {

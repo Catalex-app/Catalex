@@ -7,6 +7,19 @@ export class FileAccess {
   private roots: string[] = [];
   private pendingGrants = new Set<Promise<void>>();
 
+  private denied = new Set<string>();
+
+  async deny(directory: string) {
+    this.denied.add(path.resolve(directory));
+    this.denied.add(await this.canonical(directory));
+  }
+
+  forDraft() {
+    const access = new FileAccess();
+    access.denied = this.denied;
+    return access;
+  }
+
   grant(value: string): Promise<void> {
     const grant = this.canonical(value).then((canonical) => {
       if (!this.roots.includes(canonical)) this.roots.push(canonical);
@@ -16,7 +29,11 @@ export class FileAccess {
     return grant;
   }
 
-  async check(value: unknown, projectRoot?: string): Promise<string> {
+  async check(
+    value: unknown,
+    projectRoot?: string,
+    destructive = false,
+  ): Promise<string> {
     if (
       typeof value !== "string" ||
       !path.isAbsolute(value) ||
@@ -33,6 +50,20 @@ export class FileAccess {
       );
     }
     const absolute = path.resolve(value);
+    // Compare both names, including missing leaves and aliases on macOS.
+    const key = (name: string) =>
+      process.platform === "darwin"
+        ? name.normalize("NFD").toLowerCase()
+        : name;
+    for (const root of this.denied) {
+      for (const target of [absolute, canonical]) {
+        if (
+          isWithin(key(root), key(target)) ||
+          (destructive && isWithin(key(target), key(root)))
+        )
+          throw new Error("Private application data is inaccessible.");
+      }
+    }
     if (
       projectRoot &&
       (absolute === projectRoot ||
@@ -86,11 +117,19 @@ export async function filesystemCommand(
   projectRoot?: string,
 ) {
   if (action === "copyFile" || action === "rename") {
-    const from = await access.check(args.fromPath);
-    const to = await access.check(args.toPath, projectRoot);
+    const from = await access.check(
+      args.fromPath,
+      undefined,
+      action === "rename",
+    );
+    const to = await access.check(args.toPath, projectRoot, true);
     return action === "copyFile" ? fs.copyFile(from, to) : fs.rename(from, to);
   }
-  const file = await access.check(args.path, projectRoot);
+  const file = await access.check(
+    args.path,
+    projectRoot,
+    ["remove", "writeTextFile", "writeFile"].includes(action),
+  );
   switch (action) {
     case "readTextFile":
       return fs.readFile(file, "utf8");

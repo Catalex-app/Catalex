@@ -19,6 +19,55 @@ describe("desktop filesystem access", () => {
     await access.grant(project);
   });
 
+  it("denies private storage, aliases and destructive operations on parents despite grants", async () => {
+    const root = path.join(project, "extensions");
+    const secret = path.join(root, "key");
+    const alias = path.join(project, "alias");
+    await access.deny(root);
+    await fs.mkdir(root);
+    await fs.writeFile(secret, "private");
+    await fs.symlink(root, alias, "dir");
+    await access.grant(alias);
+    for (const dir of [root, alias]) {
+      const file = path.join(dir, "key");
+      for (const action of [
+        "readTextFile",
+        "writeTextFile",
+        "readFile",
+        "exists",
+        "stat",
+        "mkdir",
+        "remove",
+      ]) {
+        await expect(
+          filesystemCommand(access, action, { path: file, contents: "" }),
+        ).rejects.toThrow("Private");
+      }
+      await expect(
+        filesystemCommand(access, "readDir", { path: dir }),
+      ).rejects.toThrow("Private");
+      const other = path.join(project, "copy");
+      for (const action of ["copyFile", "rename"]) {
+        for (const [fromPath, toPath] of [
+          [file, other],
+          [other, file],
+          [project, other],
+        ]) {
+          await expect(
+            filesystemCommand(access, action, { fromPath, toPath }),
+          ).rejects.toThrow();
+        }
+      }
+    }
+    await expect(
+      filesystemCommand(access, "remove", {
+        path: project,
+        options: { recursive: true },
+      }),
+    ).rejects.toThrow("Private");
+    expect(await fs.readFile(secret, "utf8")).toBe("private");
+  });
+
   afterEach(async () => {
     vi.restoreAllMocks();
     await fs.rm(directory, { recursive: true, force: true });

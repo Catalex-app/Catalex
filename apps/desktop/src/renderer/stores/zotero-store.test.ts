@@ -55,6 +55,23 @@ const LOCAL_STATUS: ZoteroStatus = {
   localEndpoint: "http://127.0.0.1:23119/api",
   bbtEndpoint: "http://127.0.0.1:23119/better-bibtex/json-rpc",
   webEndpoint: "https://api.zotero.org",
+  mcpEnabled: true,
+  availableTools: [
+    {
+      name: "zotero_browse",
+      description: "Scope, collections, tags, optional targetBibPath.",
+    },
+    {
+      name: "zotero_search",
+      description: "Search project scope or all Zotero.",
+    },
+    {
+      name: "zotero_get_item",
+      description:
+        "Get 1-10 items with BibTeX, abstracts, notes and highlights.",
+    },
+  ],
+  enabledTools: ["zotero_browse", "zotero_search", "zotero_get_item"],
 };
 
 const DEFAULT_CONFIG: ZoteroProjectConfig = {
@@ -1659,6 +1676,36 @@ describe("useZoteroStore", () => {
 
     expect(useZoteroStore.getState().projectConfig?.scope).toEqual(scopeWin);
     expect(useZoteroStore.getState().error).toContain("disk full");
+  });
+
+  it("keeps both rapid tool toggles when the first reply arrives last", async () => {
+    const first = deferred();
+    const second = deferred();
+    vi.mocked(invoke)
+      .mockImplementationOnce(async () => {
+        await first.promise;
+        return {
+          ...LOCAL_STATUS,
+          enabledTools: ["zotero_browse", "zotero_get_item"],
+        };
+      })
+      .mockImplementationOnce(async () => {
+        await second.promise;
+        return { ...LOCAL_STATUS, enabledTools: ["zotero_browse"] };
+      });
+    const disable = (name: string) =>
+      useZoteroStore
+        .getState()
+        .updateConnectorSettings({ toolToggle: { name, enabled: false } });
+    const search = disable("zotero_search");
+    const item = disable("zotero_get_item");
+    const enabled = () => useZoteroStore.getState().status?.enabledTools;
+    expect(enabled()).toEqual(["zotero_browse"]);
+    second.resolve();
+    await item;
+    first.resolve();
+    await search;
+    expect(enabled()).toEqual(["zotero_browse"]);
   });
 
   it("updates connector settings, clears lists on disconnect, and refreshes browse on reconnect", async () => {

@@ -82,6 +82,27 @@ export function orderSidebarExtensions<T extends { key: string }>(
   return [...sections].sort((a, b) => rank(a.key) - rank(b.key));
 }
 
+// Include disabled panels and retain saved slots whose manifest is temporarily unavailable.
+export function mergeSidebarOrder(
+  extensions: InstalledExtensionSummary[],
+  role: ProjectRole,
+  saved: string[],
+  visible: string[],
+) {
+  const ids = extensions
+    .filter(
+      ({ manifest }) => manifest?.sidebar && manifest.roles.includes(role),
+    )
+    .map(({ id }) => id);
+  if (role === "author") ids.unshift("zotero");
+  const base = Array.from(new Set([...ids, ...saved]), (key) => ({ key }));
+  const moved = new Set(visible);
+  let next = 0;
+  return orderSidebarExtensions(base, saved).map(({ key }) =>
+    moved.has(key) ? visible[next++] : key,
+  );
+}
+
 export function customSidebarSections(
   extensions: InstalledExtensionSummary[],
   role: ProjectRole,
@@ -101,21 +122,26 @@ export function customSidebarSections(
   });
 }
 
-function panelFor(id: string): SidebarExtension["Content"] {
-  return function CustomSidebarContent({ onOpenSettings }) {
-    const extension = useCustomExtensionsStore((s) =>
-      s.extensions.find((entry) => entry.id === id),
-    );
-    return (
-      extension && (
-        <CustomExtensionSidebarPanel
-          key={extension.installedDigest}
-          extension={extension}
-          onOpenSettings={onOpenSettings}
-        />
-      )
-    );
-  };
+function CustomExtensionSidebarSlot({
+  section,
+  onOpenSettings,
+}: {
+  section: ExtensionSettingsSection;
+  onOpenSettings: () => void;
+}) {
+  const id = parseCustomExtensionSectionId(section);
+  const extension = useCustomExtensionsStore((s) =>
+    s.extensions.find((entry) => entry.id === id),
+  );
+  return (
+    extension && (
+      <CustomExtensionSidebarPanel
+        key={`${extension.installRevision}:${extension.configRevision}`}
+        extension={extension}
+        onOpenSettings={onOpenSettings}
+      />
+    )
+  );
 }
 
 export interface SidebarExtension {
@@ -125,7 +151,20 @@ export interface SidebarExtension {
   defaultBodyHeight: number;
   indicator?: "active" | "inactive" | "warning";
   indicatorLabel?: string;
-  Content: ComponentType<{ onOpenSettings: () => void }>;
+  Content: ComponentType<{
+    section: ExtensionSettingsSection;
+    onOpenSettings: () => void;
+  }>;
+}
+
+export function customSidebarContent(
+  extensions: InstalledExtensionSummary[],
+  role: ProjectRole,
+): SidebarExtension[] {
+  return customSidebarSections(extensions, role).map((section) => ({
+    ...section,
+    Content: CustomExtensionSidebarSlot,
+  }));
 }
 
 // Subscribe in a fixed order, independent of the number of visible panels.
@@ -147,31 +186,8 @@ export function useSidebarExtensions(
     if (supported && interactive && isDesktop()) void init(projectRoot);
   }, [supported, interactive, init, projectRoot]);
 
-  // Keep component identity across focus refreshes and sidebar reorders.
-  // IDs cannot include commas. Only a change to the set needs new wrappers.
-  const ids = extensions
-    .map((entry) => entry.id)
-    .sort()
-    .join(",");
-  const panels = useMemo(
-    () =>
-      new Map(
-        ids
-          .split(",")
-          .filter(Boolean)
-          .map((id) => [customExtensionSectionId(id), panelFor(id)]),
-      ),
-    [ids],
-  );
-
   return useMemo(() => {
-    const sections: SidebarExtension[] = customSidebarSections(
-      extensions,
-      role,
-    ).map((section) => ({
-      ...section,
-      Content: panels.get(section.key)!,
-    }));
+    const sections = customSidebarContent(extensions, role);
     if (supported && (!loaded || enabled)) {
       const status = !projectEnabled
         ? "disabled"
@@ -196,7 +212,6 @@ export function useSidebarExtensions(
     projectEnabled,
     connected,
     extensions,
-    panels,
     role,
     order,
   ]);

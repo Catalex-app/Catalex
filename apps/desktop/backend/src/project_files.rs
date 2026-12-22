@@ -226,7 +226,21 @@ pub fn unwatch_project_files(window: WindowContext, watch_id: String) -> Result<
     Ok(())
 }
 
-fn project_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+// Resolve aliases even before the first extension has been installed.
+fn canonical_or_missing(path: &Path) -> std::io::Result<PathBuf> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let Some((parent, name)) = path.parent().zip(path.file_name()) else {
+                return Err(e);
+            };
+            Ok(canonical_or_missing(parent)?.join(name))
+        }
+        Err(e) => Err(e),
+        Ok(_) => fs::canonicalize(path),
+    }
+}
+
+fn project_path(root: &Path, relative: &str, extensions: &Path) -> Result<PathBuf, String> {
     let relative = Path::new(relative);
     if relative.as_os_str().is_empty()
         || relative
@@ -236,16 +250,19 @@ fn project_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
         return Err("Invalid project file path".into());
     }
     let path = root.join(relative);
-    let canonical = if fs::symlink_metadata(&path).is_ok() {
-        fs::canonicalize(&path)
-    } else {
-        fs::canonicalize(path.parent().ok_or("Missing parent")?)
+    let private = canonical_or_missing(extensions).map_err(|e| e.to_string())?;
+    let canonical = canonical_or_missing(&path).map_err(|e| e.to_string())?;
+    let parent =
+        fs::canonicalize(path.parent().ok_or("Missing parent")?).map_err(|e| e.to_string())?;
+    for target in [root, &path, &parent, &canonical] {
+        if target.starts_with(&private) || target.starts_with(extensions) {
+            return Err("Private application data is inaccessible.".into());
+        }
     }
-    .map_err(|e| e.to_string())?;
     if !canonical.starts_with(root) {
         return Err("File is outside the project".into());
     }
-    Ok(path)
+    Ok(canonical)
 }
 
 #[derive(Serialize)]
@@ -385,9 +402,13 @@ pub fn save_file_if_unchanged(
     let project_lock = crate::agent_workspace::project_apply_lock(&project_root)?;
     let _project_guard = project_lock.lock().map_err(|e| e.to_string())?;
     let root = fs::canonicalize(&project_root).map_err(|e| e.to_string())?;
+    if service.bound_project_storage.as_ref().is_some_and(|(source, _, _)| source != &root) {
+        return Err("Expected the registered Reviewer project.".into());
+    }
+    let target = project_path(&root, &file_path, &service.custom_extensions.root())?;
     let mut warning = None;
     let mut result = checked_save_prepared(
-        &project_path(&root, &file_path)?, expected.as_deref(), &content,
+        &target, expected.as_deref(), &content,
         |temporary| {
             let prepared = crate::comments::prepare_project_save(service, &project_root, &root, &file_path, temporary);
             if let Err(error) = prepared { warning = Some(error); }
@@ -603,9 +624,70 @@ mod tests {
     }
 
     #[test]
+    fn saves_cannot_read_or_replace_private_extension_data() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let broad = root.to_string_lossy().into_owned();
+        let app = ServiceState::with_storage(root.join("data"), root.join("cache"), root.clone());
+        let private = app.custom_extensions.root();
+        fs::create_dir_all(&private)?;
+        fs::write(private.join("token"), "secret")?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&private, root.join("alias"))?;
+        let paths = crate::project_storage::resolve_project_storage(&app, &broad)?;
+        let reviewer = ServiceState::with_bound_project(
+            root.join("round"),
+            root.join("review-cache"),
+            root.clone(),
+            Some((root.clone(), paths, "round".into())),
+            None,
+            app.custom_extensions.clone(),
+        );
+        for service in [&app, &reviewer] {
+            for file in [
+                "data/extensions/token",
+                "data/extensions/missing",
+                #[cfg(unix)]
+                "alias/token",
+                #[cfg(unix)]
+                "alias/missing",
+            ] {
+                for expected in [None, Some("secret".into())] {
+                    let result = save_file_if_unchanged(
+                        service,
+                        broad.clone(),
+                        file.into(),
+                        expected,
+                        "changed".into(),
+                    );
+                    assert_eq!(
+                        result.err().as_deref(),
+                        Some("Private application data is inaccessible.")
+                    );
+                }
+            }
+            assert!(save_file_if_unchanged(
+                service,
+                private.display().to_string(),
+                "token".into(),
+                None,
+                "x".into()
+            )
+            .is_err());
+        }
+        assert!(
+            save_file_if_unchanged(&reviewer, broad, "ok.tex".into(), None, "allowed".into())?.written
+        );
+        assert_eq!(fs::read_to_string(root.join("ok.tex"))?, "allowed");
+        assert!(!private.join("missing").exists());
+        assert_eq!(fs::read_to_string(private.join("token"))?, "secret");
+        Ok(())
+    }
+
+    #[test]
     fn rejects_traversal_and_filters_generated_events() {
         let root = tempfile::tempdir().unwrap();
-        assert!(project_path(root.path(), "../other").is_err());
+        assert!(project_path(root.path(), "../other", &root.path().join("extensions")).is_err());
         assert!(ignored(Path::new(".git/index")));
         assert!(ignored(Path::new("build/main.aux")));
         assert!(!ignored(Path::new("comments.json")));

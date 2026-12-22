@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { RefreshCwIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -9,6 +10,7 @@ import type {
   SettingFieldDef,
 } from "@/lib/extensions/custom-types";
 import { useCustomExtensionsStore } from "@/stores/custom-extensions-store";
+import { AgentToolsGroup } from "./agent-tools-group";
 import { roleLabel, useExtensionActions } from "./extensions-manage";
 import { SettingsDropdown } from "./settings-dropdown";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
@@ -23,9 +25,16 @@ function SettingControl({
   id: string;
   field: SettingFieldDef;
   settings: ExtensionSettings;
-  onSaved: () => void;
+  onSaved: (next: unknown) => void;
 }) {
   const { id: key, label } = field;
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -36,6 +45,12 @@ function SettingControl({
   const { setSecret, clearSecret, updateSettings } =
     useCustomExtensionsStore.getState();
   async function save(next: string | number | boolean | null) {
+    if (
+      field.type === "secret" &&
+      typeof next === "string" &&
+      new TextEncoder().encode(next.trim()).length < 4
+    )
+      return setError("Secret must be at least 4 characters.");
     setBusy(true);
     setError("");
     try {
@@ -44,8 +59,10 @@ function SettingControl({
         else await setSecret(id, key, String(next));
       } else await updateSettings(id, { [key]: next });
       setDraft(null);
-      onSaved();
+      onSaved(field.type === "secret" ? next !== null : next);
     } catch (e) {
+      if (!mounted.current)
+        return toast.error("Could not save extension settings.");
       setError(
         field.type === "secret" ? "Could not update secret." : String(e),
       );
@@ -180,7 +197,8 @@ export function CustomExtensionSettings({
     useCustomExtensionsStore.getState();
   const [refreshing, setRefreshing] = useState(false);
   const [toolError, setToolError] = useState("");
-  const attempted = useRef(new Set<string>());
+  const attempted = useRef<string | null>(null);
+  const previousConfig = useRef(extension.configRevision);
   async function refreshTools() {
     setRefreshing(true);
     setToolError("");
@@ -197,20 +215,18 @@ export function CustomExtensionSettings({
     void change.catch((e) => setToolError(String(e)));
   }
   useEffect(() => {
-    const key = `${id}:${extension.installedDigest}`;
-    if (
-      !trusted ||
-      !mcp ||
-      discoveredTools.length ||
-      extension.lastError ||
-      attempted.current.has(key)
-    )
-      return;
-    attempted.current.add(key);
+    const key = `${id}:${extension.installRevision}:${extension.configRevision}`;
+    if (!trusted || !mcp || refreshing || attempted.current === key) return;
+    const changed = previousConfig.current !== extension.configRevision;
+    if (!changed && (discoveredTools.length || extension.lastError)) return;
+    previousConfig.current = extension.configRevision;
+    attempted.current = key;
     void refreshTools();
   }, [
     id,
-    extension.installedDigest,
+    extension.installRevision,
+    extension.configRevision,
+    refreshing,
     trusted,
     mcp,
     discoveredTools.length,
@@ -232,7 +248,6 @@ export function CustomExtensionSettings({
         },
         (e) => {
           if (live) {
-            setSettings(undefined);
             setError(String(e));
           }
         },
@@ -280,37 +295,50 @@ export function CustomExtensionSettings({
       {!!fields.length && (
         <div className="[&_[data-settings-row-id]>div:first-child>div]:max-w-40 [&_[data-settings-row-id]>div:first-child>div]:whitespace-normal">
           <SettingsGroup title="Settings">
-            {error ? (
+            {error && (
               <p role="alert" className="py-2 text-destructive text-xs">
                 {error}
               </p>
-            ) : (
-              fields.map((field) =>
-                settings ? (
-                  <SettingControl
-                    key={field.id}
-                    id={id}
-                    field={field}
-                    settings={settings}
-                    onSaved={() => setRevision((v) => v + 1)}
-                  />
-                ) : (
-                  <SettingsRow
-                    key={field.id}
-                    id={`field-${field.id}`}
-                    title={field.label}
-                  >
-                    …
-                  </SettingsRow>
-                ),
-              )
+            )}
+            {fields.map((field) =>
+              settings ? (
+                <SettingControl
+                  key={field.id}
+                  id={id}
+                  field={field}
+                  settings={settings}
+                  onSaved={(next) => {
+                    setSettings((current) => {
+                      if (!current) return current;
+                      if (field.type === "secret") {
+                        const keys = new Set(current.secretKeysSet);
+                        if (next) keys.add(field.id);
+                        else keys.delete(field.id);
+                        return { ...current, secretKeysSet: [...keys] };
+                      }
+                      return {
+                        ...current,
+                        values: { ...current.values, [field.id]: next },
+                      };
+                    });
+                    setRevision((v) => v + 1);
+                  }}
+                />
+              ) : (
+                <SettingsRow
+                  key={field.id}
+                  id={`field-${field.id}`}
+                  title={field.label}
+                >
+                  …
+                </SettingsRow>
+              ),
             )}
           </SettingsGroup>
         </div>
       )}
       {mcp && (
-        <SettingsGroup
-          title="Agent Tools (MCP)"
+        <AgentToolsGroup
           titleAction={
             <Button
               size="xs"
@@ -324,77 +352,59 @@ export function CustomExtensionSettings({
               Refresh tools
             </Button>
           }
-        >
-          <SettingsRow title="Command" contentClassName="text-right text-xs">
-            <code className="min-w-0 font-mono">
-              {[mcp.command, ...mcp.args]
-                .map((arg) => JSON.stringify(arg))
-                .join(" ")}
-            </code>
-          </SettingsRow>
-          <SettingsRow
-            title="Expose tools to agents"
-            contentClassName="font-sans"
-          >
-            <SettingsSwitch
-              label="Expose tools to agents"
-              checked={mcpEnabled}
-              disabled={!trusted}
-              onCheckedChange={(next) => saveTool(setMcpEnabled(id, next))}
-            />
-          </SettingsRow>
-          {discoveredTools.length === 0 && (
-            <p className="py-2 text-muted-foreground text-xs">
-              No tools discovered yet.
-            </p>
-          )}
-          {discoveredTools.map((tool) => (
-            <SettingsRow
-              key={tool.name}
-              id={`tool-${tool.name}`}
-              title=""
-              titleAction={
-                <div className="max-w-56 font-sans">
-                  <div className="text-foreground text-sm">{tool.name}</div>
-                  {tool.description && (
-                    <p
-                      className="line-clamp-2 text-muted-foreground text-xs"
-                      title={tool.description}
-                    >
-                      {tool.description}
-                    </p>
-                  )}
-                </div>
-              }
-              contentClassName="font-sans"
-            >
-              <SettingsSwitch
-                label={tool.name}
-                checked={extension.enabledTools.includes(tool.name)}
-                disabled={!trusted || !mcpEnabled}
-                onCheckedChange={(next) =>
-                  saveTool(setToolEnabled(id, tool.name, next))
-                }
-              />
-            </SettingsRow>
-          ))}
-          {(extension.lastError || toolError) && (
-            <p
-              role="alert"
-              className="rounded-lg bg-destructive/5 p-2 text-destructive text-xs"
-            >
-              {extension.lastError || toolError}
-            </p>
-          )}
-          {extension.lastStderr?.trim() && (
-            <details className="py-2 text-muted-foreground text-xs">
-              <summary className="cursor-pointer">Server diagnostics</summary>
-              <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap font-mono">
-                {extension.lastStderr}
-              </pre>
-            </details>
-          )}
-        </SettingsGroup>
+          headerRows={
+            <>
+              <SettingsRow
+                title="Command"
+                contentClassName="text-right text-xs"
+              >
+                <code className="min-w-0 font-mono">
+                  {[mcp.command, ...mcp.args]
+                    .map((arg) => JSON.stringify(arg))
+                    .join(" ")}
+                </code>
+              </SettingsRow>
+              {mcp.promptRule && (
+                <SettingsRow
+                  title="Agent guidance"
+                  contentClassName="whitespace-pre-wrap text-right font-sans text-muted-foreground text-xs"
+                >
+                  {mcp.promptRule}
+                </SettingsRow>
+              )}
+            </>
+          }
+          mcpEnabled={mcpEnabled}
+          tools={discoveredTools}
+          enabledTools={extension.enabledTools}
+          disabled={!trusted}
+          onToggleMcp={(next) => saveTool(setMcpEnabled(id, next))}
+          onToggleTool={(toolName, next) =>
+            saveTool(setToolEnabled(id, toolName, next))
+          }
+          footer={
+            <>
+              {(extension.lastError || toolError) && (
+                <p
+                  role="alert"
+                  className="rounded-lg bg-destructive/5 p-2 text-destructive text-xs"
+                >
+                  {extension.lastError || toolError}
+                </p>
+              )}
+              {extension.lastStderr?.trim() && (
+                <details className="py-2 text-muted-foreground text-xs">
+                  <summary className="cursor-pointer">
+                    Server diagnostics
+                  </summary>
+                  <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap font-mono">
+                    {extension.lastStderr}
+                  </pre>
+                </details>
+              )}
+            </>
+          }
+        />
       )}
       {actions.dialog}
     </section>

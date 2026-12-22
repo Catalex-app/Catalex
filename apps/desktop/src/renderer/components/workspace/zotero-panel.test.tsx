@@ -75,6 +75,23 @@ const CONNECTED_STATUS: ZoteroStatus = {
   localEndpoint: "http://127.0.0.1:23119/api",
   bbtEndpoint: "http://127.0.0.1:23119/better-bibtex/json-rpc",
   webEndpoint: "https://api.zotero.org",
+  mcpEnabled: true,
+  availableTools: [
+    {
+      name: "zotero_browse",
+      description: "Scope, collections, tags, optional targetBibPath.",
+    },
+    {
+      name: "zotero_search",
+      description: "Search project scope or all Zotero.",
+    },
+    {
+      name: "zotero_get_item",
+      description:
+        "Get 1-10 items with BibTeX, abstracts, notes and highlights.",
+    },
+  ],
+  enabledTools: ["zotero_browse", "zotero_search", "zotero_get_item"],
 };
 
 const LIBRARIES: ZoteroLibrary[] = [
@@ -471,8 +488,14 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     const sourceRow = container.querySelector("[data-zotero-connection-row]");
     const linkIconSvg = sourceRow?.querySelector("[data-sidebar-row-icon] svg");
     expect(linkIconSvg?.getAttribute("class")).toContain("lucide-link-2");
-    const sourceLabelEl = sourceRow?.querySelector<HTMLElement>("span[title]");
-    expect(sourceLabelEl?.getAttribute("title")).toBe("Local · Zotero + BBT");
+    const sourceLabelEl = sourceRow?.querySelector<HTMLElement>(
+      "[data-zotero-source-label]",
+    );
+    expect(sourceLabelEl?.tabIndex).toBe(0);
+    expect(sourceLabelEl?.getAttribute("title")).toBeNull();
+    expect(sourceLabelEl?.getAttribute("aria-label")).toBe(
+      "Source · Local, BBT, Local · Zotero + BBT",
+    );
     expect(sourceLabelEl?.children[0]?.textContent).toBe("Source");
     expect(sourceLabelEl?.children[0]?.className).toContain("text-foreground");
     expect(sourceLabelEl?.children[1]?.textContent).toBe(" · Local, BBT");
@@ -569,15 +592,20 @@ describe("ZoteroPanel & ZoteroDialog", () => {
       container.querySelector("[data-zotero-connection-row]")?.textContent,
     ).toContain("Source · Offline");
 
-    expect(sourceRow?.textContent).toContain("Is Zotero open?");
-    expect(sourceLabelEl?.children[2]?.className).toContain("truncate");
+    expect(sourceRow?.textContent).not.toContain("Is Zotero open?");
+    expect(sourceLabelEl?.children).toHaveLength(2);
+    expect(sourceLabelEl?.getAttribute("aria-label")).toBe(
+      "Source · Offline, Is Zotero open?",
+    );
     const offline = useZoteroStore.getState().status!;
     act(() =>
       useZoteroStore.setState({
         status: { ...offline, webEnabled: false, localPort: 1234 },
       }),
     );
-    expect(sourceLabelEl?.title).toBe("Is Zotero open? (port 1234)");
+    expect(sourceLabelEl?.getAttribute("aria-label")).toBe(
+      "Source · Offline, Is Zotero open? (port 1234)",
+    );
     act(() =>
       useZoteroStore.setState({
         status: { ...offline, localEnabled: false, webEnabled: false },
@@ -585,6 +613,9 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     );
     expect(sourceRow?.textContent).toContain("Source · Disabled");
     expect(sourceRow?.textContent).not.toContain("Is Zotero open?");
+    expect(sourceLabelEl?.getAttribute("aria-label")).toBe(
+      "Source · Disabled, Enable a connector in Catalex Settings → Zotero.",
+    );
     act(() => {
       useZoteroStore.setState({ status: null });
       useZoteroStore.setState({ isLoadingStatus: true });
@@ -2873,6 +2904,12 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     );
     expect(zoteroSection).not.toBeNull();
     expect(commentsSection).not.toBeNull();
+    expect(commentsSection?.nextElementSibling).toBe(zoteroSection);
+    expect(
+      commentsSection?.previousElementSibling?.getAttribute(
+        "data-sidebar-section",
+      ),
+    ).toBe("system-prompts");
 
     const zoteroHeader = zoteroSection?.querySelector("[data-sidebar-header]");
     const commentsHeader = commentsSection?.querySelector(

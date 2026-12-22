@@ -186,7 +186,8 @@ const projects = createWindowProjects({
   projectOwnership,
   closeSnapshots: (id) => pdfSnapshots.closeWindow(id),
   send,
-  trashItem: (file) => shell.trashItem(file),
+  trashItem: async (file) =>
+    shell.trashItem(await files.check(file, undefined, true)),
   dialog,
 });
 
@@ -830,7 +831,7 @@ async function hostCommand(
 
     case "desktop:shell:trash": {
       await shell.trashItem(
-        await files.check(args.path, reviewer?.projectRoot),
+        await files.check(args.path, reviewer?.projectRoot, true),
       );
       return { result: null };
     }
@@ -1139,6 +1140,7 @@ async function start() {
   const data = isolatedProfile
     ? path.join(app.getPath("userData"), "data")
     : domainData;
+  await files.deny(path.join(data, "extensions"));
   const cache = isolatedProfile
     ? path.join(app.getPath("userData"), "project-cache")
     : domainCache;

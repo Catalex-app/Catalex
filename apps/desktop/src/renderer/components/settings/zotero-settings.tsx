@@ -13,6 +13,7 @@ import { open as openExternal } from "@/lib/desktop/shell";
 import { cn } from "@/lib/utils";
 import { formatZoteroConnectionState } from "@/lib/zotero-scope";
 import { useZoteroStore } from "@/stores/zotero-store";
+import { AgentToolsGroup } from "./agent-tools-group";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
 import { SettingsSwitch } from "./settings-switch";
 
@@ -56,6 +57,9 @@ export function ZoteroSettings() {
   const bbtEnabled = status?.bbtEnabled ?? true;
   const webEnabled = status?.webEnabled ?? true;
   const localPort = status?.localPort ?? DEFAULT_LOCAL_PORT;
+  const mcpEnabled = status?.mcpEnabled ?? true;
+  const availableTools = status?.availableTools ?? [];
+  const enabledTools = status?.enabledTools ?? [];
   const [portDraft, setPortDraft] = useState(() => String(localPort));
   const [portError, setPortError] = useState<string | null>(null);
   const skipBlurCommitRef = useRef(false);
@@ -330,6 +334,22 @@ export function ZoteroSettings() {
             )}
           </SettingsRow>
         </SettingsGroup>
+
+        <AgentToolsGroup
+          exposeRowId="zotero-mcp"
+          toolRowIdPrefix="zotero-tool"
+          mcpEnabled={mcpEnabled}
+          tools={availableTools}
+          enabledTools={enabledTools}
+          disabled={isLoadingStatus && !status}
+          emptyText={status ? "No tools available." : "Loading tools…"}
+          onToggleMcp={(next) =>
+            void updateConnectorSettings({ mcpEnabled: next })
+          }
+          onToggleTool={(name, enabled) =>
+            void updateConnectorSettings({ toolToggle: { name, enabled } })
+          }
+        />
       </div>
 
       {error && (

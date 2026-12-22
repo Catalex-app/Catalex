@@ -23,10 +23,12 @@ import { fileTreeCollisionDetection } from "./sidebar-file-drop";
 import { Hint } from "@/components/ui/tooltip";
 import { OverlappingIcon } from "@/components/ui/overlapping-icon";
 import {
+  CORE_SIDEBAR_SECTIONS,
   SidebarSectionFrame,
   CollapsibleSectionBody,
   SIDEBAR_SECTION_TRANSITION_MS,
   useKeyedSidebarSections,
+  type useSidebarStackHeight,
 } from "./sidebar-layout";
 export {
   CollapsibleSectionBody,
@@ -88,7 +90,6 @@ import {
   SettingsIcon,
   SidebarIcon,
   GitMergeIcon,
-  BotMessageSquareIcon,
 } from "lucide-react";
 import { invoke } from "@/lib/desktop/core";
 import {
@@ -594,6 +595,9 @@ function SystemPromptsSection({
     }
   };
 
+  const { title: systemPromptsTitle, Icon: SystemPromptsIcon } =
+    CORE_SIDEBAR_SECTIONS["system-prompts"];
+
   return (
     <div
       className={cn(
@@ -604,8 +608,8 @@ function SystemPromptsSection({
     >
       <SidebarSectionHeader
         section="system-prompts"
-        title="System Prompts"
-        icon={<BotMessageSquareIcon className="size-3.5" />}
+        title={systemPromptsTitle}
+        icon={<SystemPromptsIcon className="size-3.5" />}
         collapsed={isCollapsed}
         onToggle={onToggle}
       />
@@ -812,6 +816,8 @@ function SidebarDefault({
   );
   const {
     ref: filesModeStackRef,
+    stackClassName,
+    comments,
     heights: sectionHeights,
     closed,
     primary,
@@ -909,7 +915,7 @@ function SidebarDefault({
             isSessionsModeActive ? "sessions" : "files"
           }
           data-sidebar-content-active="true"
-          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          className={stackClassName}
         >
           {showSessionsMode ? (
             <SidebarSectionFrame
@@ -934,7 +940,7 @@ function SidebarDefault({
             className="block"
             height={sectionHeights.files}
             transitionDuration={sectionTransitionDuration}
-            resizeLabel="Files"
+            resizeLabel={CORE_SIDEBAR_SECTIONS.files.title}
             onResize={onResize("files")}
           >
             <EditableSidebarFiles
@@ -971,6 +977,24 @@ function SidebarDefault({
             />
           </SidebarSectionFrame>
 
+          {assistantMode !== "artisan" && (
+            <SidebarSectionFrame
+              section="system-prompts"
+              className="block overflow-hidden"
+              height={sectionHeights["system-prompts"]}
+              transitionDuration={sectionTransitionDuration}
+              resizeLabel={CORE_SIDEBAR_SECTIONS["system-prompts"].title}
+              onResize={onResize("system-prompts")}
+            >
+              <SystemPromptsSection
+                isCollapsed={closed["system-prompts"]}
+                onToggle={() => toggle("system-prompts")}
+                fillAvailableSpace={primary === "system-prompts"}
+                showTopBorder={sectionHeights["system-prompts"] > 0}
+              />
+            </SidebarSectionFrame>
+          )}
+          <CommentVisibilitySection layout={comments} />
           {extensions.map(
             ({ key, title, Icon, Content, indicator, indicatorLabel }) => (
               <SidebarSectionFrame
@@ -1002,33 +1026,17 @@ function SidebarDefault({
                 >
                   <div className="h-full min-h-0">
                     <div className="h-full overflow-hidden">
-                      <Content onOpenSettings={() => openSettingsWindow(key)} />
+                      <Content
+                        section={key}
+                        onOpenSettings={() => openSettingsWindow(key)}
+                      />
                     </div>
                   </div>
                 </CollapsibleSectionBody>
               </SidebarSectionFrame>
             ),
           )}
-
-          {assistantMode !== "artisan" && (
-            <SidebarSectionFrame
-              section="system-prompts"
-              className="block overflow-hidden"
-              height={sectionHeights["system-prompts"]}
-              transitionDuration={sectionTransitionDuration}
-              resizeLabel="System Prompts"
-              onResize={onResize("system-prompts")}
-            >
-              <SystemPromptsSection
-                isCollapsed={closed["system-prompts"]}
-                onToggle={() => toggle("system-prompts")}
-                fillAvailableSpace={primary === "system-prompts"}
-                showTopBorder={sectionHeights["system-prompts"] > 0}
-              />
-            </SidebarSectionFrame>
-          )}
         </div>
-        <CommentVisibilitySection />
       </div>
 
       {/* Footer */}
@@ -1901,6 +1909,8 @@ export function EditableSidebarFiles({
     );
   };
 
+  const { title: filesTitle, Icon: FilesIcon } = CORE_SIDEBAR_SECTIONS.files;
+
   return (
     <>
       <div
@@ -1914,8 +1924,8 @@ export function EditableSidebarFiles({
         <SidebarSectionHeader
           section="files"
           wideActions
-          title="Files"
-          icon={<FolderIcon className="size-3.5" />}
+          title={filesTitle}
+          icon={<FilesIcon className="size-3.5" />}
           collapsed={collapsed}
           onToggle={collapsible ? onToggleCollapse : undefined}
           actions={
@@ -2722,13 +2732,15 @@ function DraggableItem({
 }
 
 export function CommentVisibilitySection({
+  layout,
   commentScope,
   hidePreviewToggle,
 }: {
+  layout: ReturnType<typeof useSidebarStackHeight>["comments"];
   commentScope?: string;
   hidePreviewToggle?: boolean;
-} = {}) {
-  const [collapsed, setCollapsed] = useState(true);
+}) {
+  const { collapsed, onToggle, height, bodyRef } = layout;
   const displayComments = useSettingsStore((s) => s.displayComments);
   const showPdfComments = useSettingsStore((s) => s.showPdfComments);
   const setDisplayComments = useSettingsStore((s) => s.setDisplayComments);
@@ -2751,17 +2763,23 @@ export function CommentVisibilitySection({
     run: () => setShowPdfComments(!showPdfComments),
     menu: { group: "View", section: 3, order: 1 },
   });
+  const { title: commentsTitle, Icon: CommentsIcon } =
+    CORE_SIDEBAR_SECTIONS["comment-visibility"];
   return (
     <section
       data-sidebar-section="comment-visibility"
-      className="shrink-0 border-sidebar-border border-t"
+      className="shrink-0 overflow-hidden border-sidebar-border border-t transition-[height] ease-out"
+      style={{
+        height,
+        transitionDuration: `${SIDEBAR_SECTION_TRANSITION_MS}ms`,
+      }}
     >
       <SidebarSectionHeader
         section="comment-visibility"
-        title="Comments"
+        title={commentsTitle}
         icon={
           displayComments ? (
-            <MessageSquareTextIcon className="size-3.5" />
+            <CommentsIcon className="size-3.5" />
           ) : (
             <MessageSquareOffIcon className="size-3.5" />
           )
@@ -2771,9 +2789,14 @@ export function CommentVisibilitySection({
           displayComments ? "Comments enabled" : "Comments disabled"
         }
         collapsed={collapsed}
-        onToggle={() => setCollapsed(!collapsed)}
+        onToggle={onToggle}
       />
-      <SidebarSectionBody hidden={collapsed} className="space-y-0.5">
+      <SidebarSectionBody
+        ref={bodyRef}
+        inert={collapsed}
+        aria-hidden={collapsed}
+        className="space-y-0.5"
+      >
         <SidebarToggleRow
           label={enableComments.label}
           Icon={EyeIcon}

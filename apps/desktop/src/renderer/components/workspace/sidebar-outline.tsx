@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { ListIcon } from "lucide-react";
 import { Hint } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { OutlineItem } from "@/lib/document-outline";
 import {
+  CORE_SIDEBAR_SECTIONS,
   SidebarSectionHeader,
   CollapsibleSectionBody,
   SidebarSectionBody,
@@ -92,12 +92,14 @@ export function SidebarOutline({
       .reverse()
       .find((item) => currentLine !== null && item.line <= currentLine)?.line ??
     null;
+  const { title: outlineTitle, Icon: OutlineIcon } =
+    CORE_SIDEBAR_SECTIONS.outline;
   return (
     <>
       <SidebarSectionHeader
         section="outline"
-        title="Outline"
-        icon={<ListIcon className="size-3.5" />}
+        title={outlineTitle}
+        icon={<OutlineIcon className="size-3.5" />}
         collapsed={collapsed}
         onToggle={onToggle}
       />

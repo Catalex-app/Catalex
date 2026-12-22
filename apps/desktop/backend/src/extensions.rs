@@ -16,7 +16,8 @@ pub(crate) struct BuiltinExtension {
     pub tools: &'static [ToolDef],
     pub auto_approve_tool: fn(&str, ProjectRole) -> bool,
     is_enabled: fn(&ServiceContext, &str) -> bool,
-    pub prompt_rule: fn(ProjectRole) -> Option<&'static str>,
+    is_tool_enabled: fn(&ServiceContext, &str) -> bool,
+    pub prompt_rule: fn(ProjectRole, &[&str]) -> Option<String>,
     policy: fn(&ServiceContext) -> &ExtensionPolicy,
 }
 
@@ -29,12 +30,24 @@ impl BuiltinExtension {
         self.supports_role(service.agent_project_role()) && (self.is_enabled)(service, root)
     }
 
-    pub fn revocation(&self, service: &ServiceContext, project: PathBuf) -> CancellationToken {
+    pub fn enabled_tools(&self, service: &ServiceContext) -> Vec<&'static ToolDef> {
+        self.tools
+            .iter()
+            .filter(|tool| (self.is_tool_enabled)(service, tool.name))
+            .collect()
+    }
+
+    pub fn revocation(
+        &self,
+        service: &ServiceContext,
+        project: PathBuf,
+        tool: &'static str,
+    ) -> CancellationToken {
         (self.policy)(service)
             .projects
             .lock()
             .unwrap()
-            .entry(project)
+            .entry((project, tool))
             .or_default()
             .clone()
     }
@@ -49,8 +62,10 @@ const ZOTERO: BuiltinExtension = BuiltinExtension {
             && matches!(name, "zotero_browse" | "zotero_search" | "zotero_get_item")
     },
     is_enabled: |service, root| service.zotero.is_project_enabled(service, root),
-    prompt_rule: |role| {
-        (role == ProjectRole::Author).then_some(crate::agent_prompt::AUTHOR_ZOTERO_RULE)
+    is_tool_enabled: |service, name| service.zotero.is_agent_tool_enabled(name),
+    prompt_rule: |role, tools| match role {
+        ProjectRole::Author => crate::agent_prompt::author_zotero_rule(tools),
+        ProjectRole::Reviewer => None,
     },
     policy: |service| &service.zotero.policy,
 };
@@ -79,22 +94,26 @@ pub(crate) fn enabled_extensions<'a>(
 #[derive(Default)]
 pub(crate) struct ExtensionPolicy {
     generation: AtomicU64,
-    projects: Mutex<HashMap<PathBuf, CancellationToken>>,
+    projects: Mutex<HashMap<(PathBuf, &'static str), CancellationToken>>,
 }
 
 impl ExtensionPolicy {
-    pub fn generation(&self) -> u64 { self.generation.load(Ordering::Acquire) }
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
 
     pub fn committed(&self, project: Option<&Path>, enabled: bool) {
-        if !enabled {
-            self.projects.lock().unwrap().retain(|path, token| {
-                if project.is_none_or(|root| root == path) {
-                    token.cancel();
-                    return false;
-                }
-                true
-            });
-        }
+        self.commit_tools(project, |_| enabled);
+    }
+
+    pub fn commit_tools(&self, project: Option<&Path>, enabled: impl Fn(&str) -> bool) {
+        self.projects.lock().unwrap().retain(|(path, name), token| {
+            if project.is_none_or(|root| root == path) && !enabled(name) {
+                token.cancel();
+                return false;
+            }
+            true
+        });
         self.generation.fetch_add(1, Ordering::Release);
     }
 }
@@ -137,11 +156,24 @@ mod tests {
         let ext = find_extension("zotero").unwrap();
         assert!(ext.supports_role(ProjectRole::Author));
         assert!(!ext.supports_role(ProjectRole::Reviewer));
-        assert_eq!((ext.prompt_rule)(ProjectRole::Reviewer), None);
-        assert_eq!(
-            (ext.prompt_rule)(ProjectRole::Author),
-            Some(crate::agent_prompt::AUTHOR_ZOTERO_RULE)
-        );
+        for mask in 0..8 {
+            let active: Vec<_> = ext
+                .tools
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, tool)| tool.name)
+                .collect();
+            assert_eq!((ext.prompt_rule)(ProjectRole::Reviewer, &active), None);
+            let rule = (ext.prompt_rule)(ProjectRole::Author, &active);
+            assert_eq!(rule.is_some(), mask != 0);
+            for tool in ext.tools {
+                assert_eq!(
+                    rule.as_deref().unwrap_or_default().contains(tool.name),
+                    active.contains(&tool.name)
+                );
+            }
+        }
         for tool in ext.tools {
             assert!((ext.auto_approve_tool)(tool.name, ProjectRole::Author));
             assert!(!(ext.auto_approve_tool)(tool.name, ProjectRole::Reviewer));

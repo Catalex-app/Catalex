@@ -13,13 +13,13 @@ import {
   FileIcon,
   FileSpreadsheetIcon,
   FileTextIcon,
-  FolderIcon,
   ImageIcon,
 } from "lucide-react";
 import { isMarkdownFile } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 import type { ProjectFile } from "@/stores/document-store";
 import {
+  CORE_SIDEBAR_SECTIONS,
   CollapsibleSectionBody,
   SidebarRow,
   SidebarRowIcon,
@@ -295,15 +295,17 @@ export function SidebarFiles<TFile extends SidebarFile>({
     });
   }, [selectedPath]);
 
+  const { title: filesTitle, Icon: FilesIcon } = CORE_SIDEBAR_SECTIONS.files;
+
   return (
     <div className={cn("flex h-full min-h-0 flex-col bg-sidebar", className)}>
       <SidebarSectionHeader
         section="files"
-        title="Files"
+        title={filesTitle}
         collapsed={collapsed}
         onToggle={onToggle}
-        label={collapsed ? "Expand Files" : "Collapse Files"}
-        icon={<FolderIcon className="size-3.5" />}
+        label={collapsed ? `Expand ${filesTitle}` : `Collapse ${filesTitle}`}
+        icon={<FilesIcon className="size-3.5" />}
       />
       <CollapsibleSectionBody expanded={!collapsed} className="min-h-0 flex-1">
         <div className="flex h-full min-h-0 flex-col">

@@ -67,8 +67,25 @@ pub enum ExtensionIcon {
     Folder,
 }
 
-fn author() -> Vec<ProjectRole> {
-    vec![ProjectRole::Author]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExtensionRole {
+    Welcome,
+    Author,
+    Reviewer,
+}
+
+impl ExtensionRole {
+    pub fn matches_project_role(self, role: ProjectRole) -> bool {
+        matches!(
+            (self, role),
+            (Self::Author, ProjectRole::Author) | (Self::Reviewer, ProjectRole::Reviewer)
+        )
+    }
+}
+
+fn author() -> Vec<ExtensionRole> {
+    vec![ExtensionRole::Author]
 }
 fn height() -> u16 {
     140
@@ -99,7 +116,7 @@ pub struct ExtensionManifest {
     )]
     pub icon: Option<ExtensionIcon>,
     #[serde(default = "author")]
-    pub roles: Vec<ProjectRole>,
+    pub roles: Vec<ExtensionRole>,
     #[serde(default)]
     pub settings: Vec<SettingFieldDef>,
     #[serde(
@@ -182,13 +199,77 @@ pub enum SettingKind {
     Secret {},
 }
 
+pub(crate) const MAX_SETTING_BYTES: usize = 8192;
+
+impl McpServerConfig {
+    // Check each append before allocating expanded text. Substitutions are never re-expanded.
+    pub(crate) fn expand(
+        &self,
+        dir: &str,
+        settings: &BTreeMap<String, Value>,
+        secrets: &BTreeMap<String, String>,
+    ) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
+        const LIMIT: usize = 16 * 1024;
+        fn append(out: &mut String, part: &str, remaining: &mut usize) -> Result<(), String> {
+            *remaining = remaining
+                .checked_sub(part.len())
+                .ok_or("MCP launch exceeds total byte limit.")?;
+            if part.len() > LIMIT - out.len() || part.contains('\0') {
+                return Err("Invalid or oversized MCP launch value.".into());
+            }
+            out.push_str(part);
+            Ok(())
+        }
+        let mut remaining = LIMIT;
+        let mut args = vec![];
+        for arg in &self.args {
+            let mut value = String::new();
+            for (i, part) in arg.split("${extensionDir}").enumerate() {
+                if i != 0 {
+                    append(&mut value, dir, &mut remaining)?;
+                }
+                append(&mut value, part, &mut remaining)?;
+            }
+            args.push(value);
+        }
+        let mut env = BTreeMap::new();
+        remaining = 64 * 1024;
+        for (key, template) in &self.env {
+            remaining = remaining
+                .checked_sub(key.len() + 1)
+                .ok_or("MCP environment exceeds 64 KiB.")?;
+            let mut value = String::new();
+            let mut parts = template.split("${");
+            append(&mut value, parts.next().unwrap_or_default(), &mut remaining)?;
+            for part in parts {
+                let (reference, rest) = part.split_once('}').ok_or("Invalid MCP environment.")?;
+                if let Some(id) = reference.strip_prefix("secret:") {
+                    if let Some(secret) = secrets.get(id) {
+                        append(&mut value, secret, &mut remaining)?;
+                    }
+                } else if let Some(id) = reference.strip_prefix("setting:") {
+                    if let Some(v) = settings.get(id) {
+                        match v {
+                            Value::String(s) => append(&mut value, s, &mut remaining)?,
+                            _ => append(&mut value, &v.to_string(), &mut remaining)?,
+                        }
+                    }
+                }
+                append(&mut value, rest, &mut remaining)?;
+            }
+            env.insert(key.clone(), value);
+        }
+        Ok((args, env))
+    }
+}
+
 impl SettingKind {
     pub fn secret(&self) -> bool {
         matches!(self, Self::Secret {})
     }
     pub fn default_value(&self) -> Option<Value> {
         match self {
-            Self::Boolean { default } => default.map(Value::from),
+            Self::Boolean { default } => Some(Value::Bool(default.unwrap_or(false))),
             Self::String { default } | Self::Select { default, .. } => {
                 default.clone().map(Value::String)
             }
@@ -197,6 +278,9 @@ impl SettingKind {
         }
     }
     pub fn accepts(&self, value: &Value) -> bool {
+        if value.as_str().is_some_and(|s| s.len() > MAX_SETTING_BYTES) {
+            return false;
+        }
         match self {
             Self::Boolean { .. } => value.is_boolean(),
             Self::String { .. } => value.is_string(),
@@ -309,6 +393,10 @@ fn valid_url(url: &str) -> bool {
 }
 
 impl ExtensionManifest {
+    pub(crate) fn declares_secret(&self, key: &str) -> bool {
+        self.settings.iter().any(|f| f.id == key && f.kind.secret())
+    }
+
     pub fn validate(&self) -> Vec<ValidationDiagnostic> {
         let mut errors = Vec::new();
         let mut check = |ok: bool, field: &str, message: &str| {
@@ -341,11 +429,8 @@ impl ExtensionManifest {
             "Use 1–32 printable ASCII characters without spaces.",
         );
         check(
-            matches!(
-                self.roles.as_slice(),
-                [_] | [ProjectRole::Author, ProjectRole::Reviewer]
-                    | [ProjectRole::Reviewer, ProjectRole::Author]
-            ),
+            (1..=3).contains(&self.roles.len())
+                && self.roles.iter().collect::<HashSet<_>>().len() == self.roles.len(),
             "roles",
             "Choose at least one role without duplicates.",
         );
@@ -377,9 +462,11 @@ impl ExtensionManifest {
                     let mut seen = HashSet::new();
                     check(
                         (1..=50).contains(&options.len())
-                            && options
-                                .iter()
-                                .all(|v| !v.trim().is_empty() && seen.insert(v)),
+                            && options.iter().all(|v| {
+                                v.len() <= MAX_SETTING_BYTES
+                                    && !v.trim().is_empty()
+                                    && seen.insert(v)
+                            }),
                         &format!("{path}.options"),
                         "Choose 1–50 unique non-empty options.",
                     );
@@ -415,12 +502,16 @@ impl ExtensionManifest {
                 match item {
                     SidebarItem::Status { label, value } => {
                         check(
-                            !label.is_empty() && label.trim() == label && label.chars().count() <= 80,
+                            !label.is_empty()
+                                && label.trim() == label
+                                && label.chars().count() <= 80,
                             &format!("{item_path}.label"),
                             "Use 1–80 characters without surrounding whitespace.",
                         );
                         check(
-                            !value.is_empty() && value.trim() == value && value.chars().count() <= 160,
+                            !value.is_empty()
+                                && value.trim() == value
+                                && value.chars().count() <= 160,
                             &format!("{item_path}.value"),
                             "Use 1–160 characters without surrounding whitespace.",
                         );
@@ -428,7 +519,9 @@ impl ExtensionManifest {
                     }
                     SidebarItem::Action { label, .. } => {
                         check(
-                            !label.is_empty() && label.trim() == label && label.chars().count() <= 80,
+                            !label.is_empty()
+                                && label.trim() == label
+                                && label.chars().count() <= 80,
                             &format!("{item_path}.label"),
                             "Use 1–80 characters without surrounding whitespace.",
                         );
@@ -463,6 +556,16 @@ impl ExtensionManifest {
             }
         }
         if let Some(m) = &self.mcp {
+            let defaults = self
+                .settings
+                .iter()
+                .filter_map(|f| Some((f.id.clone(), f.kind.default_value()?)))
+                .collect();
+            check(
+                m.expand("", &defaults, &BTreeMap::new()).is_ok(),
+                "mcp",
+                "Invalid or oversized MCP arguments or environment.",
+            );
             let c = &m.command;
             check(
                 !c.trim().is_empty()
@@ -561,6 +664,36 @@ mod tests {
         doc
     }
 
+    #[test]
+    fn omitted_boolean_default_is_false() {
+        let setting = SettingKind::Boolean { default: None };
+        assert_eq!(setting.default_value(), Some(json!(false)));
+    }
+
+    #[test]
+    fn bounds_expansion_and_defaults_before_launch() -> TestResult {
+        let mut doc = full();
+        doc["settings"][1]["default"] = json!("x".repeat(8193));
+        reject(doc.clone());
+        doc["settings"][1]["default"] = json!("x".repeat(8192));
+        doc["mcp"]["env"]["TITLE"] = json!("${setting:title}".repeat(3));
+        reject(doc);
+        let mut m: McpServerConfig = serde_json::from_value(full()["mcp"].clone())?;
+        let secrets = BTreeMap::from([("token".into(), "x".repeat(8192))]);
+        m.env = BTreeMap::from([("TOKEN".into(), "${secret:token}".repeat(3))]);
+        assert!(m.expand("", &BTreeMap::new(), &secrets).is_err());
+        m.env = (0..8)
+            .map(|i| (format!("K{i}"), "${secret:token}".into()))
+            .collect();
+        assert!(m.expand("", &BTreeMap::new(), &secrets).is_err());
+        m.env.clear();
+        m.args = vec!["${extensionDir}".repeat(1025)];
+        assert!(m
+            .expand(&"x".repeat(16), &BTreeMap::new(), &secrets)
+            .is_err());
+        Ok(())
+    }
+
     fn reject(doc: Value) {
         if let Ok(m) = serde_json::from_value::<ExtensionManifest>(doc.clone()) {
             assert!(!m.validate().is_empty(), "unexpectedly accepted {doc}");
@@ -568,9 +701,22 @@ mod tests {
     }
 
     #[test]
+    fn welcome_is_an_extension_place_only() -> TestResult {
+        for roles in [json!(["welcome"]), json!(["welcome", "author", "reviewer"])] {
+            let mut doc = full();
+            doc["roles"] = roles.clone();
+            let manifest: ExtensionManifest = serde_json::from_value(doc)?;
+            assert!(manifest.validate().is_empty());
+            assert_eq!(json!(manifest.roles), roles);
+        }
+        assert!(serde_json::from_value::<ProjectRole>(json!("welcome")).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn defaults_and_trust_signature() -> TestResult {
         let basic: ExtensionManifest = serde_json::from_value(minimal())?;
-        assert_eq!(basic.roles, [ProjectRole::Author]);
+        assert_eq!(basic.roles, [ExtensionRole::Author]);
         assert!(basic.validate().is_empty());
         assert!(mcp_signature("abc", &basic).is_none());
         let mut m: ExtensionManifest = serde_json::from_value(full())?;
@@ -627,6 +773,8 @@ mod tests {
             ("/version", json!("a b")),
             ("/description", json!("x".repeat(241))),
             ("/roles", json!([])),
+            ("/roles", json!(["welcome", "reviewer", "welcome"])),
+            ("/roles", json!(["unknown"])),
             ("/roles", json!(["author", "author"])),
             ("/icon", json!("invalid")),
             ("/icon", Value::Null),
@@ -740,6 +888,18 @@ mod tests {
             let _: ExtensionIcon = serde_json::from_value(i.clone())?;
         }
         assert_eq!(props["schemaVersion"]["const"], 1);
+        let roles = &props["roles"];
+        assert_eq!(
+            roles["items"]["enum"],
+            json!([
+                ExtensionRole::Welcome,
+                ExtensionRole::Author,
+                ExtensionRole::Reviewer
+            ])
+        );
+        assert_eq!(roles["minItems"], 1);
+        assert_eq!(roles["maxItems"], 3);
+        assert_eq!(roles["uniqueItems"], true);
         assert_eq!(props["roles"]["default"], json!(author()));
         assert_eq!(props["settings"]["maxItems"], 24);
         assert_eq!(

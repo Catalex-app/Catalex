@@ -275,7 +275,8 @@ export function ensureDesktopBrowserMocks() {
   ];
   const extensionSettings = new Map<string, ExtensionSettings>();
   function previewExtension(): DraftPreview {
-    const isUpdate = extensionList.extensions.length > 0;
+    const installed = extensionList.extensions[0];
+    const isUpdate = Boolean(installed);
     const manifest: ExtensionManifest = {
       schemaVersion: 1,
       id: "reading-list",
@@ -333,12 +334,18 @@ export function ensureDesktopBrowserMocks() {
       mcp: {
         command: "node",
         args: [`\${extensionDir}/index.js`],
+        promptRule: "Use Reading List tools to find saved papers.",
         env: { TOKEN: `\${secret:token}` },
         timeoutSeconds: 30,
       },
     };
     const json = JSON.stringify(manifest, null, 2);
-    const old = extensionList.extensions[0]?.manifest;
+    const old = installed?.manifest;
+    const keys =
+      extensionSettings.get(manifest.id)?.secretKeysSet.slice().sort() ?? [];
+    const declared = new Set(
+      manifest.settings.filter((f) => f.type === "secret").map((f) => f.id),
+    );
     const previous = old ? JSON.stringify(old, null, 2) : "";
     const patch =
       previous === json
@@ -370,6 +377,14 @@ export function ensureDesktopBrowserMocks() {
     return {
       manifest,
       isUpdate,
+      expectedPreviousRevision: installed?.installRevision ?? null,
+      resetsAgentTools: Boolean(
+        installed?.enabledTools.length &&
+          installed.trustedMcpSignature !== manifest.version,
+      ),
+      retainedSecretKeys: keys.filter((key) => declared.has(key)),
+      removedSecretKeys: keys.filter((key) => !declared.has(key)),
+      baselineTampered: false,
       valid: true,
       diagnostics: [],
       digest: manifest.version,
@@ -1207,6 +1222,22 @@ Making some problems
     if (cmd.startsWith("extensions_")) {
       const id = String(args.id);
       const settings = extensionSettings.get(id);
+      const current = extensionList.extensions.find((entry) => entry.id === id);
+      if (
+        [
+          "extensions_remove",
+          "extensions_set_enabled",
+          "extensions_set_mcp_enabled",
+          "extensions_set_tool_enabled",
+          "extensions_update_settings",
+          "extensions_set_secret",
+          "extensions_clear_secret",
+        ].includes(cmd) &&
+        (!current ||
+          !args.expectedRevision ||
+          current.installRevision !== args.expectedRevision)
+      )
+        throw new Error("Extension changed.");
       let result: InstalledExtensionSummary | null = null;
       switch (cmd) {
         case "extensions_authoring_info": {
@@ -1232,6 +1263,12 @@ Making some problems
             manifestPath: `${args.destinationDir}/extension.json`,
           };
         case "extensions_invoke_sidebar_action":
+          if (
+            !current?.enabled ||
+            args.expectedRevision !== current.installRevision ||
+            args.actionIndex !== 1
+          )
+            throw new Error("Unknown sidebar action.");
           return {
             status: "2 papers",
             items: [
@@ -1255,7 +1292,17 @@ Making some problems
         case "extensions_preview_draft":
           return previewExtension();
         case "extensions_install": {
-          const { manifest, digest } = previewExtension();
+          const {
+            manifest,
+            digest,
+            expectedPreviousRevision,
+            resetsAgentTools,
+            retainedSecretKeys,
+          } = previewExtension();
+          if (
+            (args.expectedPreviousRevision ?? null) !== expectedPreviousRevision
+          )
+            throw new Error("Installation changed.");
           if (!manifest || !digest || digest !== args.expectedDigest)
             throw new Error(
               "Draft changed. Preview it again before installing.",
@@ -1266,21 +1313,26 @@ Making some problems
             id: manifest.id,
             manifest,
             enabled: extensionList.extensions[0]?.enabled ?? true,
+            installRevision: crypto.randomUUID(),
+            configRevision: extensionList.extensions[0]?.configRevision ?? 0,
             installedDigest: digest,
             trustedDigest: digest,
             trustedMcpSignature: digest,
             installedAt: new Date().toISOString(),
             sourcePathHint: String(args.draftDir),
             mcpEnabled: extensionList.extensions[0]?.mcpEnabled ?? false,
-            enabledTools: extensionList.extensions[0]?.enabledTools ?? [],
-            discoveredTools: readingTools,
-            lastStderr: "Reading List ready · 3 tools available",
+            enabledTools: resetsAgentTools
+              ? []
+              : (extensionList.extensions[0]?.enabledTools ?? []),
+            discoveredTools: [],
             status: "installed",
             trusted: true,
             error: null,
           };
           extensionList.extensions = [result];
-          if (!extensionSettings.has(manifest.id))
+          const saved = extensionSettings.get(manifest.id);
+          if (saved) saved.secretKeysSet = retainedSecretKeys;
+          else
             extensionSettings.set(manifest.id, {
               values: Object.fromEntries(
                 manifest.settings.flatMap((f) =>
@@ -1337,10 +1389,12 @@ Making some problems
         case "extensions_get_settings":
           return structuredClone(settings);
         case "extensions_update_settings":
+          if (current) current.configRevision++;
           if (settings) Object.assign(settings.values, args.values);
           break;
         case "extensions_set_secret":
         case "extensions_clear_secret":
+          if (current) current.configRevision++;
           if (settings) {
             settings.secretKeysSet = settings.secretKeysSet.filter(
               (key) => key !== args.key,

@@ -69,7 +69,12 @@ import {
   useEnabledExtensions,
   useExtensionSearchEntries,
 } from "@/lib/extensions/registry";
-import { SettingsGroup, SettingsRow } from "./settings-layout";
+import {
+  SettingsGroup,
+  SettingsRow,
+  SettingsTabBar,
+  PROJECT_ROLE_TABS,
+} from "./settings-layout";
 import { MarkdownThemeSwatch } from "@/components/workspace/preview/markdown-theme-swatch";
 import {
   GITHUB_LIGHT_MARKDOWN_THEME_COLORS,
@@ -87,7 +92,6 @@ import {
   zoomOutApp,
   resetAppZoom,
 } from "@/lib/app-zoom";
-import { ButtonGroup } from "@/components/ui/button-group";
 import { listen } from "@/lib/desktop/event";
 import { CustomModelSettings } from "./custom-model-settings";
 import { useClaudeModels, useCodexModels } from "@/lib/use-agent-models";
@@ -114,7 +118,7 @@ import {
   SearchIcon,
   SettingsIcon,
   SunIcon,
-  PuzzleIcon,
+  BlocksIcon,
 } from "lucide-react";
 import { open } from "@/lib/desktop/dialog";
 import { open as openExternal } from "@/lib/desktop/shell";
@@ -236,7 +240,7 @@ function sectionGroups(
     {
       title: "Extensions",
       sections: [
-        { id: EXTENSIONS_MANAGE_SECTION_ID, label: "Manage", icon: PuzzleIcon },
+        { id: EXTENSIONS_MANAGE_SECTION_ID, label: "Manage", icon: BlocksIcon },
         ...extensions,
       ],
     },
@@ -340,14 +344,6 @@ export const FALLBACK_CODEX_REASONING_OPTIONS: Array<{
 ];
 
 const AGENT_MODE_OPTIONS = Object.values(AGENT_EXECUTION_MODES);
-
-const APP_INSTRUCTION_ROLE_OPTIONS: Array<{
-  value: ProjectRole;
-  label: string;
-}> = [
-  { value: "author", label: "Author" },
-  { value: "reviewer", label: "Reviewer" },
-];
 
 export const CAT_MODE_OPTIONS: Array<{
   value: CatDisplayMode;
@@ -915,6 +911,7 @@ export function SettingsWindow() {
     if (!disabledId) return;
     setSearchQuery("");
     setActiveSection(EXTENSIONS_MANAGE_SECTION_ID);
+    if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
     setPendingScrollRowId(`manage-ext-${disabledId}`);
   }, [disabledId]);
   const unskipUpdateVersion = useSettingsStore((s) => s.unskipUpdateVersion);
@@ -2583,76 +2580,37 @@ export function SettingsWindow() {
                       >
                         <SettingsGroup title="Agent Configuration">
                           <div className="flex justify-start pt-3 pb-4">
-                            <ButtonGroup
-                              role="tablist"
-                              aria-label="Agent provider"
-                              className="flex h-8 w-fit min-w-64 items-center"
-                            >
-                              {PROVIDER_ORDER.map((provider) => (
-                                <button
-                                  key={provider}
-                                  type="button"
-                                  role="tab"
-                                  id={`agent-tab-${provider}`}
-                                  aria-controls="agent-provider-panel"
-                                  aria-selected={agentProvider === provider}
-                                  tabIndex={agentProvider === provider ? 0 : -1}
-                                  className={cn(
-                                    "flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-md px-2 font-medium text-xs transition-colors focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring",
-                                    agentProvider === provider
-                                      ? "bg-background text-foreground shadow-sm"
-                                      : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                                  )}
-                                  onClick={() => selectAgentProvider(provider)}
-                                  onKeyDown={(event) => {
-                                    if (
-                                      ![
-                                        "ArrowLeft",
-                                        "ArrowRight",
-                                        "Home",
-                                        "End",
-                                      ].includes(event.key)
-                                    )
-                                      return;
-                                    event.preventDefault();
-                                    const providers = PROVIDER_ORDER;
-                                    const next =
-                                      event.key === "Home"
-                                        ? providers[0]
-                                        : event.key === "End"
-                                          ? providers[providers.length - 1]
-                                          : providers[
-                                              (providers.indexOf(provider) +
-                                                (event.key === "ArrowLeft"
-                                                  ? providers.length - 1
-                                                  : 1)) %
-                                                providers.length
-                                            ];
-                                    selectAgentProvider(next);
-                                    document
-                                      .getElementById(`agent-tab-${next}`)
-                                      ?.focus();
-                                  }}
-                                >
-                                  <span>
-                                    {getOptionLabel(AGENT_OPTIONS, provider)}
-                                  </span>
-                                  <span
-                                    aria-hidden={enabledProviders[provider]}
-                                    className={cn(
-                                      "inline-flex shrink-0 overflow-hidden transition-[width,opacity] duration-[180ms] ease-out motion-reduce:transition-none",
-                                      enabledProviders[provider]
-                                        ? "w-0 opacity-0"
-                                        : "w-7 opacity-100",
-                                    )}
-                                  >
-                                    <span className="ml-1.5 shrink-0 rounded bg-muted px-1 py-0.5 font-medium text-[9px] text-muted-foreground leading-none">
-                                      Off
+                            <SettingsTabBar
+                              label="Agent provider"
+                              id="agent"
+                              panelId="agent-provider-panel"
+                              value={agentProvider}
+                              onChange={selectAgentProvider}
+                              wide
+                              options={PROVIDER_ORDER.map((provider) => ({
+                                value: provider,
+                                label: (
+                                  <>
+                                    <span>
+                                      {getOptionLabel(AGENT_OPTIONS, provider)}
                                     </span>
-                                  </span>
-                                </button>
-                              ))}
-                            </ButtonGroup>
+                                    <span
+                                      aria-hidden={enabledProviders[provider]}
+                                      className={cn(
+                                        "inline-flex shrink-0 overflow-hidden transition-[width,opacity] duration-[180ms] ease-out motion-reduce:transition-none",
+                                        enabledProviders[provider]
+                                          ? "w-0 opacity-0"
+                                          : "w-7 opacity-100",
+                                      )}
+                                    >
+                                      <span className="ml-1.5 shrink-0 rounded bg-muted px-1 py-0.5 font-medium text-[9px] text-muted-foreground leading-none">
+                                        Off
+                                      </span>
+                                    </span>
+                                  </>
+                                ),
+                              }))}
+                            />
                           </div>
                           <div
                             role="tabpanel"
@@ -2884,62 +2842,15 @@ export function SettingsWindow() {
                       )}
                       <SettingsGroup title="Prompts">
                         <div className="pt-3 pb-4">
-                          <ButtonGroup
-                            role="tablist"
-                            aria-label="Instructions role"
-                            className="flex h-8 w-fit min-w-64 items-center"
-                            onKeyDown={(event) => {
-                              let next: ProjectRole;
-                              switch (event.key) {
-                                case "Home":
-                                  next = "author";
-                                  break;
-                                case "End":
-                                  next = "reviewer";
-                                  break;
-                                case "ArrowLeft":
-                                case "ArrowRight":
-                                  next = reviewerInstructions
-                                    ? "author"
-                                    : "reviewer";
-                                  break;
-                                default:
-                                  return;
-                              }
-                              event.preventDefault();
-                              setAppInstructionsRole(next);
-                              document
-                                .getElementById(
-                                  `agent-instructions-tab-${next}`,
-                                )
-                                ?.focus();
-                            }}
-                          >
-                            {APP_INSTRUCTION_ROLE_OPTIONS.map(
-                              ({ value, label }) => (
-                                <button
-                                  key={value}
-                                  type="button"
-                                  role="tab"
-                                  id={`agent-instructions-tab-${value}`}
-                                  aria-controls="agent-instructions-panel"
-                                  aria-selected={appInstructionsRole === value}
-                                  tabIndex={
-                                    appInstructionsRole === value ? 0 : -1
-                                  }
-                                  className={cn(
-                                    "flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-md px-2 font-medium text-xs transition-colors focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring",
-                                    appInstructionsRole === value
-                                      ? "bg-background text-foreground shadow-sm"
-                                      : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                                  )}
-                                  onClick={() => setAppInstructionsRole(value)}
-                                >
-                                  {label}
-                                </button>
-                              ),
-                            )}
-                          </ButtonGroup>
+                          <SettingsTabBar
+                            label="Instructions role"
+                            id="agent-instructions"
+                            panelId="agent-instructions-panel"
+                            value={appInstructionsRole}
+                            onChange={setAppInstructionsRole}
+                            wide
+                            options={PROJECT_ROLE_TABS}
+                          />
                         </div>
                         <div
                           role="tabpanel"
@@ -3401,17 +3312,14 @@ export function SettingsWindow() {
                 )}
 
                 {activeSection === EXTENSIONS_MANAGE_SECTION_ID && (
-                  <ExtensionsManage
-                    onReenabled={handleExtensionReenabled}
-                    onConfigure={setActiveSection}
-                  />
+                  <ExtensionsManage onReenabled={handleExtensionReenabled} />
                 )}
                 {activeExtension && !disabledId && (
                   <activeExtension.settings.Component />
                 )}
                 {custom && (
                   <CustomExtensionSettings
-                    key={`${custom.id}:${custom.installedDigest}`}
+                    key={`${custom.id}:${custom.installRevision}`}
                     extension={custom}
                   />
                 )}

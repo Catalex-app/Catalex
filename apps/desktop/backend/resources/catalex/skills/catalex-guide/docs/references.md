@@ -4,12 +4,12 @@ Zotero is available in Author projects. You can keep using your project's `.bib`
 
 ## Connect Zotero
 
-- **Zotero Desktop** connects locally through the Zotero 7+ API (`http://127.0.0.1:23119`) without signing in. If the source shows **Offline**, check that Zotero Desktop is open and the local port matches **Settings → Zotero** in Catalex. In Zotero, turn on **Settings → Advanced → Allow other applications on this computer to communicate with Zotero**. Catalex can use **Better BibTeX** for citation keys and exports when the plugin is installed.
-- **Web API** provides an optional fallback when Zotero Desktop is unavailable. To use it, enable **Web API** in **Settings → Zotero** and add a read-only key from Zotero's API key settings page.
+- **Zotero Desktop** connects locally through the Zotero 7+ API (`http://127.0.0.1:23119`) without signing in. If the source shows **Offline**, check that Zotero Desktop is open and the local port matches **Settings → Extensions → Zotero** in Catalex. In Zotero, turn on **Settings → Advanced → Allow other applications on this computer to communicate with Zotero**. Catalex can use **Better BibTeX** for citation keys and exports when the plugin is installed.
+- **Web API** provides an optional fallback when Zotero Desktop is unavailable. To use it, enable **Web API** in **Settings → Extensions → Zotero** and add a read-only key from Zotero's API key settings page.
 
 ## Enable Zotero and choose a project scope
 
-Enable the extension in **Settings → Zotero**, then expand **Zotero** in the sidebar and turn on **Enable Zotero** for this project. Turning it off for one project leaves your connection intact and removes syncing and Zotero tools from that project.
+Enable Zotero in **Settings → Extensions → Manage**, then expand **Zotero** in the sidebar and turn on **Enable Zotero** for this project. Turning it off for one project leaves your connection intact and removes syncing and Zotero tools from that project.
 
 Each project has its own **Scope**:
 
@@ -30,7 +30,7 @@ Check the draft's existing `.bib` files first. If the paper is already there, re
 
 ### Agent tools
 
-With Zotero enabled, the Author agent can use three read-only tools.
+With Zotero enabled, the Author agent has three read-only tools by default. Turn each tool on or off in **Settings → Extensions → Zotero → Agent Tools (MCP)**.
 
 - `zotero_search` searches the project scope by default. The agent can use `scope: "all"` if the paper is missing from that scope.
 - `zotero_browse` lists libraries, collections and tags. Its optional `targetBibPath` should match the bibliography the draft uses.

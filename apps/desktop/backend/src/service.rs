@@ -63,20 +63,42 @@ async fn compile_pdf(window: WindowContext, args: &Value, snapshot: bool) -> Res
     .map_err(|error| serde_json::to_value(error).unwrap_or_else(|error| json!(error.to_string())))
 }
 
-fn extension_request(service: &ServiceContext, command: &str, args: &Value) -> Result<Value, Value> {
+fn extension_request(
+    service: &ServiceContext,
+    command: &str,
+    args: &Value,
+) -> Result<Value, Value> {
     let extensions = &service.custom_extensions;
     let id = || argument::<String>(args, "id");
+    let revision = || {
+        let value = argument::<String>(args, "expectedRevision")?;
+        if value.trim().is_empty() {
+            return Err(json!("Missing expectedRevision."));
+        }
+        Ok(Some(value))
+    };
     let draft = || argument::<std::path::PathBuf>(args, "draftDir");
     let output = match command {
-        "extensions_authoring_info" => return result(crate::custom_extensions::authoring_info(&service.resource_dir)),
-        "extensions_export_starter" => return result(extensions.export_starter(
-            &service.resource_dir,
-            &argument::<std::path::PathBuf>(args, "destinationDir")?,
-            &argument::<String>(args, "template")?,
-        )),
-        "extensions_set_mcp_enabled" => result(extensions.set_mcp_enabled(&id()?, argument(args, "enabled")?)),
+        "extensions_authoring_info" => {
+            return result(crate::custom_extensions::authoring_info(
+                &service.resource_dir,
+            ))
+        }
+        "extensions_export_starter" => {
+            return result(extensions.export_starter(
+                &service.resource_dir,
+                &argument::<std::path::PathBuf>(args, "destinationDir")?,
+                &argument::<String>(args, "template")?,
+            ))
+        }
+        "extensions_set_mcp_enabled" => {
+            result(extensions.set_mcp_enabled(&id()?, argument(args, "enabled")?, revision()?))
+        }
         "extensions_set_tool_enabled" => result(extensions.set_tool_enabled(
-            &id()?, &argument::<String>(args, "tool")?, argument(args, "enabled")?,
+            &id()?,
+            &argument::<String>(args, "tool")?,
+            argument(args, "enabled")?,
+            revision()?,
         )),
         "extensions_list" => return result(extensions.list()),
         "extensions_preview_draft" => return result(extensions.preview_draft(&draft()?)),
@@ -85,20 +107,27 @@ fn extension_request(service: &ServiceContext, command: &str, args: &Value) -> R
             &draft()?,
             &argument::<String>(args, "expectedDigest")?,
             argument(args, "trustMcp")?,
+            argument(args, "expectedPreviousRevision")?,
         )),
-        "extensions_remove" => result(extensions.remove(&id()?)),
-        "extensions_set_enabled" => result(extensions.set_enabled(&id()?, argument(args, "enabled")?)),
-        "extensions_set_sidebar_order" => result(extensions.set_sidebar_order(
-            argument(args, "role")?,
-            argument(args, "order")?,
-        )),
-        "extensions_update_settings" => result(extensions.update_settings(&id()?, argument(args, "values")?)),
+        "extensions_remove" => result(extensions.remove(&id()?, revision()?)),
+        "extensions_set_enabled" => {
+            result(extensions.set_enabled(&id()?, argument(args, "enabled")?, revision()?))
+        }
+        "extensions_set_sidebar_order" => {
+            result(extensions.set_sidebar_order(argument(args, "role")?, argument(args, "order")?))
+        }
+        "extensions_update_settings" => {
+            result(extensions.update_settings(&id()?, argument(args, "values")?, revision()?))
+        }
         "extensions_set_secret" => result(extensions.set_secret(
             &id()?,
             &argument::<String>(args, "key")?,
             argument(args, "value")?,
+            revision()?,
         )),
-        "extensions_clear_secret" => result(extensions.clear_secret(&id()?, &argument::<String>(args, "key")?)),
+        "extensions_clear_secret" => {
+            result(extensions.clear_secret(&id()?, &argument::<String>(args, "key")?, revision()?))
+        }
         _ => return Err(json!("Unknown extension command")),
     }?;
     result(service.emit_global("extensions:changed", ()))?;
@@ -111,6 +140,12 @@ pub(crate) async fn dispatch(
     command: &str,
     args: Value,
 ) -> Result<Value, Value> {
+    if command.starts_with("extensions_")
+        && !matches!(command, "extensions_list" | "extensions_invoke_sidebar_action")
+        && service.agent_project_role() == project_storage::ProjectRole::Reviewer
+    {
+        return Err(json!("Extension management is unavailable in Reviewer mode."));
+    }
     if command.starts_with("zotero_")
         && !extensions::extension_supports_role("zotero", service.agent_project_role())
     {
@@ -467,7 +502,7 @@ pub(crate) async fn dispatch(
         }
         "extensions_invoke_sidebar_action" => result(service.custom_extensions.invoke_sidebar_action(
             service.agent_project_role(), &argument::<String>(&args, "id")?,
-            &argument::<String>(&args, "tool")?, argument(&args, "arguments")?,
+            argument(&args, "actionIndex")?, &argument::<String>(&args, "expectedRevision")?,
         ).await),
         name if name.starts_with("extensions_") => tokio::task::block_in_place(|| {
             extension_request(&service, command, &args)
@@ -1369,6 +1404,13 @@ pub async fn run() -> Result<(), String> {
         if let Some(context) = reviewer_services.get(&request.window_id) {
             let command = request.command.as_str();
             let checked = (|| -> Result<(), String> {
+                if command == "save_file_if_unchanged" {
+                    let root = request.args["projectRoot"].as_str().ok_or("Missing project root")?;
+                    let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
+                    if Some(&root) != reviewer_sources.get(&request.window_id) {
+                        return Err("Expected the registered Reviewer project.".into());
+                    }
+                }
                 if command.starts_with("git_overleaf_") || command == "git_clone"
                 {
                     return Err("This Git action is unavailable in Reviewer mode".into());
@@ -1555,6 +1597,37 @@ pub async fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_mutations_require_a_current_revision() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let service = ServiceState::with_storage(
+            tmp.path().join("data"),
+            tmp.path().join("cache"),
+            tmp.path().into(),
+        );
+        let draft = tmp.path().join("draft");
+        std::fs::create_dir(&draft)?;
+        std::fs::write(draft.join("extension.json"), json!({
+            "schemaVersion":1,"id":"demo","name":"Demo","description":"Example","version":"1","roles":["author"]
+        }).to_string())?;
+        let ext = &service.custom_extensions;
+        let digest = ext.preview_draft(&draft)?.digest.ok_or("invalid draft")?;
+        ext.install_from_draft(&draft, &digest, false, None)?;
+        let state = service.data_dir.join("extensions/state.json");
+        let before = std::fs::read(&state)?;
+        for args in [
+            json!({"id":"demo"}),
+            json!({"id":"demo","expectedRevision":null}),
+            json!({"id":"demo","expectedRevision":" "}),
+            json!({"id":"demo","expectedRevision":"stale"}),
+        ] {
+            assert!(extension_request(&service, "extensions_remove", &args).is_err());
+            assert_eq!(std::fs::read(&state)?, before);
+            assert!(service.data_dir.join("extensions/installed/demo").is_dir());
+        }
+        Ok(())
+    }
 
     #[test]
     fn request_arguments_preserve_optional_fields_and_channel_ids() {

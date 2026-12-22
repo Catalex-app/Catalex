@@ -7,6 +7,11 @@ export type ZoteroLocalStatus =
 
 export type ZoteroTransport = "local" | "web" | "none";
 
+export interface ZoteroAgentToolInfo {
+  name: string;
+  description: string;
+}
+
 export interface ZoteroStatus {
   extensionEnabled: boolean;
   connected: boolean;
@@ -24,6 +29,9 @@ export interface ZoteroStatus {
   localEndpoint: string;
   bbtEndpoint: string;
   webEndpoint: string;
+  mcpEnabled: boolean;
+  availableTools: ZoteroAgentToolInfo[];
+  enabledTools: string[];
 }
 
 export interface ZoteroConnectorSettingsPatch {
@@ -32,6 +40,9 @@ export interface ZoteroConnectorSettingsPatch {
   bbtEnabled?: boolean;
   webEnabled?: boolean;
   localPort?: number | null;
+  mcpEnabled?: boolean;
+  enabledTools?: string[];
+  toolToggle?: { name: string; enabled: boolean };
 }
 
 export type ZoteroLibraryKind = "user" | "group";

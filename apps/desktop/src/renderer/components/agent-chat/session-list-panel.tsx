@@ -20,6 +20,7 @@ import {
   updateArchivedChatTab,
 } from "@/lib/project-chat-lifecycle";
 import {
+  CORE_SIDEBAR_SECTIONS,
   SIDEBAR_ROW_INSET,
   SidebarRow,
   SidebarSectionHeader,
@@ -32,7 +33,6 @@ import {
   ArchiveIcon,
   CheckIcon,
   ChevronDownIcon,
-  HistoryIcon,
   Loader2Icon,
   MessagesSquareIcon,
   PlusIcon,
@@ -385,8 +385,8 @@ export function SessionListPanel({
         <SidebarSectionHeader
           section="sessions"
           wideActions
-          title="Sessions"
-          icon={<HistoryIcon className="size-3.5" />}
+          title={CORE_SIDEBAR_SECTIONS.sessions.title}
+          icon={<CORE_SIDEBAR_SECTIONS.sessions.Icon className="size-3.5" />}
           collapsed={collapsed}
           onToggle={collapsible ? onToggleCollapse : undefined}
           actions={

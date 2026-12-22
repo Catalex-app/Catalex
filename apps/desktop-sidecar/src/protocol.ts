@@ -22,6 +22,7 @@ type ChatPermissionMode = "default" | "acceptEdits" | "auto";
 interface StartTurnCommand {
   type: "start_turn";
   requestId: string;
+  capabilitiesFingerprint?: string;
   conversationKey: string;
   prompt: string;
   cwd: string;
@@ -61,6 +62,14 @@ function validateStartTurn(
     if (typeof command[field] !== "string")
       throw new Error(`Expected start_turn.${field} to be a string`);
   }
+  if (
+    command.capabilitiesFingerprint !== undefined &&
+    typeof command.capabilitiesFingerprint !== "string"
+  ) {
+    throw new Error(
+      "Expected start_turn.capabilitiesFingerprint to be a string",
+    );
+  }
   const { tools, preapprovedTools, mcp } = command;
   if (!Array.isArray(tools) || tools.some((tool) => typeof tool !== "string"))
     throw new Error("Expected start_turn.tools to be an array of strings");
@@ -88,6 +97,7 @@ interface QueryConfiguration {
   mcpHeaders: string;
   tools: string;
   preapprovedTools: string;
+  capabilitiesFingerprint?: string;
   conversationKey: string;
   cwd: string;
   sourceRoot: string;
@@ -226,6 +236,7 @@ function restartRequired(
   // resume/continue only select the session when the query is created. Once a
   // conversation is live, the MessageChannel must stay attached to that query.
   return (
+    current.capabilitiesFingerprint !== next.capabilitiesFingerprint ||
     current.mcpUrl !== next.mcpUrl ||
     current.mcpHeaders !== next.mcpHeaders ||
     current.tools !== next.tools ||
@@ -434,6 +445,7 @@ export function createProtocol({
     }
     try {
       const configuration: QueryConfiguration = {
+        capabilitiesFingerprint: command.capabilitiesFingerprint,
         mcpUrl: command.mcp.url,
         mcpHeaders: JSON.stringify(
           Object.entries(command.mcp.headers).sort(([a], [b]) =>

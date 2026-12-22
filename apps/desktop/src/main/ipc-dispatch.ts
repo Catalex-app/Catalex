@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { BrowserWindow } from "electron";
 import { APP_PROTOCOL } from "../branding";
-import { FileAccess, filesystemCommand } from "./file-access";
+import { type FileAccess, filesystemCommand } from "./file-access";
 import type { NativeService, Reply } from "./service";
 import type {
   createWindowProjects,
@@ -126,6 +126,79 @@ export function createDesktopIpc({
   ): Promise<Reply> {
     const sender = projects.captureSender(win);
     const { senderId, reviewer } = sender;
+    const settings =
+      senderId === "settings" && windows.get("settings") === win && !reviewer;
+    if (command === "zotero_set_connector_settings" && !settings)
+      throw new Error("Zotero connector changes require Settings.");
+    if (command === "save_file_if_unchanged") {
+      const { projectRoot, filePath } = args;
+      if (reviewer && projectRoot !== reviewer.projectRoot)
+        throw new Error("Expected the registered Reviewer project.");
+      if (
+        typeof filePath !== "string" ||
+        !filePath ||
+        path.isAbsolute(filePath) ||
+        filePath.split(path.sep).includes("..")
+      )
+        throw new Error("Invalid project file path.");
+      const root = await files.check(projectRoot);
+      await files.check(
+        path.join(root, filePath),
+        reviewer?.projectRoot,
+        false,
+      );
+    }
+    if (command.startsWith("extensions_") && !settings) {
+      if (command === "extensions_list") {
+        const reply = await request(senderId, command, {});
+        if ("error" in reply) return reply;
+        const list =
+          reply.result as import("../renderer/lib/extensions/custom-types").ExtensionList;
+        const role = reviewer ? "reviewer" : "author";
+        const eligible = list.extensions.filter((ext) =>
+          ext.manifest?.roles.includes(role),
+        );
+        const ids = new Set(eligible.map((ext) => ext.id));
+        if (!reviewer) ids.add("zotero");
+        const sidebarOrder = {
+          author: [] as string[],
+          reviewer: [] as string[],
+        };
+        sidebarOrder[role] = list.sidebarOrder[role].filter((id) =>
+          ids.has(id),
+        );
+        return {
+          result: {
+            sidebarOrder,
+            extensions: eligible.map(
+              ({
+                id,
+                installRevision,
+                configRevision,
+                enabled,
+                manifest,
+                status,
+                trusted,
+              }) => ({
+                id,
+                installRevision,
+                configRevision,
+                enabled,
+                status,
+                trusted,
+                manifest: manifest && {
+                  ...manifest,
+                  mcp: undefined,
+                  settings: [],
+                },
+              }),
+            ),
+          },
+        };
+      }
+      if (command !== "extensions_invoke_sidebar_action")
+        throw new Error("Extension management requires Settings.");
+    }
     if (
       reviewer &&
       (command.startsWith("desktop:storage:") ||
@@ -158,7 +231,7 @@ export function createDesktopIpc({
         reviewer && action === "writeTextFile"
           ? reviewerDraftWriteRoot(reviewer, args.path)
           : undefined;
-      const access = draftRoot ? new FileAccess() : files;
+      const access = draftRoot ? files.forDraft() : files;
       if (draftRoot) await access.grant(draftRoot);
       return {
         result: await filesystemCommand(

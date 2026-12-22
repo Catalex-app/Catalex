@@ -3,6 +3,7 @@ import { SettingsSwitch } from "@/components/settings/settings-switch";
 import { Hint } from "@/components/ui/tooltip";
 import { useCollapsedSidebarBody } from "@/hooks/use-collapsed-sidebar-body";
 import {
+  useCallback,
   useEffect,
   useMemo,
   useLayoutEffect,
@@ -14,11 +15,38 @@ import {
 } from "react";
 import { Slot } from "radix-ui";
 import {
+  BotMessageSquareIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  FolderIcon,
+  HistoryIcon,
+  ListChecksIcon,
+  ListIcon,
+  MessageSquareTextIcon,
   type LucideIcon,
 } from "lucide-react";
+import type { ProjectRole } from "../../../project-role";
 import { cn } from "@/lib/utils";
+
+/** Single source of truth for built-in core sidebar section labels and icons. */
+export const CORE_SIDEBAR_SECTIONS = {
+  sessions: { title: "Sessions", Icon: HistoryIcon },
+  review: { title: "Review", Icon: ListChecksIcon },
+  files: { title: "Files", Icon: FolderIcon },
+  outline: { title: "Outline", Icon: ListIcon },
+  "system-prompts": { title: "System Prompts", Icon: BotMessageSquareIcon },
+  "comment-visibility": { title: "Comments", Icon: MessageSquareTextIcon },
+} as const satisfies Record<string, { title: string; Icon: LucideIcon }>;
+
+export type CoreSidebarSectionKey = keyof typeof CORE_SIDEBAR_SECTIONS;
+
+export const CORE_SIDEBAR_ORDER: Record<
+  ProjectRole,
+  readonly CoreSidebarSectionKey[]
+> = {
+  author: ["files", "outline", "system-prompts", "comment-visibility"],
+  reviewer: ["review", "files", "outline", "comment-visibility"],
+};
 
 // 16px to the parent glyph plus 6px so a nested row's highlight clears the guide.
 const SIDEBAR_TREE_INDENT = 22;
@@ -417,14 +445,14 @@ export function sidebarSections(
     { key: "sessions", suppressed: !sessions, defaultBodyHeight: 0 },
     { key: "files", suppressed: false, defaultBodyHeight: 220 },
     { key: "outline", suppressed: false, defaultBodyHeight: 180 },
+    ...(artisan
+      ? []
+      : [{ key: "system-prompts", suppressed: false, defaultBodyHeight: 72 }]),
     ...optional.map(({ key, defaultBodyHeight }) => ({
       key,
       defaultBodyHeight,
       suppressed: sessions,
     })),
-    ...(artisan
-      ? []
-      : [{ key: "system-prompts", suppressed: false, defaultBodyHeight: 72 }]),
   ].map((section) => ({
     ...section,
     collapseKey:
@@ -599,6 +627,8 @@ export function useBottomSectionResize(
   initialHeight: number,
   getBounds?: () => { min?: number; max?: number },
   onResizingChange?: (active: boolean) => void,
+  canResize = true,
+  allocatedHeight?: number,
 ) {
   const [height, setRawHeight] = useState(() =>
     clampSectionHeight(initialHeight),
@@ -608,11 +638,20 @@ export function useBottomSectionResize(
     setRawHeight(clampSectionHeight(value, bounds?.max, bounds?.min));
   }
   const start = useSectionDrag(
-    () => true,
+    () => canResize,
     (_, value) => setHeight(value),
     onResizingChange,
   );
-  return { height, setHeight, startResize: start("panel", height) };
+  return {
+    height,
+    setHeight,
+    startResize: start(
+      "panel",
+      allocatedHeight === undefined
+        ? height
+        : Math.max(0, allocatedHeight - SIDEBAR_SECTION_HEADER_HEIGHT),
+    ),
+  };
 }
 
 export function useKeyedSidebarSections(
@@ -620,7 +659,7 @@ export function useKeyedSidebarSections(
   sessions: boolean,
   artisan: boolean,
 ) {
-  const { ref, height } = useSidebarStackHeight();
+  const { ref, height, comments } = useSidebarStackHeight();
   const sections = useMemo(
     () => sidebarSections(optional, sessions, artisan),
     [optional, sessions, artisan],
@@ -675,6 +714,8 @@ export function useKeyedSidebarSections(
   );
   return {
     ref,
+    comments,
+    stackClassName: sidebarStackClassName(height, layout.heights),
     ...layout,
     transitionDuration: isSectionResizing
       ? "0ms"
@@ -702,6 +743,7 @@ export function allocateSidebarSectionHeights(
   stackHeight: number,
   primaryKey: string | null,
   requestedHeights: Record<string, number>,
+  allowStackScroll = true,
 ): Record<string, number> {
   const baseHeights = { ...requestedHeights };
   if (
@@ -727,35 +769,75 @@ export function allocateSidebarSectionHeights(
     if (deficit > 0 && flexibleHeight > 0) {
       const fraction = Math.min(1, deficit / flexibleHeight);
       for (const key of Object.keys(baseHeights)) {
-        if (key !== primaryKey)
-          baseHeights[key] -=
-            Math.max(0, baseHeights[key] - SIDEBAR_SECTION_HEADER_HEIGHT) *
-            fraction;
+        if (
+          key === primaryKey ||
+          baseHeights[key] <= SIDEBAR_SECTION_HEADER_HEIGHT
+        )
+          continue;
+        // With many extensions even the headers may exceed the viewport.
+        // Leave one 28px row per open panel and let the stack scroll.
+        const body = baseHeights[key] - SIDEBAR_SECTION_HEADER_HEIGHT;
+        baseHeights[key] =
+          SIDEBAR_SECTION_HEADER_HEIGHT +
+          Math.max(allowStackScroll ? 28 : 0, body * (1 - fraction));
       }
     }
     const remainingUsedHeight = Object.entries(baseHeights).reduce(
       (sum, [key, value]) => (key === primaryKey ? sum : sum + value),
       0,
     );
-    baseHeights[primaryKey] = Math.max(0, stackHeight - remainingUsedHeight);
+    baseHeights[primaryKey] = Math.max(
+      allowStackScroll ? primaryMinimum : 0,
+      stackHeight - remainingUsedHeight,
+    );
   }
 
   return baseHeights;
 }
 
-export function useSidebarStackHeight() {
-  const ref = useRef<HTMLDivElement>(null);
+// Use the targets so a transition alone never flashes a scrollbar.
+export function sidebarStackClassName(height: number, heights: BodyHeights) {
+  const total = Object.values(heights).reduce((sum, value) => sum + value, 0);
+  return cn(
+    "flex min-h-0 flex-1 flex-col",
+    height > 0 && total > height + 0.5
+      ? "app-scrollbar overflow-y-auto overflow-x-hidden"
+      : "overflow-hidden",
+  );
+}
+
+function useMeasuredHeight() {
   const [height, setHeight] = useState(0);
-  useLayoutEffect(() => {
-    const stack = ref.current;
-    if (!stack) return;
-    const update = () => setHeight(stack.clientHeight);
+  const ref = useCallback((element: HTMLDivElement | null) => {
+    if (!element) return;
+    const update = () => setHeight(element.clientHeight);
     update();
     const observer = new ResizeObserver(update);
-    observer.observe(stack);
+    observer.observe(element);
     return () => observer.disconnect();
   }, []);
   return { ref, height };
+}
+
+// Reserve the final natural height once. Measuring an animating frame would
+// restart the other panels' transitions on every frame.
+export function useSidebarStackHeight(hasComments = true) {
+  const stack = useMeasuredHeight();
+  const body = useMeasuredHeight();
+  const [collapsed, setCollapsed] = useState(true);
+  const commentsHeight = hasComments
+    ? SIDEBAR_SECTION_HEADER_HEIGHT + 1 + (collapsed ? 0 : body.height)
+    : 0;
+  return {
+    ref: stack.ref,
+    height: Math.max(0, stack.height - commentsHeight),
+    comments: {
+      bodyRef: body.ref,
+      height: commentsHeight,
+      collapsed,
+      onToggle: () => setCollapsed((value) => !value),
+    },
+  };
 }
 
 /** Sized section shared by both workspace sidebars. */

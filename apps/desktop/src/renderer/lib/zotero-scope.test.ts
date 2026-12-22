@@ -252,6 +252,9 @@ describe("zotero-scope helpers", () => {
       localEndpoint: "http://127.0.0.1:23119/api",
       bbtEndpoint: "http://127.0.0.1:23119/better-bibtex/json-rpc",
       webEndpoint: "https://api.zotero.org",
+      mcpEnabled: true,
+      availableTools: [],
+      enabledTools: [],
     };
     const localWithBbt = {
       ...baseStatus,
@@ -328,7 +331,7 @@ describe("zotero-scope helpers", () => {
       kind: "local_error",
       sourceLabel: "Not connected",
       compactLabel: "Offline",
-      sidebarHint: null,
+      sidebarTooltip: "Retry the connection.",
       showWebApiKeyButton: false,
     });
     expect(
@@ -337,7 +340,7 @@ describe("zotero-scope helpers", () => {
       kind: "loading",
       overviewLabel: "Checking…",
       compactLabel: "Checking…",
-      sidebarHint: null,
+      sidebarTooltip: "Checking Zotero connection…",
       showWebApiKeyButton: false,
     });
     for (const [status, sourceLabel, compactLabel] of [
@@ -350,14 +353,14 @@ describe("zotero-scope helpers", () => {
       ).toMatchObject({
         kind: "connected",
         sourceLabel,
+        sidebarTooltip: sourceLabel,
         compactLabel,
-        sidebarHint: null,
         settingsHint: null,
         showWebApiKeyButton: false,
       });
     }
     for (const webEnabled of [true, false]) {
-      for (const [probe, kind, compactLabel, sidebarHint] of [
+      for (const [probe, kind, compactLabel, sidebarTooltip] of [
         [disconnected, "local_not_running", "Offline", "Is Zotero open?"],
         [
           { ...disconnected, localPort: 1234 },
@@ -365,25 +368,32 @@ describe("zotero-scope helpers", () => {
           "Offline",
           "Is Zotero open? (port 1234)",
         ],
-        [localApiDisabled, "local_api_disabled", "API disabled", null],
+        [
+          localApiDisabled,
+          "local_api_disabled",
+          "API disabled",
+          "Enable Local API in Zotero Settings → Advanced.",
+        ],
         [
           { ...disconnected, localStatus: "available" },
           "local_error",
           "Offline",
-          null,
+          "Check the local connection and retry.",
         ],
         [
           { ...disconnected, localEnabled: false },
           webEnabled ? "web_unconfigured" : "disabled_all",
           webEnabled ? "Offline" : "Disabled",
-          null,
+          webEnabled
+            ? "Add a Web API key or enable Local API."
+            : "Enable a connector in Catalex Settings → Zotero.",
         ],
       ] as const) {
         const state = formatZoteroConnectionState({ ...probe, webEnabled });
         expect(state).toMatchObject({
           kind,
           compactLabel,
-          sidebarHint,
+          sidebarTooltip,
           showWebApiKeyButton: webEnabled,
         });
         expect(state.settingsHint?.includes("Web API")).toBe(webEnabled);
@@ -392,7 +402,10 @@ describe("zotero-scope helpers", () => {
     }
     expect(
       formatZoteroConnectionState({ ...disconnected, extensionEnabled: false }),
-    ).toMatchObject({ sidebarHint: null, showWebApiKeyButton: false });
+    ).toMatchObject({
+      sidebarTooltip: "Enable a connector in Catalex Settings → Zotero.",
+      showWebApiKeyButton: false,
+    });
 
     expect(
       formatZoteroSyncToast("references.bib", {

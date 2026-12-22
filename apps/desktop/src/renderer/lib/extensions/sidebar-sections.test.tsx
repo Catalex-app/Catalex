@@ -6,7 +6,9 @@ import {
 } from "../../../builtin-extensions";
 import {
   orderSidebarExtensions,
+  customSidebarContent,
   customSidebarSections,
+  mergeSidebarOrder,
 } from "./sidebar-sections";
 import type { InstalledExtensionSummary } from "./custom-types";
 
@@ -41,6 +43,8 @@ it("isolates roles and never lets custom IDs shadow core panel keys", () => {
     },
     sourcePathHint: "",
     trustedDigest: "a",
+    installRevision: "first",
+    configRevision: 0,
     installedDigest: "a",
     trustedMcpSignature: null,
     installedAt: "",
@@ -49,6 +53,46 @@ it("isolates roles and never lets custom IDs shadow core panel keys", () => {
     discoveredTools: [],
     error: null,
   };
+  const another = { ...entry, id: "second" };
+  const shared: InstalledExtensionSummary = {
+    ...entry,
+    id: "shared",
+    manifest: { ...entry.manifest!, roles: ["welcome", "author", "reviewer"] },
+  };
+  const welcome: InstalledExtensionSummary = {
+    ...entry,
+    id: "home",
+    manifest: { ...entry.manifest!, roles: ["welcome"] },
+  };
+  const aa = { ...shared, id: "aa", enabled: false };
+  const bb = { ...shared, id: "bb" };
+  const saved = mergeSidebarOrder([aa, bb], "author", [], ["bb", "zotero"]);
+  expect(saved).toEqual(["bb", "aa", "zotero"]);
+  aa.enabled = true;
+  expect(
+    orderSidebarExtensions(
+      [{ key: "zotero" }, ...customSidebarSections([aa, bb], "author")],
+      saved,
+    ).map((s) => s.key),
+  ).toEqual(["ext:bb", "ext:aa", "zotero"]);
+  const installed = [entry, welcome, shared];
+  const author = customSidebarSections(installed, "author");
+  const reviewer = customSidebarSections(installed, "reviewer");
+  expect(
+    orderSidebarExtensions(
+      [{ key: "zotero" }, ...author],
+      ["home", "shared", "zotero"],
+    ).map((s) => s.key),
+  ).toEqual(["ext:shared", "zotero"]);
+  expect(
+    orderSidebarExtensions(reviewer, ["shared", "home", "outline"]).map(
+      (s) => s.key,
+    ),
+  ).toEqual(["ext:shared", "ext:outline"]);
+  const single = customSidebarContent([entry], "reviewer");
+  const both = customSidebarContent([another, entry], "reviewer");
+  expect(single[0].Content).toBe(both[1].Content);
+  expect(single[0].key).toBe(both[1].key);
   expect(customSidebarSections([entry], "author")).toEqual([]);
   expect(customSidebarSections([entry], "reviewer")).toMatchObject([
     { key: "ext:outline", title: "Review notes", defaultBodyHeight: 130 },

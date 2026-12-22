@@ -36,6 +36,8 @@ const icons = {
   layers: LayersIcon,
   folder: FolderIcon,
 };
+export type ExtensionRole = "welcome" | "author" | "reviewer";
+
 export function resolveExtensionIcon(icon?: string) {
   return icon && Object.prototype.hasOwnProperty.call(icons, icon)
     ? icons[icon as keyof typeof icons]
@@ -70,7 +72,7 @@ export interface ExtensionManifest {
   version: string;
   description: string;
   icon?: keyof typeof icons;
-  roles: ProjectRole[];
+  roles: ExtensionRole[];
   settings: SettingFieldDef[];
   sidebar?: { title?: string; defaultHeight: number; items: SidebarItem[] };
   mcp?: {
@@ -90,6 +92,8 @@ export interface DiscoveredTool {
 export interface InstalledExtensionSummary {
   id: string;
   enabled: boolean;
+  installRevision: string;
+  configRevision: number;
   installedDigest: string;
   trustedDigest: string;
   trustedMcpSignature: string | null;
@@ -134,6 +138,11 @@ export interface DraftPreview {
     }[];
   };
   isUpdate: boolean;
+  resetsAgentTools: boolean;
+  retainedSecretKeys: string[];
+  removedSecretKeys: string[];
+  expectedPreviousRevision: string | null;
+  baselineTampered: boolean;
 }
 
 export function isActiveExtension(
@@ -175,6 +184,7 @@ export interface SidebarActionResult {
   status?: string;
   text?: string;
   items?: SidebarActionResultItem[];
+  totalItems?: number;
 }
 
 export function isSafeHttpsUrl(value: unknown): value is string {
@@ -199,29 +209,43 @@ function boundedString(value: unknown, limit: number) {
     .join("");
 }
 
+const SIDEBAR_MAX_ITEMS = 50;
+
 export function parseSidebarActionResult(raw: unknown): SidebarActionResult {
   const result: SidebarActionResult = {};
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     const { status, text, items } = raw as Record<string, unknown>;
     result.status = boundedString(status, 120);
-    result.text = boundedString(text, 1000);
+    if (typeof text === "string" && text.trim()) {
+      result.text = boundedString(text, 1000);
+      if (result.text !== text) result.text += "…";
+    }
     if (Array.isArray(items)) {
       result.items = [];
-      for (const item of items.slice(0, 20)) {
+      let total = 0;
+      for (const item of items) {
         if (!item || typeof item !== "object" || Array.isArray(item)) continue;
         const title = boundedString(item.title, 120);
         if (!title?.trim()) continue;
+        total++;
+        if (total > SIDEBAR_MAX_ITEMS) continue;
         result.items.push({
           title,
           subtitle: boundedString(item.subtitle, 200),
           badge: boundedString(item.badge, 32),
-          copyText: boundedString(item.copyText, 4096),
+          copyText:
+            typeof item.copyText === "string" && item.copyText.length > 0
+              ? item.copyText
+              : undefined,
           url:
-            isSafeHttpsUrl(item.url) && item.url.length <= 4096
+            isSafeHttpsUrl(item.url) &&
+            item.url.length <= 4096 &&
+            Array.from(item.url).length <= 2048
               ? item.url
               : undefined,
         });
       }
+      if (total > SIDEBAR_MAX_ITEMS) result.totalItems = total;
     }
   }
   if (!result.status?.trim() && !result.text?.trim() && !result.items?.length)

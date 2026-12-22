@@ -39,6 +39,6 @@
     "command": "node",
     "args": ["${extensionDir}/server.mjs"],
     "env": { "NOTES_COLLECTION": "${setting:collection}" },
-    "promptRule": "Use list_notes to find sample paper notes by topic."
+    "promptRule": "Use the Paper Notes MCP tools to find sample paper notes by topic."
   }
 }

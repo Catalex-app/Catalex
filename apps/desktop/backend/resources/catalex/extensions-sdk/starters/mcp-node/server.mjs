@@ -60,7 +60,13 @@ function handle({ method, params }) {
       const items = notes.filter(({ title, subtitle }) =>
         [title, subtitle].some((field) => field.toLowerCase().includes(query)),
       );
-      const status = `${process.env.NOTES_COLLECTION || "Reading list"} · ${items.length} found`;
+      const count = ` · ${items.length} found`;
+      const collection = Array.from(
+        process.env.NOTES_COLLECTION || "Reading list",
+      )
+        .slice(0, 120 - count.length)
+        .join("");
+      const status = collection + count;
       const structuredContent = { status, items };
       return {
         result: {

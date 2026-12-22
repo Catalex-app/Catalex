@@ -836,6 +836,7 @@ struct ClaudeAgentTurnRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     permission_mode: Option<&'static str>,
     system_prompt: String,
+    capabilities_fingerprint: &'a str,
     tools: Vec<&'a str>,
     preapproved_tools: Vec<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1063,6 +1064,7 @@ async fn send_claude_agent_turn(
         effort,
         permission_mode: permission.unwrap_or_default().sdk_mode(),
         system_prompt: plan.session_prompt(crate::agent_prompt::Provider::Claude),
+        capabilities_fingerprint: plan.fingerprint(),
         tools: plan.tool_names(),
         preapproved_tools: plan.preapproved_tool_names(),
         resume_session_id,
@@ -2343,6 +2345,7 @@ mod tests {
             effort: Some("medium".to_string()),
             permission_mode: ClaudePermission::Cli.sdk_mode(),
             system_prompt: claude_system_prompt().to_string(),
+            capabilities_fingerprint: "catalog",
             tools: vec!["read_pdf", "ask_user"],
             preapproved_tools: vec!["read_pdf"],
             resume_session_id: Some("session-1".to_string()),

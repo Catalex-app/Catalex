@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  CORE_SIDEBAR_ORDER,
   allocateSidebarSectionHeights,
   ensureOpenSection,
   getDefaultOpenedSectionHeight,
   sidebarLayout,
+  sidebarStackClassName,
   sidebarSections,
   toggleSidebarSection,
 } from "./sidebar-layout";
@@ -18,6 +20,16 @@ const sections = sidebarSections(optional, false, false);
 const expanded = { first: false, second: false, "system-prompts": false };
 
 describe("keyed sidebar layout", () => {
+  it("keeps the resizable Author sections in core order", () => {
+    expect(
+      sidebarSections([], false, false)
+        .filter((s) => !s.suppressed)
+        .map((s) => s.key),
+    ).toEqual(
+      CORE_SIDEBAR_ORDER.author.filter((key) => key !== "comment-visibility"),
+    );
+  });
+
   it("clamps opening heights and preserves the primary reserve in a short stack", () => {
     expect(getDefaultOpenedSectionHeight(95, 3)).toBe(56);
     expect(getDefaultOpenedSectionHeight(600, 2)).toBe(268);
@@ -40,6 +52,28 @@ describe("keyed sidebar layout", () => {
       second: 60,
       "system-prompts": 60,
     });
+  });
+
+  it("keeps headers and open rows reachable when the stack has to scroll", () => {
+    const heights = sidebarLayout(sections, expanded, {}, 140).heights;
+    expect(sidebarStackClassName(140, heights)).toContain("overflow-y-auto");
+    expect(sidebarStackClassName(336, heights)).toContain("overflow-hidden");
+    expect(heights).toEqual({
+      sessions: 0,
+      files: 96,
+      outline: 60,
+      "system-prompts": 60,
+      first: 60,
+      second: 60,
+    });
+    expect(
+      allocateSidebarSectionHeights(
+        120,
+        "review",
+        { review: 220, outline: 100 },
+        false,
+      ),
+    ).toEqual({ review: 88, outline: 32 });
   });
 
   it("squeezes only body space proportionally, keeping hidden slots at zero", () => {
@@ -67,7 +101,12 @@ describe("keyed sidebar layout", () => {
       outline: 104,
     });
     const trimmed = sidebarLayout(sections, expanded, resized, 480).trim();
-    expect(trimmed).toEqual({ outline: 56, first: 56, second: 72 });
+    expect(trimmed).toEqual({
+      outline: 56,
+      "system-prompts": 56,
+      first: 56,
+      second: 88,
+    });
     expect(sidebarLayout(sections, expanded, trimmed, 480).heights.files).toBe(
       96,
     );

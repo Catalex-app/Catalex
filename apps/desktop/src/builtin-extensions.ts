@@ -1,5 +1,5 @@
 export type BuiltinExtensionId = "zotero" | "spelling";
-export type BuiltinExtensionRole = "author" | "reviewer";
+export type BuiltinExtensionRole = "welcome" | "author" | "reviewer";
 
 export interface BuiltinExtensionMeta {
   id: BuiltinExtensionId;

@@ -33,6 +33,9 @@ fn disconnected_errors_respect_connector_settings() {
         local_endpoint: String::new(),
         bbt_endpoint: String::new(),
         web_endpoint: String::new(),
+        mcp_enabled: true,
+        available_tools: available_agent_tools(),
+        enabled_tools: TOOLS.iter().map(|t| t.name.to_string()).collect(),
     };
     let offline = "Zotero is not connected. Is Zotero Desktop open?";
     let disabled = "Zotero Local API is disabled. Enable it in Zotero Settings -> Advanced.";
@@ -2106,6 +2109,105 @@ async fn workspace_mcp_zotero_tools_execute_scope_details_and_dynamic_toggle() -
         assert!(on_names.contains(&tool_name), "missing {tool_name}");
     }
 
+    // Per-tool and overall Agent Tools (MCP) switches gate live WorkspaceMcp and revoke approvals.
+    drop(_turn);
+    let _turn = mcp.begin_turn(project_root.clone(), None)?;
+    let prev_caps = mcp.live_capabilities();
+    assert!(mcp.allows_live_auto_approval(&prev_caps, "zotero_get_item"));
+    assert!(mcp.allows_live_auto_approval(&prev_caps, "zotero_search"));
+    let narrowed = service
+        .zotero
+        .set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                enabled_tools: Some(vec!["zotero_browse".into(), "zotero_search".into()]),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(narrowed.enabled_tools, vec!["zotero_browse", "zotero_search"]);
+    assert!(!mcp.allows_live_auto_approval(&prev_caps, "zotero_get_item"));
+    assert!(mcp.allows_live_auto_approval(&prev_caps, "zotero_search"));
+    for enabled in [true, false] {
+        service.zotero.set_connector_settings(&service, ZoteroConnectorSettingsPatch {
+            tool_toggle: Some(ZoteroToolToggle { name: "zotero_get_item".into(), enabled }),
+            ..Default::default()
+        }).await?;
+        assert!(!mcp.allows_live_auto_approval(&prev_caps, "zotero_get_item"));
+        assert!(mcp.allows_live_auto_approval(&prev_caps, "zotero_search"));
+    }
+    let live_narrow = mcp.live_capabilities();
+    assert!(live_narrow.tool_names().contains(&"zotero_browse"));
+    assert!(live_narrow.tool_names().contains(&"zotero_search"));
+    assert!(!live_narrow.tool_names().contains(&"zotero_get_item"));
+    let denied_item = crate::workspace_mcp::tests::rpc_json(
+        &mcp,
+        "tools/call",
+        json!({ "name": "zotero_get_item", "arguments": { "items": [] } }),
+    )
+    .await?;
+    assert_eq!(
+        denied_item["result"]["isError"], true,
+        "expected unknown/disabled tool error: {denied_item}"
+    );
+    assert!(
+        denied_item["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("unknown_tool")),
+        "expected unknown_tool message: {denied_item}"
+    );
+
+    // Turning Expose tools to agents off removes all Zotero tools and prompt guidance while preserving selections.
+    let mcp_off = service
+        .zotero
+        .set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                mcp_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert!(!mcp_off.mcp_enabled);
+    assert_eq!(mcp_off.enabled_tools, vec!["zotero_browse", "zotero_search"]);
+    assert!(!mcp.live_capabilities().tool_names().contains(&"zotero_search"));
+    assert!(!mcp
+        .live_capabilities()
+        .session_prompt(crate::agent_prompt::Provider::Claude)
+        .contains("zotero_search"));
+
+    // Unknown tool names are rejected cleanly without mutating saved tools.
+    assert!(service
+        .zotero
+        .set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                enabled_tools: Some(vec!["not_a_real_tool".into()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .is_err());
+
+    // Restore all Zotero agent tools for the remaining live execution assertions.
+    let restored = service
+        .zotero
+        .set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                mcp_enabled: Some(true),
+                enabled_tools: Some(vec![
+                    "zotero_browse".into(),
+                    "zotero_search".into(),
+                    "zotero_get_item".into(),
+                ]),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert!(restored.mcp_enabled);
+    assert_eq!(restored.enabled_tools.len(), 3);
+
     // 3. zotero_browse returns status, projectScope, libraries, collections, tags.
     let browse_reply = crate::workspace_mcp::tests::rpc_json(
         &mcp,
@@ -2253,6 +2355,30 @@ async fn workspace_mcp_zotero_tools_execute_scope_details_and_dynamic_toggle() -
 }
 
 #[tokio::test]
+async fn concurrent_tool_toggles_preserve_both_selections_on_disk() -> TestResult {
+    let temp = TempDir::new()?;
+    let service = make_test_service(&temp, String::new(), String::new(), String::new());
+    let disable = |name: &str| {
+        service.zotero.set_connector_settings(
+            &service,
+            ZoteroConnectorSettingsPatch {
+                local_enabled: Some(false),
+                tool_toggle: Some(ZoteroToolToggle {
+                    name: name.into(),
+                    enabled: false,
+                }),
+                ..Default::default()
+            },
+        )
+    };
+    tokio::try_join!(disable("zotero_search"), disable("zotero_get_item"))?;
+    assert!(disable("unknown").await.is_err());
+    let saved = service.zotero.read_global_config_checked()?;
+    assert_eq!(saved.effective_enabled_tools(), ["zotero_browse"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn cached_policy_refreshes_on_commits_and_revokes_only_affected_projects() -> TestResult {
     use crate::workspace_mcp::tests::{policy_fixture, set_extension_enabled};
     let temp = TempDir::new()?;
@@ -2267,6 +2393,16 @@ async fn cached_policy_refreshes_on_commits_and_revokes_only_affected_projects()
     let plan = mcp.live_capabilities();
     let _turn = mcp.begin_turn(root.to_string(), None)?;
     let name = "zotero_search";
+    assert!(mcp.allows_live_auto_approval(&plan, name));
+    let item = "zotero_get_item";
+    let mut config = service.zotero.read_global_config();
+    config.enabled_tools = Some(vec![name.into()]);
+    service.zotero.write_global_config(&config)?;
+    assert!(!mcp.allows_live_auto_approval(&plan, item));
+    assert!(mcp.allows_live_auto_approval(&plan, name));
+    config.enabled_tools = None;
+    service.zotero.write_global_config(&config)?;
+    assert!(!mcp.allows_live_auto_approval(&plan, item));
     assert!(mcp.allows_live_auto_approval(&plan, name));
     // An external file change alone must not cause reads on every call.
     let path = ZoteroService::project_config_path(&service, &root)?;

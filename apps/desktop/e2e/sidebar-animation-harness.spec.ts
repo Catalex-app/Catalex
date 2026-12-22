@@ -474,6 +474,11 @@ test("sidebar sections align their rows and keep header actions separate", async
       folders: ["chapters"],
     });
   });
+  await expect(
+    sidebar.locator(
+      '[data-sidebar-section="system-prompts"] + [data-sidebar-section="comment-visibility"] + [data-sidebar-section="zotero"]',
+    ),
+  ).toBeVisible();
   for (const section of ["system-prompts", "comment-visibility", "zotero"]) {
     const toggle = sidebar.locator(`[data-sidebar-toggle="${section}"]`);
     if ((await toggle.getAttribute("aria-expanded")) === "false")
@@ -633,8 +638,15 @@ test("sidebar sections align their rows and keep header actions separate", async
     }
   }
 
-  // At the narrow width, the offline hint must fit inside the existing fourth row.
+  // At the narrow width, the offline row stays single-line and shows "Is Zotero open?" in its tooltip.
   const source = sidebar.locator("[data-zotero-connection-row]");
+  const sourceLabel = source.locator("[data-zotero-source-label]");
+  await expect(sourceLabel).toHaveJSProperty("tabIndex", 0);
+  await sourceLabel.focus();
+  await expect(sourceLabel).toBeFocused();
+  await expect(page.getByRole("tooltip")).toBeVisible();
+  await sourceLabel.blur();
+  const onlineHeight = (await source.boundingBox())!.height;
   await expect(source).not.toContainText("Is Zotero open?");
   await page.evaluate(async () => {
     const zoteroModule = "/src/renderer/stores/zotero-store.ts";
@@ -651,10 +663,11 @@ test("sidebar sections align their rows and keep header actions separate", async
       },
     });
   });
-  await expect(
-    source.getByText("Is Zotero open?", { exact: true }),
-  ).toBeVisible();
+  await expect(source).toContainText("Source · Offline");
+  await expect(source).not.toContainText("Is Zotero open?");
   await settleSidebar(sidebar);
+  const offlineHeight = (await source.boundingBox())!.height;
+  expect(Math.abs(offlineHeight - onlineHeight)).toBeLessThanOrEqual(1);
   const zotero = sidebar.locator('[data-sidebar-section="zotero"]');
   await expect(zotero.locator("[data-sidebar-row]")).toHaveCount(4);
   expect(
@@ -662,6 +675,10 @@ test("sidebar sections align their rows and keep header actions separate", async
       .locator(".app-scrollbar")
       .evaluate((element) => element.scrollHeight - element.clientHeight),
   ).toBeLessThanOrEqual(1);
+  await sourceLabel.hover();
+  await expect(
+    page.getByRole("tooltip", { name: "Is Zotero open?" }),
+  ).toBeVisible();
   await saveEvidence(sidebar, "test-results/sidebar-zotero-offline.png");
 });
 

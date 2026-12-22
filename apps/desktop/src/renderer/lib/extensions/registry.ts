@@ -132,6 +132,19 @@ const zoteroSearchEntries = [
       "Connection",
     ],
   },
+  {
+    id: "zotero-mcp",
+    label: "Agent Tools (MCP)",
+    searchText: [
+      "Zotero",
+      "Agent Tools",
+      "MCP",
+      "Expose tools to agents",
+      "zotero_browse",
+      "zotero_search",
+      "zotero_get_item",
+    ],
+  },
 ];
 
 function globalStatus(enabled: boolean | undefined): GlobalStatus {

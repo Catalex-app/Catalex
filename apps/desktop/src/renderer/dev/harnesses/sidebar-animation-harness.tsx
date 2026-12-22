@@ -10,6 +10,7 @@ type SidebarSectionId =
   | "files"
   | "sessions"
   | "outline"
+  | "comment-visibility"
   | "zotero"
   | "environment";
 
@@ -307,6 +308,7 @@ export function SidebarAnimationHarness() {
         return;
       }
 
+      const expanded = toggle.getAttribute("aria-expanded") === "true";
       toggle.click();
       const collapseFrames = await captureTransitionFrames(
         root,
@@ -316,7 +318,7 @@ export function SidebarAnimationHarness() {
       );
       checks.push(
         analyzeTransition(
-          `${mode}:${section}:collapse`,
+          `${mode}:${section}:${expanded ? "collapse" : "expand"}`,
           mode,
           section,
           collapseFrames,
@@ -332,7 +334,7 @@ export function SidebarAnimationHarness() {
       );
       checks.push(
         analyzeTransition(
-          `${mode}:${section}:expand`,
+          `${mode}:${section}:${expanded ? "expand" : "collapse"}`,
           mode,
           section,
           expandFrames,
@@ -341,6 +343,11 @@ export function SidebarAnimationHarness() {
     };
 
     await runCase("files", "files", '[data-sidebar-toggle="files"]');
+    await runCase(
+      "files",
+      "comment-visibility",
+      '[data-sidebar-toggle="comment-visibility"]',
+    );
     await runCase("sessions", "sessions", '[data-sidebar-toggle="sessions"]');
 
     const nextReport: HarnessReport = {

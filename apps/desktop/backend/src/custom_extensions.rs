@@ -1,9 +1,11 @@
 //! App-scoped extension registry. Drafts are data only. No code is run here.
-use crate::extension_mcp::{discover_tools, ExtensionMcpSupervisor, Launch, Session};
+use crate::extension_mcp::{
+    blocking, discover_tools, validate_cached, ExtensionMcpSupervisor, Launch, Session,
+};
 use crate::{
     extension_manifest::{
-        mcp_signature, validate_extension_id, ExtensionManifest, SidebarAction, SidebarItem,
-        ValidationDiagnostic,
+        mcp_signature, validate_extension_id, ExtensionManifest, ExtensionRole, SidebarAction,
+        SidebarItem, ValidationDiagnostic,
     },
     extensions::ExtensionPolicy,
     host::ServiceContext,
@@ -98,11 +100,18 @@ fn open_file(path: &Path) -> Result<fs::File, String> {
 }
 
 fn read_json_checked<T: DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+    read_json(path, true)
+}
+fn read_json<T: DeserializeOwned + Default>(path: &Path, bounded: bool) -> Result<T, String> {
     if !file_exists(path)? {
         return Ok(T::default());
     }
     // Never include deserializer input (potentially a secret) in an RPC error.
-    serde_json::from_reader(io::BufReader::new(open_file(path)?)).map_err(|e| {
+    let file = open_file(path)?;
+    if bounded && file.metadata().map_err(problem)?.len() > 65536 {
+        return Err("Extension settings file exceeds 64 KiB.".into());
+    }
+    serde_json::from_reader(io::BufReader::new(file)).map_err(|e| {
         format!(
             "Cannot read {} at line {}, column {}.",
             path.display(),
@@ -122,8 +131,11 @@ fn new_file(path: &Path, executable: bool) -> Result<fs::File, String> {
     opts.open(path).map_err(problem)
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
+fn write_json(path: &Path, value: &impl Serialize, bounded: bool) -> Result<(), String> {
     file_exists(path)?;
+    if bounded && serde_json::to_vec(value).map_err(|e| e.to_string())?.len() > 65536 {
+        return Err("Extension settings file exceeds 64 KiB.".into());
+    }
     let tmp = path.with_extension(format!("json.tmp.{}", Uuid::new_v4()));
     let mut file = new_file(&tmp, false)?;
     let result = (|| {
@@ -144,8 +156,12 @@ pub fn project_extension_data_path(
     id: &str,
 ) -> Result<PathBuf, String> {
     validate_extension_id(id)?;
+    metadata(&service.data_dir.join("projects"))?;
     let paths = resolve_project_storage(service, project_root)?;
     let root = directory(&paths.data_dir)?;
+    if !root.starts_with(directory(&service.data_dir)?) {
+        return Err("Invalid project storage root.".into());
+    }
     let path = child_dir(&root, "extensions")?.join(format!("{id}.json"));
     file_exists(&path)?;
     Ok(path)
@@ -183,7 +199,12 @@ fn collect(dir: &Path, draft: bool) -> Result<Files, String> {
             if name.contains(['\\', ':']) || name.chars().any(char::is_control) {
                 return Err("Invalid file name.".into());
             }
-            if draft && matches!(name.as_str(), ".git" | ".DS_Store" | "Thumbs.db") {
+            if !draft && m.is_dir() && matches!(name.as_str(), ".DS_Store" | "Thumbs.db") {
+                return Err("Invalid metadata directory in installed extension.".into());
+            }
+            if (draft && name == ".git")
+                || (m.is_file() && matches!(name.as_str(), ".DS_Store" | "Thumbs.db"))
+            {
                 continue;
             }
             if !path.canonicalize().map_err(problem)?.starts_with(&root) {
@@ -260,6 +281,13 @@ fn parse(files: &Files) -> Result<ExtensionManifest, Vec<ValidationDiagnostic>> 
                 .filter(|s| *s != ".")
                 .collect::<Vec<_>>()
                 .join("/");
+            #[cfg(unix)]
+            if files.get(&path).is_some_and(|file| !file.executable) {
+                errors.push(ValidationDiagnostic::error(
+                    "mcp.command",
+                    "Bundled executable must have execute permission.",
+                ));
+            }
             if !files.contains_key(&path) {
                 errors.push(ValidationDiagnostic::error(
                     "mcp.command",
@@ -360,9 +388,14 @@ pub struct DraftPreview {
     capabilities: Vec<String>,
     diff: DraftFileDiff,
     is_update: bool,
+    resets_agent_tools: bool,
+    retained_secret_keys: Vec<String>,
+    removed_secret_keys: Vec<String>,
+    baseline_tampered: bool,
+    pub expected_previous_revision: Option<String>,
 }
 
-fn preview(dir: &Path, installed: Option<(&Path, &Registry)>) -> Result<DraftPreview, String> {
+fn preview(dir: &Path, storage: Option<&Storage<'_>>) -> Result<DraftPreview, String> {
     let files = collect(dir, true)?;
     let manifest = match parse(&files) {
         Ok(m) => m,
@@ -380,7 +413,11 @@ fn preview(dir: &Path, installed: Option<(&Path, &Registry)>) -> Result<DraftPre
     if manifest.settings.iter().any(|f| f.kind.secret()) {
         capabilities.push("Stores local secrets.".into());
     }
-    if let Some(sidebar) = &manifest.sidebar {
+    let project_role = manifest
+        .roles
+        .iter()
+        .any(|role| matches!(role, ExtensionRole::Author | ExtensionRole::Reviewer));
+    if let Some(sidebar) = manifest.sidebar.as_ref().filter(|_| project_role) {
         capabilities.push("Adds a sidebar panel.".into());
         for item in &sidebar.items {
             let SidebarItem::Action { action, .. } = item else {
@@ -397,7 +434,10 @@ fn preview(dir: &Path, installed: Option<(&Path, &Registry)>) -> Result<DraftPre
             }
         }
     }
-    if manifest.roles.contains(&ProjectRole::Reviewer) {
+    if manifest.roles.contains(&ExtensionRole::Welcome) {
+        capabilities.push("Declares the Welcome screen role (reserved for future use).".into());
+    }
+    if manifest.roles.contains(&ExtensionRole::Reviewer) {
         capabilities.push("Available in Reviewer projects.".into());
     }
     if manifest.mcp.is_some() {
@@ -405,24 +445,35 @@ fn preview(dir: &Path, installed: Option<(&Path, &Registry)>) -> Result<DraftPre
             "MCP runs local code as the same user, with access to your files and network.".into(),
         );
     }
-    let old = installed
-        .filter(|(_, state)| state.extensions.contains_key(&manifest.id))
-        .map(|(root, _)| {
-            let path = root.join(&manifest.id);
-            if metadata(&path)?.is_none() {
-                // A missing snapshot can be repaired by reviewing every file as added.
-                Ok(Files::new())
-            } else {
-                collect(&path, false)
-            }
-        })
-        .transpose()?;
+    let live = digest(&files);
+    let previous = storage.and_then(|s| Some((s, s.state.extensions.get(&manifest.id)?)));
+    let (retained_secret_keys, removed_secret_keys) = match previous {
+        Some((s, _)) => s
+            .read_secrets(&manifest.id)?
+            .into_keys()
+            .partition(|key| manifest.declares_secret(key)),
+        None => Default::default(),
+    };
+    let resets_agent_tools = previous.is_some_and(|(_, record)| {
+        !record.enabled_tools.is_empty()
+            && mcp_signature(&live, &manifest) != record.trusted_mcp_signature
+    });
+    let old = previous.and_then(|(s, record)| {
+        let files = collect(&s.installed.join(&manifest.id), false).ok()?;
+        let live = digest(&files);
+        (live == record.installed_digest && live == record.trusted_digest).then_some(files)
+    });
     Ok(DraftPreview {
         valid: true,
         manifest: Some(manifest),
-        digest: Some(digest(&files)),
+        digest: Some(live),
+        resets_agent_tools,
+        retained_secret_keys,
+        removed_secret_keys,
         capabilities,
-        is_update: old.is_some(),
+        is_update: previous.is_some(),
+        expected_previous_revision: previous.map(|(_, record)| record.install_revision.clone()),
+        baseline_tampered: previous.is_some() && old.is_none(),
         diff: compare(&old.unwrap_or_default(), &files),
         diagnostics: vec![],
     })
@@ -445,6 +496,10 @@ pub struct SidebarOrder {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredExtensionRecord {
+    #[serde(default)]
+    install_revision: String,
+    #[serde(default)]
+    pub config_revision: u64,
     enabled: bool,
     installed_digest: String,
     trusted_digest: String,
@@ -468,11 +523,16 @@ pub(crate) fn default_tool_schema() -> Value {
     json!({"type":"object","properties":{}})
 }
 
+#[derive(Default)]
+pub(crate) struct ActiveAgentTools {
+    pub extensions: Vec<ActiveCustomExtensionTools>,
+    pub degraded: bool,
+}
+
 pub(crate) struct ActiveCustomExtensionTools {
     pub extension_id: String,
     pub prompt_rule: Option<String>,
-    pub revocation_token: CancellationToken,
-    pub tools: Vec<(String, DiscoveredTool)>,
+    pub tools: Vec<(String, DiscoveredTool, CancellationToken)>,
 }
 
 #[derive(Clone, Copy)]
@@ -500,12 +560,23 @@ impl Default for Registry {
 }
 
 impl Registry {
-    fn check_order(&self, order: &[String]) -> Result<(), String> {
+    fn check_revision(&self, id: &str, expected: Option<&str>) -> Result<(), String> {
+        let record = self.record(id)?;
+        if expected.is_some_and(|rev| rev != record.install_revision) {
+            return Err("Extension changed. Refresh and try again.".into());
+        }
+        Ok(())
+    }
+    fn check_order(&self, role: ProjectRole, order: &[String]) -> Result<(), String> {
         let mut seen = BTreeSet::new();
-        if order
-            .iter()
-            .any(|id| !seen.insert(id) || (id != "zotero" && !self.extensions.contains_key(id)))
-        {
+        if order.iter().any(|id| {
+            !seen.insert(id)
+                || if id == "zotero" {
+                    role != ProjectRole::Author
+                } else {
+                    !self.extensions.contains_key(id)
+                }
+        }) {
             return Err("Unknown or duplicate sidebar extension.".into());
         }
         Ok(())
@@ -658,9 +729,113 @@ struct Storage<'a> {
     state: Registry,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Removal {
+    id: String,
+    install_revision: String,
+}
+
 impl Storage<'_> {
+    fn removal_paths(&self, id: &str) -> [(&'static str, PathBuf); 3] {
+        [
+            ("snapshot", self.installed.join(id)),
+            ("config", self.config_path(id)),
+            ("secrets", self.secrets_path(id)),
+        ]
+    }
+
+    // Keep the marker until every staged entry has been restored or deleted.
+    fn finish_removal(&self, trash: &Path, marker: &Removal, restore: bool) -> Result<(), String> {
+        for (name, path) in self.removal_paths(&marker.id) {
+            let staged = trash.join(name);
+            let Some(meta) = metadata(&staged)? else {
+                continue;
+            };
+            if meta.is_dir() != (name == "snapshot") {
+                return Err("Invalid staged extension entry.".into());
+            }
+            if restore && metadata(&path)?.is_none() {
+                fs::rename(staged, path).map_err(problem)?;
+            } else if meta.is_dir() {
+                fs::remove_dir_all(staged).map_err(problem)?;
+            } else {
+                fs::remove_file(staged).map_err(problem)?;
+            }
+        }
+        fs::remove_file(trash.join("removal.json")).map_err(problem)?;
+        fs::remove_dir_all(trash).map_err(problem)
+    }
+
+    fn recover_removals(&self) -> Result<(), String> {
+        for entry in fs::read_dir(&self.root).map_err(problem)? {
+            let entry = entry.map_err(problem)?;
+            if !entry.file_name().to_string_lossy().starts_with(".trash.") {
+                continue;
+            }
+            let trash = directory(&entry.path())?;
+            let Some(marker) = read_json_checked::<Option<Removal>>(&trash.join("removal.json"))?
+            else {
+                continue;
+            };
+            validate_extension_id(&marker.id)?;
+            let restore = self
+                .state
+                .extensions
+                .get(&marker.id)
+                .is_some_and(|r| r.install_revision == marker.install_revision);
+            self.finish_removal(&trash, &marker, restore)?;
+        }
+        Ok(())
+    }
+
+    fn remove_transaction(&mut self, id: &str) -> Result<(), String> {
+        let marker = Removal {
+            id: id.into(),
+            install_revision: self.state.record(id)?.install_revision.clone(),
+        };
+        let trash = self.root.join(format!(".trash.{}", Uuid::new_v4()));
+        fs::create_dir(&trash).map_err(problem)?;
+        write_json(&trash.join("removal.json"), &marker, true)?;
+        let commit = (|| {
+            for (name, path) in self.removal_paths(id) {
+                if let Some(meta) = metadata(&path)? {
+                    if meta.is_dir() != (name == "snapshot") {
+                        return Err("Invalid extension storage entry.".into());
+                    }
+                    let staged = trash.join(name);
+                    fs::rename(&path, &staged).map_err(problem)?;
+                }
+            }
+            self.state.extensions.remove(id);
+            self.state.sidebar_order.author.retain(|v| v != id);
+            self.state.sidebar_order.reviewer.retain(|v| v != id);
+            self.save()
+        })();
+        if let Err(error) = commit {
+            self.finish_removal(&trash, &marker, true)?;
+            return Err(error);
+        }
+        // A failed cleanup is retried under the registry lock on the next open.
+        let _ = self.finish_removal(&trash, &marker, false);
+        Ok(())
+    }
+
+    fn config_changed(&mut self, id: &str) -> Result<(), String> {
+        self.mcp.shutdown_extension(id);
+        let record = self
+            .state
+            .extensions
+            .get_mut(id)
+            .ok_or("Extension removed.")?;
+        record.config_revision = record
+            .config_revision
+            .checked_add(1)
+            .ok_or("Invalid config revision.")?;
+        self.save()
+    }
+
     fn save(&self) -> Result<(), String> {
-        write_json(&self.root.join("state.json"), &self.state)?;
+        write_json(&self.root.join("state.json"), &self.state, false)?;
         self.policy.committed(None, false);
         Ok(())
     }
@@ -733,24 +908,14 @@ impl Storage<'_> {
         let allowed = match access {
             Access::Discovery => true,
             Access::Agent(role, tool) => {
-                manifest.roles.contains(&role)
+                manifest.roles.iter().any(|r| r.matches_project_role(role))
                     && r.mcp_enabled
                     && r.enabled_tools.iter().any(|name| name == tool)
                     && r.discovered_tools.iter().any(|entry| entry.name == tool)
             }
-            Access::Sidebar(role, tool) => {
-                manifest.roles.contains(&role)
-                    && manifest.sidebar.as_ref().is_some_and(|sidebar| {
-                        sidebar.items.iter().any(|item| {
-                            matches!(
-                                item,
-                                SidebarItem::Action {
-                                    action: SidebarAction::McpTool { tool: name, .. },
-                                    ..
-                                } if name == tool
-                            )
-                        })
-                    })
+            Access::Sidebar(role, revision) => {
+                manifest.roles.iter().any(|r| r.matches_project_role(role))
+                    && r.install_revision == revision
             }
         };
         if !allowed {
@@ -772,7 +937,7 @@ impl Storage<'_> {
         manifest: &ExtensionManifest,
         secrets: &Secrets,
     ) -> Result<ExtensionSettings, String> {
-        let mut saved: Values = read_json_checked(&self.config_path(id))?;
+        let mut saved = self.read_settings(id)?;
         let mut values = Values::new();
         let mut secret_keys_set = vec![];
         for f in &manifest.settings {
@@ -801,9 +966,42 @@ impl Storage<'_> {
         self.secrets.join(format!("{id}.json"))
     }
 
+    fn read_settings(&self, id: &str) -> Result<Values, String> {
+        let saved: Values = read_json_checked(&self.config_path(id))?;
+        if saved.values().any(|value| {
+            value
+                .as_str()
+                .is_some_and(|s| s.len() > crate::extension_manifest::MAX_SETTING_BYTES)
+        }) {
+            return Err("Setting exceeds 8 KiB.".into());
+        }
+        Ok(saved)
+    }
+
+    fn read_secrets(&self, id: &str) -> Result<Secrets, String> {
+        let secrets: Secrets = read_json_checked(&self.secrets_path(id))?;
+        if secrets
+            .values()
+            .any(|v| v.len() > crate::extension_manifest::MAX_SETTING_BYTES)
+        {
+            return Err("Secret exceeds 8 KiB.".into());
+        }
+        Ok(secrets)
+    }
+
+    fn prune_secrets(&self, manifest: &ExtensionManifest) -> Result<(), String> {
+        let mut secrets = self.read_secrets(&manifest.id)?;
+        let before = secrets.len();
+        secrets.retain(|key, _| manifest.declares_secret(key));
+        if secrets.len() != before {
+            write_json(&self.secrets_path(&manifest.id), &secrets, true)?;
+        }
+        Ok(())
+    }
+
     fn check_settings_files(&self, id: &str) -> Result<(), String> {
-        read_json_checked::<Values>(&self.config_path(id))?;
-        read_json_checked::<Secrets>(&self.secrets_path(id))?;
+        self.read_settings(id)?;
+        self.read_secrets(id)?;
         Ok(())
     }
 }
@@ -891,6 +1089,10 @@ impl CustomExtensionService {
         }
     }
 
+    pub(crate) fn root(&self) -> PathBuf {
+        self.base_data_dir.join("extensions")
+    }
+
     pub(crate) fn shutdown_all(&self) {
         self.mcp.shutdown_all();
     }
@@ -906,16 +1108,22 @@ impl CustomExtensionService {
             .map_err(|_| "Extension registry lock failed.")?;
         fs::create_dir_all(&self.base_data_dir).map_err(problem)?;
         let root = child_dir(&directory(&self.base_data_dir)?, "extensions")?;
-        let state: Registry = read_json_checked(&root.join("state.json"))?;
+        let mut state: Registry = read_json(&root.join("state.json"), false)?;
         if state.version != 1 {
             return Err("Unsupported extension registry version.".into());
         }
-        for id in state.extensions.keys() {
+        self.mcp
+            .retain_enabled(|id| state.extensions.get(id).is_some_and(|r| r.enabled));
+        for (id, record) in &mut state.extensions {
             validate_extension_id(id)?;
+            validate_cached(&record.discovered_tools)?;
+            if record.install_revision.trim().is_empty() {
+                record.install_revision = format!("legacy-{}", record.installed_digest);
+            }
         }
-        state.check_order(&state.sidebar_order.author)?;
-        state.check_order(&state.sidebar_order.reviewer)?;
-        Ok(Storage {
+        state.check_order(ProjectRole::Author, &state.sidebar_order.author)?;
+        state.check_order(ProjectRole::Reviewer, &state.sidebar_order.reviewer)?;
+        let storage = Storage {
             _guard: guard,
             policy: &self.policy,
             mcp: &self.mcp,
@@ -924,7 +1132,9 @@ impl CustomExtensionService {
             config: child_dir(&root, "config")?,
             secrets: child_dir(&root, "secrets")?,
             root,
-        })
+        };
+        storage.recover_removals()?;
+        Ok(storage)
     }
 
     pub fn export_starter(
@@ -1005,9 +1215,7 @@ impl CustomExtensionService {
 
     pub fn preview_draft(&self, dir: &Path) -> Result<DraftPreview, String> {
         let s = self.storage()?;
-        let result = s
-            .draft(dir)
-            .and_then(|dir| preview(&dir, Some((&s.installed, &s.state))));
+        let result = s.draft(dir).and_then(|dir| preview(&dir, Some(&s)));
         Ok(result.unwrap_or_else(|e| DraftPreview {
             diagnostics: vec![ValidationDiagnostic::error("draftDir", e)],
             ..Default::default()
@@ -1019,6 +1227,7 @@ impl CustomExtensionService {
         dir: &Path,
         expected_digest: &str,
         trust_mcp: bool,
+        expected_previous_revision: Option<String>,
     ) -> Result<InstalledExtensionSummary, String> {
         let mut s = self.storage()?;
         let source_path_hint = s.draft(dir)?;
@@ -1038,29 +1247,40 @@ impl CustomExtensionService {
             return Err("Explicit trust is required to install local MCP code.".into());
         }
         let id = &manifest.id;
+        if s.state.extensions.get(id).map(|r| &r.install_revision)
+            != expected_previous_revision.as_ref()
+        {
+            return Err("Installation changed. Preview the draft again.".into());
+        }
         s.check_settings_files(id)?;
         let target = s.installed.join(id);
-        let existing = metadata(&target)?.is_some();
-        if existing {
+        let existing = metadata(&target)?;
+        if let Some(meta) = &existing {
             if !s.state.extensions.contains_key(id) {
                 return Err("Unregistered snapshot already exists.".into());
             }
-            collect(&target, false)?;
+            if !meta.is_dir() {
+                return Err("Expected an installed snapshot directory.".into());
+            }
         }
+        let existing = existing.is_some();
         let old = s.state.extensions.get(id);
         let signature = mcp_signature(&live, &manifest);
         let keep_mcp = old.filter(|_| signature.is_some() && trust_mcp);
         let record = StoredExtensionRecord {
+            install_revision: Uuid::new_v4().to_string(),
+            config_revision: old.map_or(0, |r| r.config_revision),
             enabled: old.is_none_or(|r| r.enabled),
             installed_digest: live.clone(),
             trusted_digest: live,
-            trusted_mcp_signature: signature,
             installed_at: chrono::Utc::now().to_rfc3339(),
             source_path_hint,
             mcp_enabled: keep_mcp.is_some_and(|r| r.mcp_enabled),
             enabled_tools: keep_mcp
+                .filter(|r| r.trusted_mcp_signature == signature)
                 .map(|r| r.enabled_tools.clone())
                 .unwrap_or_default(),
+            trusted_mcp_signature: signature,
             discovered_tools: vec![],
         };
         let stage = s.installed.join(format!("{id}.staging.{}", Uuid::new_v4()));
@@ -1087,36 +1307,32 @@ impl CustomExtensionService {
             return Err(e);
         }
         if existing {
-            fs::remove_dir_all(&stage).map_err(problem)?;
+            let _ = fs::remove_dir_all(&stage);
+        }
+        if expected_previous_revision.is_some() {
+            s.prune_secrets(&manifest).map_err(|e| {
+                format!("Extension updated, but unused secrets could not be removed. {e}")
+            })?;
         }
         Ok(s.summary(id, &record))
     }
 
-    pub fn remove(&self, id: &str) -> Result<(), String> {
+    pub fn remove(&self, id: &str, expected: Option<String>) -> Result<(), String> {
         let mut s = self.storage()?;
-        s.state.record(id)?;
+        s.state.check_revision(id, expected.as_deref())?;
         s.check_settings_files(id)?;
         self.mcp.shutdown_extension(id);
-        let target = s.installed.join(id);
-        if let Some(m) = metadata(&target)? {
-            if !m.is_dir() {
-                return Err("Invalid installed directory.".into());
-            }
-            fs::remove_dir_all(target).map_err(problem)?;
-        }
-        for path in [s.secrets_path(id), s.config_path(id)] {
-            if file_exists(&path)? {
-                fs::remove_file(path).map_err(problem)?;
-            }
-        }
-        s.state.extensions.remove(id);
-        s.state.sidebar_order.author.retain(|v| v != id);
-        s.state.sidebar_order.reviewer.retain(|v| v != id);
-        s.save()
+        s.remove_transaction(id)
     }
 
-    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
+    pub fn set_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+        expected: Option<String>,
+    ) -> Result<(), String> {
         let mut s = self.storage()?;
+        s.state.check_revision(id, expected.as_deref())?;
         if enabled {
             s.manifest(id)?;
         }
@@ -1133,7 +1349,7 @@ impl CustomExtensionService {
 
     pub fn set_sidebar_order(&self, role: ProjectRole, order: Vec<String>) -> Result<(), String> {
         let mut s = self.storage()?;
-        s.state.check_order(&order)?;
+        s.state.check_order(role, &order)?;
         match role {
             ProjectRole::Author => s.state.sidebar_order.author = order,
             ProjectRole::Reviewer => s.state.sidebar_order.reviewer = order,
@@ -1144,66 +1360,76 @@ impl CustomExtensionService {
     pub fn get_settings(&self, id: &str) -> Result<ExtensionSettings, String> {
         let s = self.storage()?;
         let manifest = s.manifest(id)?;
-        s.settings(id, &manifest, &read_json_checked(&s.secrets_path(id))?)
+        s.settings(id, &manifest, &s.read_secrets(id)?)
     }
 
     pub(crate) fn policy_generation(&self) -> u64 {
         self.policy.generation()
     }
 
+    #[cfg(test)]
     pub(crate) fn revocation(&self, id: &str) -> CancellationToken {
         self.mcp.session(id).revoked.clone()
     }
 
-    pub(crate) fn active_agent_tools(&self, role: ProjectRole) -> Vec<ActiveCustomExtensionTools> {
-        let Ok(s) = self.storage() else {
-            return vec![];
-        };
-        s.state
-            .extensions
-            .iter()
-            .filter_map(|(id, r)| {
-                if !r.enabled || !r.mcp_enabled || r.enabled_tools.is_empty() {
-                    return None;
-                }
-                let manifest = s.manifest(id).ok()?;
-                if !manifest.roles.contains(&role) {
-                    return None;
-                }
-                let tools = r
-                    .discovered_tools
-                    .iter()
-                    .filter(|t| r.enabled_tools.contains(&t.name))
-                    .map(|t| {
-                        (
-                            crate::extensions::custom_tool_public_name(id, &t.name),
-                            t.clone(),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                if tools.is_empty() {
-                    return None;
-                }
-                Some(ActiveCustomExtensionTools {
-                    extension_id: id.clone(),
-                    prompt_rule: manifest.mcp?.prompt_rule,
-                    revocation_token: self.revocation(id),
-                    tools,
+    pub(crate) fn active_agent_tools(&self, role: ProjectRole) -> Result<ActiveAgentTools, String> {
+        let s = self.storage()?;
+        let mut active = ActiveAgentTools::default();
+        for (id, r) in &s.state.extensions {
+            if !r.enabled || !r.mcp_enabled || r.enabled_tools.is_empty() {
+                continue;
+            }
+            let Ok(manifest) = s.manifest(id) else {
+                self.mcp.shutdown_extension(id);
+                active.degraded = true;
+                continue;
+            };
+            if !manifest.roles.iter().any(|r| r.matches_project_role(role)) {
+                continue;
+            }
+            let session = self.mcp.session(id);
+            let tools = r
+                .discovered_tools
+                .iter()
+                .filter(|t| r.enabled_tools.contains(&t.name))
+                .map(|t| {
+                    (
+                        crate::extensions::custom_tool_public_name(id, &t.name),
+                        t.clone(),
+                        session.grant(&t.name),
+                    )
                 })
-            })
-            .collect()
+                .collect::<Vec<_>>();
+            if !tools.is_empty() {
+                active.extensions.push(ActiveCustomExtensionTools {
+                    extension_id: id.clone(),
+                    prompt_rule: manifest.mcp.and_then(|m| m.prompt_rule),
+                    tools,
+                });
+            }
+        }
+        Ok(active)
     }
 
-    fn session(&self, id: &str) -> Result<Arc<Session>, String> {
-        let s = self.storage()?;
-        s.state.record(id)?;
-        Ok(self.mcp.session(id))
+    fn session(&self, id: &str, access: Access<'_>) -> Result<(Arc<Session>, Duration), String> {
+        blocking(|| {
+            let s = self.storage()?;
+            let mcp = s
+                .check_access(id, access)?
+                .mcp
+                .ok_or("Missing MCP configuration.")?;
+            Ok((
+                self.mcp.session(id),
+                Duration::from_secs(mcp.timeout_seconds.clamp(5, 120).into()),
+            ))
+        })
     }
 
     pub async fn refresh_mcp_tools(&self, id: &str) -> Result<InstalledExtensionSummary, String> {
-        let session = self.session(id)?;
+        let (session, duration) = self.session(id, Access::Discovery)?;
         let tools = session
             .request(
+                duration,
                 || self.launch(id, Access::Discovery),
                 "tools/list",
                 json!({}),
@@ -1211,25 +1437,34 @@ impl CustomExtensionService {
                 discover_tools,
             )
             .await?;
-        let mut s = self.storage()?;
-        s.check_access(id, Access::Discovery)?;
-        if session.revoked.is_cancelled() {
-            return Err("Extension changed during discovery.".into());
-        }
-        let r = s.state.extensions.get_mut(id).ok_or("Extension removed.")?;
-        let before = r.enabled_tools.len();
-        r.enabled_tools
-            .retain(|name| tools.iter().any(|t| &t.name == name));
-        r.discovered_tools = tools;
-        if before != r.enabled_tools.len() {
-            self.mcp.shutdown_extension(id);
-        }
-        s.save()?;
-        Ok(s.summary(id, s.state.record(id)?))
+        blocking(|| {
+            let mut s = self.storage()?;
+            s.check_access(id, Access::Discovery)?;
+            if session.revoked.is_cancelled() {
+                return Err("Extension changed during discovery.".into());
+            }
+            let r = s.state.extensions.get_mut(id).ok_or("Extension removed.")?;
+            for name in &r.enabled_tools {
+                if !tools.iter().any(|t| &t.name == name) {
+                    session.revoke_tool(name);
+                }
+            }
+            r.enabled_tools
+                .retain(|name| tools.iter().any(|t| &t.name == name));
+            r.discovered_tools = tools;
+            s.save()?;
+            Ok(s.summary(id, s.state.record(id)?))
+        })
     }
 
-    pub fn set_mcp_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
+    pub fn set_mcp_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+        expected: Option<String>,
+    ) -> Result<(), String> {
         let mut s = self.storage()?;
+        s.state.check_revision(id, expected.as_deref())?;
         s.manifest(id)?
             .mcp
             .ok_or("Extension does not declare MCP.")?;
@@ -1244,8 +1479,15 @@ impl CustomExtensionService {
         s.save()
     }
 
-    pub fn set_tool_enabled(&self, id: &str, tool: &str, enabled: bool) -> Result<(), String> {
+    pub fn set_tool_enabled(
+        &self,
+        id: &str,
+        tool: &str,
+        enabled: bool,
+        expected: Option<String>,
+    ) -> Result<(), String> {
         let mut s = self.storage()?;
+        s.state.check_revision(id, expected.as_deref())?;
         s.manifest(id)?
             .mcp
             .ok_or("Extension does not declare MCP.")?;
@@ -1257,7 +1499,7 @@ impl CustomExtensionService {
         if enabled {
             r.enabled_tools.push(tool.to_owned());
         } else {
-            self.mcp.shutdown_extension(id);
+            self.mcp.session(id).revoke_tool(tool);
         }
         s.save()
     }
@@ -1265,13 +1507,30 @@ impl CustomExtensionService {
     fn launch(&self, id: &str, access: Access<'_>) -> Result<Launch<'_>, String> {
         let s = self.storage()?;
         let manifest = s.check_access(id, access)?;
-        let secrets = read_json_checked(&s.secrets_path(id))?;
+        let secrets = s.read_secrets(id)?;
         let settings = s.settings(id, &manifest, &secrets)?.values;
+        let dir = directory(&s.installed.join(id))?;
+        let config = manifest.mcp.ok_or("Missing MCP configuration.")?;
+        let (args, env) = config.expand(
+            dir.to_str().ok_or("Invalid extension path.")?,
+            &settings,
+            &secrets,
+        )?;
+        let bytes = serde_json::to_vec(&(
+            &s.state.record(id)?.trusted_digest,
+            &config.command,
+            &args,
+            &env,
+            &secrets,
+        ))
+        .map_err(|_| "Invalid MCP configuration.")?;
         Ok(Launch {
-            dir: directory(&s.installed.join(id))?,
-            config: manifest.mcp.ok_or("Missing MCP configuration.")?,
-            settings,
-            secrets,
+            fingerprint: format!("{:x}", Sha256::digest(bytes)),
+            dir,
+            config,
+            args,
+            env,
+            secrets: secrets.into_values().collect(),
             _guard: s._guard,
         })
     }
@@ -1287,9 +1546,10 @@ impl CustomExtensionService {
         if !arguments.is_object() {
             return Err("Tool arguments must be an object.".into());
         }
-        let session = self.session(id)?;
+        let (session, duration) = self.session(id, access)?;
         let result = session
             .request(
+                duration,
                 || self.launch(id, access),
                 "tools/call",
                 json!({"name":tool,"arguments":arguments}),
@@ -1302,8 +1562,7 @@ impl CustomExtensionService {
                 },
             )
             .await?;
-        let s = self.storage()?;
-        s.check_access(id, access)?;
+        blocking(|| self.storage()?.check_access(id, access))?;
         if session.revoked.is_cancelled() || cancelled.is_cancelled() {
             return Err("Tool cancelled.".into());
         }
@@ -1326,17 +1585,23 @@ impl CustomExtensionService {
         &self,
         role: ProjectRole,
         id: &str,
-        tool: &str,
-        arguments: Value,
+        index: usize,
+        revision: &str,
     ) -> Result<Value, String> {
+        let access = Access::Sidebar(role, revision);
+        let manifest = blocking(|| self.storage()?.check_access(id, access))?;
+        let Some(SidebarItem::Action {
+            action: SidebarAction::McpTool { tool, arguments },
+            ..
+        }) = manifest
+            .sidebar
+            .as_ref()
+            .and_then(|sidebar| sidebar.items.get(index))
+        else {
+            return Err("Unknown sidebar MCP action.".into());
+        };
         let result = self
-            .call(
-                id,
-                Access::Sidebar(role, tool),
-                tool,
-                arguments,
-                CancellationToken::new(),
-            )
+            .call(id, access, tool, json!(arguments), CancellationToken::new())
             .await?;
         if let Some(content) = result.get("structuredContent") {
             return Ok(content.clone());
@@ -1356,11 +1621,17 @@ impl CustomExtensionService {
             .unwrap_or_else(|| json!({"text":text})))
     }
 
-    pub fn update_settings(&self, id: &str, values: Values) -> Result<(), String> {
-        let s = self.storage()?;
+    pub fn update_settings(
+        &self,
+        id: &str,
+        values: Values,
+        expected: Option<String>,
+    ) -> Result<(), String> {
+        let mut s = self.storage()?;
+        s.state.check_revision(id, expected.as_deref())?;
         let manifest = s.manifest(id)?;
         let path = s.config_path(id);
-        let mut saved: Values = read_json_checked(&path)?;
+        let mut saved = s.read_settings(id)?;
         for (key, value) in values {
             if !manifest
                 .settings
@@ -1371,41 +1642,56 @@ impl CustomExtensionService {
             }
             saved.insert(key, value);
         }
-        write_json(&path, &saved)?;
-        self.mcp.shutdown_extension(id);
-        self.policy.committed(None, false);
-        Ok(())
+        write_json(&path, &saved, true)?;
+        s.config_changed(id)
     }
 
-    pub fn set_secret(&self, id: &str, key: &str, value: String) -> Result<(), String> {
-        self.edit_secret(id, key, Some(value))
+    pub fn set_secret(
+        &self,
+        id: &str,
+        key: &str,
+        value: String,
+        expected: Option<String>,
+    ) -> Result<(), String> {
+        self.edit_secret(id, key, Some(value), expected)
     }
 
-    pub fn clear_secret(&self, id: &str, key: &str) -> Result<(), String> {
-        self.edit_secret(id, key, None)
+    pub fn clear_secret(
+        &self,
+        id: &str,
+        key: &str,
+        expected: Option<String>,
+    ) -> Result<(), String> {
+        self.edit_secret(id, key, None, expected)
     }
 
-    fn edit_secret(&self, id: &str, key: &str, value: Option<String>) -> Result<(), String> {
-        let s = self.storage()?;
-        if !s
-            .manifest(id)?
-            .settings
-            .iter()
-            .any(|f| f.id == key && f.kind.secret())
-        {
+    fn edit_secret(
+        &self,
+        id: &str,
+        key: &str,
+        value: Option<String>,
+        expected: Option<String>,
+    ) -> Result<(), String> {
+        let mut s = self.storage()?;
+        s.state.check_revision(id, expected.as_deref())?;
+        if !s.manifest(id)?.declares_secret(key) {
             return Err("Unknown secret setting.".into());
         }
         let path = s.secrets_path(id);
-        let mut secrets: Secrets = read_json_checked(&path)?;
+        let mut secrets = s.read_secrets(id)?;
         if let Some(v) = value {
+            if v.len() > crate::extension_manifest::MAX_SETTING_BYTES {
+                return Err("Secret exceeds 8 KiB.".into());
+            }
+            if v.trim().len() < 4 {
+                return Err("Secret must be at least 4 characters.".into());
+            }
             secrets.insert(key.into(), v);
         } else {
             secrets.remove(key);
         }
-        write_json(&path, &secrets)?;
-        self.mcp.shutdown_extension(id);
-        self.policy.committed(None, false);
-        Ok(())
+        write_json(&path, &secrets, true)?;
+        s.config_changed(id)
     }
 }
 
@@ -1511,6 +1797,11 @@ mod tests {
                 }))?,
             )?;
             fs::write(dir.join("bin/server"), "example\n")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(dir.join("bin/server"), fs::Permissions::from_mode(0o700))?;
+            }
             let base = temp.path().join("data");
             let storage = base.join("extensions");
             Ok(Self {
@@ -1527,9 +1818,449 @@ mod tests {
                 .ok_or_else(|| "Invalid draft".into())
         }
         fn install(&self) -> Result<InstalledExtensionSummary, String> {
-            self.service
-                .install_from_draft(&self.dir, &self.reviewed()?, true)
+            self.service.install_from_draft(
+                &self.dir,
+                &self.reviewed()?,
+                true,
+                self.service
+                    .preview_draft(&self.dir)?
+                    .expected_previous_revision,
+            )
         }
+    }
+
+    #[test]
+    fn update_keeps_tool_grants_only_for_the_same_mcp_signature() -> TestResult {
+        let f = Fixture::new()?;
+        let s = &f.service;
+        f.install()?;
+        {
+            let mut storage = s.storage()?;
+            let r = storage.state.extensions.get_mut("demo").ok_or("record")?;
+            r.mcp_enabled = true;
+            r.enabled_tools = vec!["find".into()];
+            storage.save()?;
+        }
+        assert!(!s.preview_draft(&f.dir)?.resets_agent_tools);
+        let unchanged = f.install()?.record;
+        assert!(unchanged.mcp_enabled);
+        assert_eq!(unchanged.enabled_tools, ["find"]);
+
+        fs::write(f.dir.join("bin/server"), "new code")?;
+        assert!(s.preview_draft(&f.dir)?.resets_agent_tools);
+        let changed = f.install()?.record;
+        assert!(changed.mcp_enabled);
+        assert!(changed.enabled_tools.is_empty());
+
+        let path = f.dir.join("extension.json");
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        doc.as_object_mut().ok_or("manifest")?.remove("mcp");
+        fs::write(path, serde_json::to_vec(&doc)?)?;
+        assert!(!s.preview_draft(&f.dir)?.resets_agent_tools);
+        assert!(!f.install()?.record.mcp_enabled);
+        Ok(())
+    }
+
+    #[test]
+    fn update_previews_only_secret_names_and_prunes_removed_or_retyped_fields() -> TestResult {
+        let f = Fixture::new()?;
+        let s = &f.service;
+        let path = f.dir.join("extension.json");
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        for id in ["unused", "extra", "alias"] {
+            doc["settings"]
+                .as_array_mut()
+                .ok_or("settings")?
+                .push(json!({"type":"secret","id":id,"label":id}));
+        }
+        fs::write(&path, serde_json::to_vec(&doc)?)?;
+        f.install()?;
+        for key in ["unused", "token", "extra", "alias"] {
+            s.set_secret("demo", key, format!("private-{key}"), None)?;
+        }
+        doc["settings"].as_array_mut().ok_or("settings")?.remove(4);
+        doc["settings"][5]["type"] = json!("string");
+        fs::write(&path, serde_json::to_vec(&doc)?)?;
+        let preview = s.preview_draft(&f.dir)?;
+        assert_eq!(preview.retained_secret_keys, ["extra", "token"]);
+        assert_eq!(preview.removed_secret_keys, ["alias", "unused"]);
+        assert!(!serde_json::to_string(&preview)?.contains("private-"));
+        assert_eq!(s.storage()?.read_secrets("demo")?.len(), 4);
+        f.install()?;
+        assert_eq!(
+            s.storage()?.read_secrets("demo")?,
+            Secrets::from([
+                ("extra".into(), "private-extra".into()),
+                ("token".into(), "private-token".into())
+            ])
+        );
+        doc["settings"] = json!([]);
+        doc["mcp"]["env"] = json!({});
+        fs::write(&path, serde_json::to_vec(&doc)?)?;
+        f.install()?;
+        assert!(s.storage()?.read_secrets("demo")?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn boolean_without_default_matches_explicit_false_in_settings_and_launch() -> TestResult {
+        let f = Fixture::new()?;
+        let s = &f.service;
+        let path = f.dir.join("extension.json");
+        let mut doc: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        doc["settings"][0]
+            .as_object_mut()
+            .ok_or("field")?
+            .remove("default");
+        doc["mcp"]["env"]["ACTIVE"] = json!("${setting:active}");
+        fs::write(path, serde_json::to_vec(&doc)?)?;
+        f.install()?;
+        for value in [None, Some(true), Some(false)] {
+            if let Some(active) = value {
+                s.update_settings("demo", [("active".into(), json!(active))].into(), None)?;
+            }
+            let expected = value.unwrap_or(false);
+            assert_eq!(s.get_settings("demo")?.values["active"], expected);
+            assert_eq!(
+                s.launch("demo", Access::Discovery)?.env["ACTIVE"],
+                expected.to_string()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stale_writes_and_untrusted_diff_baselines() -> TestResult {
+        let f = Fixture::new()?;
+        let s = &f.service;
+        let draft = f.reviewed()?;
+        let installed = f.install()?;
+        let stale = Some(installed.record.install_revision);
+        assert!(s.install_from_draft(&f.dir, &draft, true, None).is_err());
+        let snapshot = f.storage.join("installed/demo/bin/server");
+        fs::write(&snapshot, "changed")?;
+        fs::write(f.dir.join("bin/server"), "changed")?;
+        let preview = s.preview_draft(&f.dir)?;
+        assert!(preview.baseline_tampered);
+        assert_eq!(preview.expected_previous_revision, stale);
+        assert_eq!((preview.diff.added, preview.diff.unchanged), (2, 0));
+        fs::remove_file(&snapshot)?;
+        assert!(s.preview_draft(&f.dir)?.baseline_tampered);
+        f.install()?;
+        let current = f.install()?.record.install_revision;
+        assert_ne!(stale.as_ref(), Some(&current));
+        assert!(s
+            .install_from_draft(&f.dir, &f.reviewed()?, true, stale.clone())
+            .is_err());
+        assert!(s.set_enabled("demo", false, stale.clone()).is_err());
+        assert!(s.set_mcp_enabled("demo", true, stale.clone()).is_err());
+        assert!(s
+            .update_settings("demo", Values::new(), stale.clone())
+            .is_err());
+        assert!(s
+            .set_secret("demo", "token", "old".into(), stale.clone())
+            .is_err());
+        assert!(s.clear_secret("demo", "token", stale.clone()).is_err());
+        assert!(s.remove("demo", stale).is_err());
+        assert!(s
+            .set_sidebar_order(ProjectRole::Reviewer, vec!["zotero".into()])
+            .is_err());
+        s.remove("demo", Some(current))?;
+        Ok(())
+    }
+
+    #[test]
+    fn config_revisions_and_snapshot_repair_preserve_private_settings() -> TestResult {
+        let f = Fixture::new()?;
+        let s = &f.service;
+        assert_eq!(f.install()?.record.config_revision, 0);
+        assert_eq!(
+            s.set_secret("demo", "token", "  99 ".into(), None)
+                .err()
+                .as_deref(),
+            Some("Secret must be at least 4 characters.")
+        );
+        s.update_settings("demo", [("size".into(), json!(4))].into(), None)?;
+        s.set_secret("demo", "token", "saved".into(), None)?;
+        assert_eq!(s.list()?.extensions[0].record.config_revision, 2);
+        let target = f.storage.join("installed/demo");
+        fs::write(target.join("oversize"), vec![0; 2 * 1024 * 1024 + 1])?;
+        assert!(s.preview_draft(&f.dir)?.baseline_tampered);
+        assert!(f.install()?.trusted);
+        assert!(!target.join("oversize").exists());
+        assert_eq!(s.get_settings("demo")?.values["size"], 4);
+        assert_eq!(s.storage()?.read_secrets("demo")?["token"], "saved");
+        s.clear_secret("demo", "token", None)?;
+        assert_eq!(s.list()?.extensions[0].record.config_revision, 3);
+        s.remove("demo", None)?;
+        fs::create_dir(&target)?;
+        assert!(f.install().is_err());
+        #[cfg(unix)]
+        {
+            fs::remove_dir(&target)?;
+            std::os::unix::fs::symlink(&f.dir, &target)?;
+            assert!(f.install().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_removals_follow_the_committed_revision() -> TestResult {
+        for committed in [false, true] {
+            let f = Fixture::new()?;
+            let s = &f.service;
+            let marker = Removal {
+                id: "demo".into(),
+                install_revision: f.install()?.record.install_revision,
+            };
+            s.set_secret("demo", "token", "saved".into(), None)?;
+            s.update_settings("demo", [("size".into(), json!(4))].into(), None)?;
+            let trash = f.storage.join(format!(".trash.{}", Uuid::new_v4()));
+            {
+                let mut storage = s.storage()?;
+                fs::create_dir(&trash)?;
+                write_json(&trash.join("removal.json"), &marker, true)?;
+                for (name, path) in storage.removal_paths("demo") {
+                    fs::rename(path, trash.join(name))?;
+                }
+                if committed {
+                    storage.state.extensions.remove("demo");
+                    storage.save()?;
+                }
+            }
+            let storage = s.storage()?;
+            assert!(!trash.exists());
+            for (_, path) in storage.removal_paths("demo") {
+                assert_eq!(path.exists(), !committed);
+            }
+            if !committed {
+                assert_eq!(storage.read_secrets("demo")?["token"], "saved");
+                assert_eq!(storage.read_settings("demo")?["size"], 4);
+                storage.manifest("demo")?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_registry_commit_restores_snapshot_settings_and_secret() -> TestResult {
+        let f = Fixture::new()?;
+        f.install()?;
+        let s = &f.service;
+        s.set_secret("demo", "token", "saved".into(), None)?;
+        s.update_settings("demo", [("size".into(), json!(4))].into(), None)?;
+        {
+            let mut storage = s.storage()?;
+            let registry = storage.root.join("state.json");
+            let backup = storage.root.join("backup");
+            fs::rename(&registry, &backup)?;
+            fs::create_dir(&registry)?;
+            assert!(storage.remove_transaction("demo").is_err());
+            fs::remove_dir(&registry)?;
+            fs::rename(backup, registry)?;
+        }
+        let settings = s.get_settings("demo")?;
+        assert_eq!(settings.values["size"], 4);
+        assert_eq!(settings.secret_keys_set, ["token"]);
+        assert!(s.list()?.extensions[0].trusted);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_oversized_settings_and_invalid_registry_tools() -> TestResult {
+        let f = Fixture::new()?;
+        f.install()?;
+        let s = &f.service;
+        assert!(s
+            .set_secret("demo", "token", "x".repeat(8193), None)
+            .is_err());
+        let secret_file = f.storage.join("secrets/demo.json");
+        let too_big: Secrets = (0..9)
+            .map(|i| (format!("k{i}"), "x".repeat(8192)))
+            .collect();
+        assert!(write_json(&secret_file, &too_big, true).is_err());
+        fs::write(&secret_file, serde_json::to_vec(&too_big)?)?;
+        assert!(s.get_settings("demo").is_err());
+        let path = f.storage.join("state.json");
+        let mut state: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let valid = json!({"name":"a","description":"ok"});
+        for bad in [
+            json!([valid, valid]),
+            json!([{"name":"a","description":"x".repeat(601)}]),
+            json!([{"name":"a","description":"ok","inputSchema":[]}]),
+            json!([{"name":"a?","description":"ok"}]),
+            json!(vec![valid; 129]),
+        ] {
+            state["extensions"]["demo"]["discoveredTools"] = bad;
+            fs::write(&path, serde_json::to_vec(&state)?)?;
+            assert!(s.list().is_err());
+            assert!(s.active_agent_tools(ProjectRole::Reviewer).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn welcome_only_grants_never_authorize_project_actions() -> TestResult {
+        for shared in [false, true] {
+            let f = Fixture::new()?;
+            let s = &f.service;
+            let path = f.dir.join("extension.json");
+            let mut doc: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            doc["roles"] = if shared {
+                json!(["welcome", "author", "reviewer"])
+            } else {
+                json!(["welcome"])
+            };
+            doc["sidebar"] = json!({"items":[{"type":"action","label":"Find","action":{"type":"mcp_tool","tool":"find","arguments":{}}}]});
+            fs::write(path, serde_json::to_vec(&doc)?)?;
+            let capabilities = s.preview_draft(&f.dir)?.capabilities;
+            assert!(capabilities
+                .iter()
+                .any(|text| text.contains("reserved for future use")));
+            assert!(capabilities
+                .iter()
+                .any(|text| text.contains("MCP runs local code")));
+            for badge in ["Adds a sidebar panel.", "Calls local MCP tools on click."] {
+                assert_eq!(capabilities.iter().any(|text| text == badge), shared);
+            }
+            let revision = f.install()?.record.install_revision;
+            {
+                let mut storage = s.storage()?;
+                let record = storage.state.extensions.get_mut("demo").ok_or("record")?;
+                record.discovered_tools.push(DiscoveredTool {
+                    name: "find".into(),
+                    description: String::new(),
+                    input_schema: default_tool_schema(),
+                });
+                storage.save()?;
+            }
+            s.set_mcp_enabled("demo", true, None)?;
+            s.set_tool_enabled("demo", "find", true, None)?;
+            for role in [ProjectRole::Author, ProjectRole::Reviewer] {
+                assert_eq!(
+                    s.active_agent_tools(role)?.extensions.len(),
+                    usize::from(shared)
+                );
+                let storage = s.storage()?;
+                assert_eq!(
+                    storage
+                        .check_access("demo", Access::Agent(role, "find"))
+                        .is_ok(),
+                    shared
+                );
+                assert_eq!(
+                    storage
+                        .check_access("demo", Access::Sidebar(role, &revision))
+                        .is_ok(),
+                    shared
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn damaged_snapshot_revokes_only_its_own_tools_in_either_order() -> TestResult {
+        for bad in ["alpha", "zulu"] {
+            let f = Fixture::new()?;
+            let s = &f.service;
+            let path = f.dir.join("extension.json");
+            let mut doc: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            for (id, role) in [
+                (bad, "author"),
+                ("healthy", "author"),
+                ("review", "reviewer"),
+            ] {
+                doc["id"] = json!(id);
+                doc["roles"] = json!([role]);
+                fs::write(&path, serde_json::to_vec(&doc)?)?;
+                f.install()?;
+                let mut storage = s.storage()?;
+                let r = storage.state.extensions.get_mut(id).ok_or("record")?;
+                r.mcp_enabled = true;
+                r.enabled_tools = vec!["find".into()];
+                r.discovered_tools = vec![DiscoveredTool {
+                    name: "find".into(),
+                    description: String::new(),
+                    input_schema: default_tool_schema(),
+                }];
+                storage.save()?;
+            }
+            let author = ProjectRole::Author;
+            assert_eq!(s.active_agent_tools(author)?.extensions.len(), 2);
+            let token = s.revocation(bad);
+            let extra = f.storage.join("installed").join(bad).join("extra");
+            fs::write(&extra, "tampered")?;
+            for (role, id) in [(author, "healthy"), (ProjectRole::Reviewer, "review")] {
+                let active = s.active_agent_tools(role)?;
+                assert!(active.degraded);
+                assert_eq!(active.extensions.len(), 1);
+                assert_eq!(active.extensions[0].extension_id, id);
+                assert!(!active.extensions[0].tools[0].2.is_cancelled());
+            }
+            assert!(token.is_cancelled());
+            fs::remove_file(extra)?;
+            let restored = s.active_agent_tools(author)?;
+            assert!(!restored.degraded);
+            assert_eq!(restored.extensions.len(), 2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn multiple_extensions_expose_all_enabled_tools_without_global_cap() -> TestResult {
+        let f = Fixture::new()?;
+        let s = &f.service;
+        let path = f.dir.join("extension.json");
+        let doc = fs::read_to_string(&path)?;
+        for id in ["first", "second", "third"] {
+            fs::write(&path, doc.replace("demo", id))?;
+            f.install()?;
+            {
+                let mut storage = s.storage()?;
+                let r = storage.state.extensions.get_mut(id).ok_or("record")?;
+                r.discovered_tools = (0..32)
+                    .map(|i| DiscoveredTool {
+                        name: format!("tool{i}"),
+                        description: String::new(),
+                        input_schema: default_tool_schema(),
+                    })
+                    .collect();
+                r.enabled_tools = r.discovered_tools.iter().map(|t| t.name.clone()).collect();
+                storage.save()?;
+            }
+            s.set_mcp_enabled(id, true, None)?;
+        }
+        let active = s.active_agent_tools(ProjectRole::Reviewer)?;
+        let count: usize = active.extensions.iter().map(|ext| ext.tools.len()).sum();
+        assert_eq!(count, 96);
+        assert!(s
+            .active_agent_tools(ProjectRole::Author)?
+            .extensions
+            .is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_linked_projects_and_nonexecutable_programs() -> TestResult {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let f = Fixture::new()?;
+        fs::set_permissions(f.dir.join("bin/server"), fs::Permissions::from_mode(0o600))?;
+        assert!(check_extension_dir(&f.dir)
+            .diagnostics
+            .iter()
+            .any(|d| d.field == "mcp.command"));
+        let data = f.temp.path().join("data");
+        fs::create_dir_all(&data)?;
+        symlink(&f.dir, data.join("projects"))?;
+        let app = crate::host::ServiceState::with_storage(
+            data,
+            f.temp.path().join("cache"),
+            f.temp.path().into(),
+        );
+        assert!(project_extension_data_path(&app, f.dir.to_str().ok_or("path")?, "demo").is_err());
+        Ok(())
     }
 
     #[test]
@@ -1537,9 +2268,9 @@ mod tests {
         let f = Fixture::new()?;
         let s = &f.service;
         let initial = f.reviewed()?;
-        assert!(s.install_from_draft(&f.dir, &initial, false).is_err());
+        assert!(s.install_from_draft(&f.dir, &initial, false, None).is_err());
         fs::write(f.dir.join("delete"), "gone")?;
-        assert!(s.install_from_draft(&f.dir, &initial, true).is_err());
+        assert!(s.install_from_draft(&f.dir, &initial, true, None).is_err());
         assert!(s.list()?.extensions.is_empty());
         let summary = f.install()?;
         assert!(
@@ -1548,12 +2279,13 @@ mod tests {
                 && summary.record.trusted_mcp_signature.is_some()
         );
         let snapshot = f.storage.join("installed/demo");
-        s.set_enabled("demo", false)?;
+        s.set_enabled("demo", false, None)?;
         s.update_settings(
             "demo",
             serde_json::from_value(json!({"size":5,"mode":"b"}))?,
+            None,
         )?;
-        s.set_secret("demo", "token", "do-not-return".into())?;
+        s.set_secret("demo", "token", "do-not-return".into(), None)?;
         fs::remove_file(f.dir.join("delete"))?;
         fs::write(f.dir.join("bin/server"), "changed\n")?;
         fs::write(f.dir.join("new"), "new")?;
@@ -1592,11 +2324,11 @@ mod tests {
         for key in ["config/demo.json", "secrets/demo.json", "state.json"] {
             assert_eq!(fs::metadata(f.storage.join(key))?.mode() & 0o777, 0o600);
         }
-        s.clear_secret("demo", "token")?;
+        s.clear_secret("demo", "token", None)?;
         assert!(s.get_settings("demo")?.secret_keys_set.is_empty());
-        s.set_secret("demo", "token", "delete-me".into())?;
+        s.set_secret("demo", "token", "delete-me".into(), None)?;
         s.set_sidebar_order(ProjectRole::Reviewer, vec!["demo".into()])?;
-        s.remove("demo")?;
+        s.remove("demo", None)?;
         assert!(s.list()?.extensions.is_empty());
         assert!(s.list()?.sidebar_order.reviewer.is_empty());
         for key in ["installed/demo", "config/demo.json", "secrets/demo.json"] {
@@ -1618,11 +2350,11 @@ mod tests {
             json!({"active":"yes"}),
         ] {
             assert!(s
-                .update_settings("demo", serde_json::from_value(v)?)
+                .update_settings("demo", serde_json::from_value(v)?, None)
                 .is_err());
         }
-        assert!(s.set_secret("demo", "mode", "x".into()).is_err());
-        assert!(s.clear_secret("demo", "unknown").is_err());
+        assert!(s.set_secret("demo", "mode", "x".into(), None).is_err());
+        assert!(s.clear_secret("demo", "unknown", None).is_err());
         assert!(s.get_settings("../demo").is_err());
         for key in ["../demo", "absent", "zotero", "demo/sub"] {
             assert!(s
@@ -1646,11 +2378,13 @@ mod tests {
             let s = &f.service;
             assert!(s.get_settings("demo").is_err());
             assert!(f.install().is_err());
-            assert!(s.remove("demo").is_err());
+            assert!(s.remove("demo", None).is_err());
             match key {
-                "state.json" => assert!(s.set_enabled("demo", false).is_err()),
-                "config/demo.json" => assert!(s.update_settings("demo", Values::new()).is_err()),
-                _ => assert!(s.set_secret("demo", "token", "x".into()).is_err()),
+                "state.json" => assert!(s.set_enabled("demo", false, None).is_err()),
+                "config/demo.json" => {
+                    assert!(s.update_settings("demo", Values::new(), None).is_err())
+                }
+                _ => assert!(s.set_secret("demo", "token", "x".into(), None).is_err()),
             }
             assert_eq!(fs::read_to_string(&path)?, "{broken");
         }
@@ -1670,7 +2404,10 @@ mod tests {
         assert_eq!(list.extensions[0].status, "tampered");
         assert!(!list.extensions[0].trusted);
         assert!(list.extensions[1].trusted);
-        assert!(f.service.set_secret("demo", "token", "x".into()).is_err());
+        assert!(f
+            .service
+            .set_secret("demo", "token", "x".into(), None)
+            .is_err());
         fs::remove_file(installed.join("extension.json"))?;
         assert!(!f.service.list()?.extensions[0].trusted);
         fs::remove_dir_all(installed)?;
@@ -1733,7 +2470,7 @@ mod tests {
         assert!(!check_extension_dir(&f.dir).valid);
         assert!(f
             .service
-            .install_from_draft(&f.dir, &reviewed, true)
+            .install_from_draft(&f.dir, &reviewed, true, None)
             .is_err());
         fs::remove_file(f.dir.join("escape"))?;
         assert!(metadata(Path::new("/dev/null")).is_err());
@@ -1820,6 +2557,72 @@ mod tests {
             "mcp.command"
         );
         assert!(crate::check_extension_cli(&f.dir, false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn finder_metadata_does_not_tamper_installed_snapshot() -> TestResult {
+        let f = Fixture::new()?;
+        f.install()?;
+        let installed = f.storage.join("installed/demo");
+        fs::write(installed.join(".DS_Store"), b"finder-layout")?;
+        let summary = f
+            .service
+            .list()?
+            .extensions
+            .into_iter()
+            .find(|e| e.id == "demo")
+            .ok_or("missing demo")?;
+        assert!(summary.trusted);
+        assert_eq!(summary.status, "installed");
+        // Even an empty directory disguised as .DS_Store is rejected in installed snapshots.
+        fs::remove_file(installed.join(".DS_Store"))?;
+        fs::create_dir(installed.join(".DS_Store"))?;
+        let empty_dir = f
+            .service
+            .list()?
+            .extensions
+            .into_iter()
+            .find(|e| e.id == "demo")
+            .ok_or("missing demo")?;
+        assert!(!empty_dir.trusted);
+        assert_eq!(empty_dir.status, "error");
+        fs::write(installed.join(".DS_Store/payload.js"), b"evil")?;
+        let tampered = f
+            .service
+            .list()?
+            .extensions
+            .into_iter()
+            .find(|e| e.id == "demo")
+            .ok_or("missing demo")?;
+        assert!(!tampered.trusted);
+        assert_eq!(tampered.status, "error");
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_record_without_install_revision_can_be_disabled_and_removed() -> TestResult {
+        let f = Fixture::new()?;
+        f.install()?;
+        let state_path = f.storage.join("state.json");
+        let mut raw: Value = serde_json::from_str(&fs::read_to_string(&state_path)?)?;
+        raw["extensions"]["demo"]
+            .as_object_mut()
+            .ok_or("missing demo record")?
+            .remove("installRevision");
+        fs::write(&state_path, serde_json::to_vec(&raw)?)?;
+        let summary = f
+            .service
+            .list()?
+            .extensions
+            .into_iter()
+            .find(|e| e.id == "demo")
+            .ok_or("missing demo")?;
+        assert!(!summary.record.install_revision.is_empty());
+        let rev = summary.record.install_revision.clone();
+        f.service.set_enabled("demo", false, Some(rev.clone()))?;
+        f.service.remove("demo", Some(rev))?;
+        assert!(f.service.list()?.extensions.is_empty());
         Ok(())
     }
 }

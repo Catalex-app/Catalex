@@ -24,36 +24,39 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("ignores older responses and older errors even when they arrive last", async () => {
-  let finish!: (result: unknown) => void;
-  let fail!: (error: Error) => void;
-  vi.mocked(invoke)
-    .mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-        }),
-    )
-    .mockImplementationOnce(
-      () =>
-        new Promise((_, reject) => {
-          fail = reject;
-        }),
-    );
+it("coalesces overlapping refreshes and discards superseded errors and data", async () => {
   const { refresh } = store.getState();
-  const first = refresh(),
-    second = refresh();
-  expect(store.getState().loading).toBe(true);
-  await refresh();
-  finish({ ...list, sidebarOrder: { author: [], reviewer: [] } });
-  fail(new Error("stale"));
-  await Promise.all([first, second]);
-  expect(store.getState()).toMatchObject({
-    ...list,
-    loaded: true,
-    loading: false,
-    error: null,
-  });
+  for (const reject of [true, false]) {
+    let finish!: () => void;
+    vi.mocked(invoke)
+      .mockClear()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve, fail) => {
+            finish = () =>
+              reject
+                ? fail(new Error("stale"))
+                : resolve({
+                    ...list,
+                    sidebarOrder: { author: [], reviewer: [] },
+                  });
+          }),
+      );
+    const first = refresh();
+    const second = refresh();
+    const third = refresh();
+    expect(store.getState().loading).toBe(true);
+    expect(invoke).toHaveBeenCalledOnce();
+    finish();
+    await Promise.all([first, second, third]);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(store.getState()).toMatchObject({
+      ...list,
+      loaded: true,
+      loading: false,
+      error: null,
+    });
+  }
   vi.mocked(invoke).mockRejectedValueOnce("unreadable");
   await refresh();
   expect(store.getState()).toMatchObject({
@@ -109,4 +112,19 @@ it("skips IPC without a desktop or browser harness", async () => {
   await store.getState().refresh();
   expect(store.getState().loaded).toBe(true);
   expect(invoke).not.toHaveBeenCalled();
+});
+
+it("keeps focus refresh available after listener registration fails", async () => {
+  vi.mocked(listen).mockRejectedValueOnce(new Error("Unavailable"));
+  function Owner() {
+    useCustomExtensionSync();
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(<Owner />));
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  expect(invoke).toHaveBeenCalledTimes(2);
+  await act(async () => root.unmount());
 });

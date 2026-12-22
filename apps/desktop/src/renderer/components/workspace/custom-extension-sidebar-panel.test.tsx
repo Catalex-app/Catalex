@@ -10,6 +10,8 @@ import {
   isSafeHttpsUrl,
   parseSidebarActionResult,
 } from "@/lib/extensions/custom-types";
+import { customSidebarContent } from "@/lib/extensions/sidebar-sections";
+import { useCustomExtensionsStore } from "@/stores/custom-extensions-store";
 import { CustomExtensionSidebarPanel } from "./custom-extension-sidebar-panel";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -45,6 +47,8 @@ function render(
     installedAt: "",
     sourcePathHint: "",
     error: null,
+    installRevision: "first",
+    configRevision: 0,
     installedDigest: "ok",
     trustedDigest: "ok",
     trustedMcpSignature: "ok",
@@ -71,6 +75,7 @@ function render(
       />,
     ),
   );
+  return extension;
 }
 function button(label: string) {
   const target = Array.from(container.querySelectorAll("button")).find(
@@ -142,6 +147,28 @@ it("rejects non-HTTPS schemes, missing hosts, whitespace and controls", () => {
     expect(isSafeHttpsUrl(url), url).toBe(false);
 });
 
+it("keeps results across refreshes and clears them on configuration changes", async () => {
+  const extension = render([tool]);
+  const [slot] = customSidebarContent([extension], "author");
+  const update = (configRevision: number) =>
+    act(() => {
+      useCustomExtensionsStore.setState({
+        extensions: [{ ...extension, configRevision }],
+      });
+    });
+  update(0);
+  act(() =>
+    root.render(<slot.Content section={slot.key} onOpenSettings={settings} />),
+  );
+  vi.mocked(invoke).mockResolvedValueOnce({ status: "Found" });
+  await click("Search");
+  update(0);
+  expect(container.textContent).toContain("Found");
+  update(1);
+  expect(container.textContent).not.toContain("Found");
+  act(() => useCustomExtensionsStore.setState({ extensions: [] }));
+});
+
 it("runs only on click, bounds result rows, and offers safe copy, open and clear", async () => {
   let finish!: (value: unknown) => void;
   vi.mocked(invoke).mockReturnValueOnce(
@@ -155,18 +182,19 @@ it("runs only on click, bounds result rows, and offers safe copy, open and clear
   expect(button("Search").disabled).toBe(true);
   expect(invoke).toHaveBeenCalledWith("extensions_invoke_sidebar_action", {
     id: "notes",
-    tool: "find",
-    arguments: { limit: 10 },
+    actionIndex: 0,
+    expectedRevision: "first",
   });
+  const copyText = " abc ".repeat(1000);
   const items = [
     {
       title: "Paper",
       subtitle: "By Ada",
       badge: "New",
-      copyText: "Citation",
+      copyText,
       url: "https://example.org/",
     },
-    ...Array.from({ length: 25 }, () => ({
+    ...Array.from({ length: 59 }, () => ({
       title: "Other",
       url: "javascript:alert(1)",
     })),
@@ -174,10 +202,11 @@ it("runs only on click, bounds result rows, and offers safe copy, open and clear
   await act(async () => finish({ status: "Found", items }));
   expect(container.textContent).toContain("Found");
   expect(container.textContent).toContain("PaperNewBy Ada");
-  expect(container.querySelectorAll('[title="Other"]')).toHaveLength(19);
+  expect(container.querySelectorAll('[title="Other"]')).toHaveLength(49);
+  expect(container.textContent).toContain("Showing 50 of 60 items");
   expect(container.querySelectorAll('[aria-label="Open"]')).toHaveLength(1);
   await click("Copy");
-  expect(writeText).toHaveBeenCalledWith("Citation");
+  expect(writeText).toHaveBeenCalledWith(copyText);
   await click("Open");
   expect(openExternal).toHaveBeenCalledWith("https://example.org/");
   await click("Clear");
@@ -200,10 +229,18 @@ it("bounds text and malformed fields and recovers from tool errors", async () =>
   expect(item?.title).toHaveLength(120);
   expect(item?.subtitle).toHaveLength(200);
   expect(item?.badge).toHaveLength(32);
-  expect(item?.copyText).toHaveLength(4096);
+  expect(item?.copyText).toBe(long);
+  expect(result.totalItems).toBeUndefined();
+  const mixed = parseSidebarActionResult({
+    items: [null, { title: " " }, ...Array(51).fill({ title: "Valid" })],
+  });
+  expect(mixed.items).toHaveLength(50);
+  expect(mixed.totalItems).toBe(51);
+  const summary = "📚".repeat(1000);
+  expect(parseSidebarActionResult({ text: summary }).text).toBe(summary);
   vi.mocked(invoke)
     .mockRejectedValueOnce("MCP runtime is not enabled yet.")
-    .mockResolvedValueOnce({ text: long });
+    .mockResolvedValueOnce({ text: `${summary}x` });
   render([tool]);
   await click("Search");
   expect(container.querySelector('[role="alert"]')?.textContent).toBe(
@@ -211,5 +248,22 @@ it("bounds text and malformed fields and recovers from tool errors", async () =>
   );
   await click("Search");
   expect(container.querySelector('[role="alert"]')).toBeNull();
-  expect(container.querySelector("p")?.textContent).toHaveLength(1000);
+  expect(container.querySelector("p")?.textContent).toBe(`${summary}…`);
+});
+
+it("omits result URLs over 2,048 characters", () => {
+  const url = "https://example.com/".padEnd(2048, "a");
+  const result = parseSidebarActionResult({
+    items: [
+      { title: "short", url },
+      { title: "long", url: url + "b" },
+    ],
+  });
+  expect(result.items?.map((i) => i.url)).toEqual([url, undefined]);
+});
+
+it("rejects whitespace-only summaries even above 1,000 spaces", () => {
+  expect(() => parseSidebarActionResult({ text: " ".repeat(1001) })).toThrow(
+    "The tool returned no displayable result.",
+  );
 });
