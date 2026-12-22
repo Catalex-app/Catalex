@@ -63,6 +63,38 @@ async fn compile_pdf(window: WindowContext, args: &Value, snapshot: bool) -> Res
     .map_err(|error| serde_json::to_value(error).unwrap_or_else(|error| json!(error.to_string())))
 }
 
+fn extension_request(service: &ServiceContext, command: &str, args: &Value) -> Result<Value, Value> {
+    let extensions = &service.custom_extensions;
+    let id = || argument::<String>(args, "id");
+    let draft = || argument::<std::path::PathBuf>(args, "draftDir");
+    let output = match command {
+        "extensions_list" => return result(extensions.list()),
+        "extensions_preview_draft" => return result(extensions.preview_draft(&draft()?)),
+        "extensions_get_settings" => return result(extensions.get_settings(&id()?)),
+        "extensions_install" => result(extensions.install_from_draft(
+            &draft()?,
+            &argument::<String>(args, "expectedDigest")?,
+            argument(args, "trustMcp")?,
+        )),
+        "extensions_remove" => result(extensions.remove(&id()?)),
+        "extensions_set_enabled" => result(extensions.set_enabled(&id()?, argument(args, "enabled")?)),
+        "extensions_set_sidebar_order" => result(extensions.set_sidebar_order(
+            argument(args, "role")?,
+            argument(args, "order")?,
+        )),
+        "extensions_update_settings" => result(extensions.update_settings(&id()?, argument(args, "values")?)),
+        "extensions_set_secret" => result(extensions.set_secret(
+            &id()?,
+            &argument::<String>(args, "key")?,
+            argument(args, "value")?,
+        )),
+        "extensions_clear_secret" => result(extensions.clear_secret(&id()?, &argument::<String>(args, "key")?)),
+        _ => return Err(json!("Unknown extension command")),
+    }?;
+    result(service.emit_global("extensions:changed", ()))?;
+    Ok(output)
+}
+
 pub(crate) async fn dispatch(
     service: ServiceContext,
     window_id: String,
@@ -417,6 +449,9 @@ pub(crate) async fn dispatch(
                 return Ok(json!([]));
             }
             result(agent_workspace::list_agent_workspaces(service.clone(), project_root))
+        }),
+        name if name.starts_with("extensions_") => tokio::task::block_in_place(|| {
+            extension_request(&service, command, &args)
         }),
         "zotero_status" => {
             let local_only = argument::<Option<bool>>(&args, "localOnly")?.unwrap_or(false);

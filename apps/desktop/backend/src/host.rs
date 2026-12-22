@@ -20,6 +20,7 @@ pub struct ServiceState {
     pub comments: Arc<crate::comments::CommentService>,
     pub project_files: Arc<crate::project_files::ProjectFiles>,
     pub questions: crate::agent_questions::AgentQuestions,
+    pub custom_extensions: Arc<crate::custom_extensions::CustomExtensionService>,
     pub zotero: Arc<crate::zotero::ZoteroService>,
 }
 
@@ -43,7 +44,8 @@ impl ServiceState {
         cache_dir: PathBuf,
         resource_dir: PathBuf,
     ) -> ServiceContext {
-        Self::with_bound_project(data_dir, cache_dir, resource_dir, None, None)
+        let extensions = Arc::new(crate::custom_extensions::CustomExtensionService::new(data_dir.clone()));
+        Self::with_bound_project(data_dir, cache_dir, resource_dir, None, None, extensions)
     }
 
     pub(crate) fn with_bound_project(
@@ -52,6 +54,7 @@ impl ServiceState {
         resource_dir: PathBuf,
         project: Option<(PathBuf, crate::project_storage::ProjectStoragePaths, String)>,
         retained: Option<&ServiceContext>,
+        custom_extensions: Arc<crate::custom_extensions::CustomExtensionService>,
     ) -> ServiceContext {
         let reviewer_chat_storage = project.as_ref().map(|(root, paths, _)| {
             (root.clone(), paths.project_id.clone(), data_dir.with_file_name("sessions"))
@@ -74,6 +77,7 @@ impl ServiceState {
             comments: retained.map(|base| base.comments.clone()).unwrap_or_default(),
             project_files: retained.map(|base| base.project_files.clone()).unwrap_or_default(),
             questions: Default::default(),
+            custom_extensions,
             zotero,
         })
     }
@@ -104,6 +108,10 @@ impl ServiceState {
         let storage = self.bound_project_storage.as_ref()
             .map_or(&self.data_dir, |(_, paths, _)| &paths.data_dir);
         write_message(&json!({"event": event, "payload": payload, "storageContext": storage}))
+    }
+
+    pub fn emit_global(&self, event: &str, payload: impl Serialize) -> Result<(), String> {
+        write_message(&json!({"event": event, "payload": payload}))
     }
 
     pub async fn close_window(&self, window_id: &str) {

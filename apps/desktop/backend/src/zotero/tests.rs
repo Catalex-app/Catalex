@@ -618,6 +618,7 @@ fn make_test_service(
         web_base,
     ));
     Arc::new(ServiceState {
+        custom_extensions: std::sync::Arc::new(crate::custom_extensions::CustomExtensionService::new(data_dir.clone())),
         data_dir,
         cache_dir,
         resource_dir,

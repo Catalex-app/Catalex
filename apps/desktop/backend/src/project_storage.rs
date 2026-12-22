@@ -1404,6 +1404,7 @@ mod tests {
         fn new() -> Self {
             let temp = TempDir::new().unwrap();
             let app = std::sync::Arc::new(crate::host::ServiceState {
+                custom_extensions: std::sync::Arc::new(crate::custom_extensions::CustomExtensionService::new(temp.path().join("data"))),
                 reviewer_chat_storage: None,
                 bound_project_storage: None,
                 data_dir: temp.path().join("data"),

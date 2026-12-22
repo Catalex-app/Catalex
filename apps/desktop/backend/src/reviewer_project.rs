@@ -118,6 +118,7 @@ impl ReviewerContext {
             base.resource_dir.clone(),
             Some((self.project_root.clone(), self.project_paths.clone(), self.project.review.id.clone())),
             retain_project.then_some(base),
+            base.custom_extensions.clone(),
         )
     }
 }
@@ -639,6 +640,7 @@ mod tests {
         storage.set_files(&first.reviewer_project_id, 0, &["paper.pdf".into()]).unwrap();
         let registered = reviewer_context(context.clone(), root).unwrap();
         let app = registered.bind(&context, false);
+        assert!(std::sync::Arc::ptr_eq(&app.custom_extensions, &context.custom_extensions));
         let mut state = workflow::load(&app).unwrap();
         let mut update = |action| {
             state = workflow::update(&app, state.revision, action).unwrap();

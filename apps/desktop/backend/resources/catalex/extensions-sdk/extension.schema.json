@@ -1,0 +1,443 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Catalex extension v1",
+  "$comment": "Run --check-extension for unique setting IDs, numeric bounds and defaults, option membership, URL parsing, typed references and filesystem checks.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "name", "version", "description"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^(?!.*--)[a-z][a-z0-9-]{0,46}[a-z0-9]$",
+      "not": {
+        "enum": [
+          "zotero",
+          "spelling",
+          "manage",
+          "core",
+          "catalex",
+          "extensions",
+          "author",
+          "reviewer"
+        ]
+      }
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[!-~]{1,32}$",
+      "maxLength": 32
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "icon": {
+      "enum": [
+        "puzzle",
+        "book-open",
+        "globe",
+        "search",
+        "terminal",
+        "sparkles",
+        "database",
+        "file-text",
+        "wrench",
+        "flask-conical",
+        "link",
+        "bookmark",
+        "shield",
+        "cpu",
+        "layers",
+        "folder"
+      ]
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "enum": ["author", "reviewer"]
+      },
+      "maxItems": 2,
+      "minItems": 1,
+      "uniqueItems": true,
+      "default": ["author"]
+    },
+    "settings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/setting"
+      },
+      "maxItems": 24,
+      "default": [],
+      "uniqueItems": true
+    },
+    "sidebar": {
+      "$ref": "#/$defs/sidebar"
+    },
+    "mcp": {
+      "$ref": "#/$defs/mcp"
+    }
+  },
+  "if": {
+    "required": ["sidebar"],
+    "properties": {
+      "sidebar": {
+        "properties": {
+          "items": {
+            "contains": {
+              "required": ["action"],
+              "properties": {
+                "action": {
+                  "properties": {
+                    "type": {
+                      "const": "mcp_tool"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "then": {
+    "required": ["mcp"]
+  },
+  "$defs": {
+    "setting": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "id", "label"],
+          "properties": {
+            "type": {
+              "const": "boolean"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,47}$"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+            },
+            "description": {
+              "type": "string"
+            },
+            "default": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "id", "label"],
+          "properties": {
+            "type": {
+              "const": "string"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,47}$"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+            },
+            "description": {
+              "type": "string"
+            },
+            "default": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "id", "label"],
+          "properties": {
+            "type": {
+              "const": "number"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,47}$"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+            },
+            "description": {
+              "type": "string"
+            },
+            "default": {
+              "type": "number"
+            },
+            "min": {
+              "type": "number"
+            },
+            "max": {
+              "type": "number"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "id", "label", "options"],
+          "properties": {
+            "type": {
+              "const": "select"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,47}$"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+            },
+            "description": {
+              "type": "string"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "maxItems": 50,
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "default": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "id", "label"],
+          "properties": {
+            "type": {
+              "const": "secret"
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,47}$"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+            },
+            "description": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "sidebar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+        },
+        "defaultHeight": {
+          "type": "integer",
+          "minimum": 80,
+          "maximum": 360,
+          "default": 140
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/item"
+          },
+          "maxItems": 16
+        }
+      }
+    },
+    "item": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "label", "value"],
+          "properties": {
+            "type": {
+              "const": "status"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "label", "action"],
+          "properties": {
+            "type": {
+              "const": "action"
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80,
+              "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+            },
+            "action": {
+              "$ref": "#/$defs/action"
+            }
+          }
+        }
+      ]
+    },
+    "action": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "const": "open_settings"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "text"],
+          "properties": {
+            "type": {
+              "const": "copy_text"
+            },
+            "text": {
+              "type": "string",
+              "pattern": "\\S",
+              "maxLength": 4096
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "url"],
+          "properties": {
+            "type": {
+              "const": "open_url"
+            },
+            "url": {
+              "type": "string",
+              "pattern": "^https://(?![/#?])[^\\s\\u0000-\\u001f\\u007f-\\u009f\\\\]+$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "tool"],
+          "properties": {
+            "type": {
+              "const": "mcp_tool"
+            },
+            "tool": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+            },
+            "arguments": {
+              "type": "object",
+              "default": {}
+            }
+          }
+        }
+      ]
+    },
+    "mcp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command"],
+      "properties": {
+        "command": {
+          "type": "string",
+          "pattern": "^(?=.*\\S)(?!/|.*//|(?:.*/)?\\.\\.(?:/|$)|(?:.*/)?\\.$|.*/$)[^:\\\\\\u0000\\r\\n]+$"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000]*$"
+          },
+          "maxItems": 32,
+          "default": []
+        },
+        "env": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^(?!(?:[Pp][Aa][Tt][Hh]|[Hh][Oo][Mm][Ee]|[Tt][Mm][Pp][Dd][Ii][Rr]|[Uu][Ss][Ee][Rr]|[Ss][Hh][Ee][Ll][Ll]|[Nn][Oo][Dd][Ee]_[Oo][Pp][Tt][Ii][Oo][Nn][Ss]|[Pp][Yy][Tt][Hh][Oo][Nn][Ss][Tt][Aa][Rr][Tt][Uu][Pp]|[Pp][Yy][Tt][Hh][Oo][Nn][Pp][Aa][Tt][Hh])$)(?!(?:[Ll][Dd]_|[Dd][Yy][Ll][Dd]_|[Cc][Aa][Tt][Aa][Ll][Ee][Xx]_))[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^(?:[^$\\u0000]|\\$(?!\\{)|\\$\\{(?:setting|secret):[A-Za-z][A-Za-z0-9_-]{0,47}\\})*$"
+          },
+          "default": {}
+        },
+        "promptRule": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 120,
+          "default": 30
+        }
+      }
+    }
+  }
+}

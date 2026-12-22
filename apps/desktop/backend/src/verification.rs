@@ -1037,6 +1037,7 @@ mod tests {
 
     fn test_window(dir: &Path) -> WindowContext {
         let service = Arc::new(crate::host::ServiceState {
+            custom_extensions: std::sync::Arc::new(crate::custom_extensions::CustomExtensionService::new(dir.join("data"))),
             reviewer_chat_storage: None,
             bound_project_storage: None,
             data_dir: dir.join("data"),

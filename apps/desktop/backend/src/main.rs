@@ -9,6 +9,20 @@ async fn main() {
     // run tectonic in this subprocess and exit. This isolates tectonic's global C state
     // so that a failed compilation doesn't poison the font cache for subsequent runs.
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "--check-extension") {
+        if !(args.len() == 3 || (args.len() == 4 && args[3] == "--json")) || args[2] == "--json" {
+            eprintln!("Usage: catalex-desktop --check-extension <dir> [--json]");
+            std::process::exit(2);
+        }
+        match catalex_desktop_lib::check_extension_cli(std::path::Path::new(&args[2]), args.len() == 4) {
+            Ok(output) => println!("{output}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.len() >= 4 && args[1] == "--tectonic-compile" {
         let work_dir = std::path::Path::new(&args[2]);
         let main_file = &args[3];
