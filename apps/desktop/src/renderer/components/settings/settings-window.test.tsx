@@ -1,3 +1,8 @@
+import { invoke } from "@/lib/desktop/core";
+import { open as openFolder } from "@/lib/desktop/dialog";
+import { browserHarness } from "@/lib/desktop/bridge";
+import { ensureDesktopBrowserMocks } from "@/dev/desktop-browser-mocks";
+import { useCustomExtensionsStore } from "@/stores/custom-extensions-store";
 import { isMacPlatform } from "@/lib/keyboard-shortcuts";
 import { listen } from "@/lib/desktop/event";
 import { toast } from "sonner";
@@ -208,6 +213,246 @@ describe("SettingsWindow", () => {
     act(() => button!.click());
   }
 
+  it("reviews a draft, retries changed files, manages fields and persists role ordering", async () => {
+    ensureDesktopBrowserMocks();
+    const harness = browserHarness()!;
+    const host = vi.mocked(invoke);
+    const folder = vi.mocked(openFolder);
+    folder.mockResolvedValue("/draft");
+    let changed = true;
+    host.mockImplementation(async (cmd, args) => {
+      if (cmd === "extensions_install" && changed) {
+        changed = false;
+        throw new Error("Draft changed. Preview it again before installing.");
+      }
+      if (cmd.startsWith("extensions_")) return harness.invoke(cmd, args);
+    });
+    const button = async (label: string, scope: ParentNode = document) => {
+      const target = Array.from(scope.querySelectorAll("button")).find(
+        (el) =>
+          (el.getAttribute("aria-label") ?? el.textContent?.trim()) === label,
+      );
+      expect(target, label).toBeDefined();
+      await act(async () => target!.click());
+    };
+    const input = (label: string) =>
+      container.querySelector<HTMLInputElement>(
+        `input[aria-label="${label}"]`,
+      )!;
+    const edit = async (label: string, value: string, commit = true) => {
+      const element = input(label);
+      act(() => {
+        element.focus();
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )!.set!.call(element, value);
+        element.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      if (commit)
+        await act(async () =>
+          element.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+          ),
+        );
+    };
+    const dialog = () => document.querySelector('[role="dialog"]')!;
+    const nav = () => container.querySelector("nav")!.textContent;
+    const store = useCustomExtensionsStore;
+    try {
+      act(() => useZoteroStore.setState({ status: connectedStatus }));
+      await button("Manage");
+      await button("Install from folder");
+      expect(folder).toHaveBeenCalledWith({
+        directory: true,
+        multiple: false,
+        title: "Select extension folder",
+      });
+      expect(dialog().textContent).toContain("Reviewer access");
+      expect(dialog().textContent).toContain("your user account");
+      expect(dialog().textContent).toContain(`\${secret:token}`);
+      expect(dialog().querySelector("details pre")?.textContent).toContain(
+        "+++ b/extension.json",
+      );
+      await button("Install & Trust");
+      expect(host).toHaveBeenCalledWith("extensions_install", {
+        draftDir: "/draft",
+        expectedDigest: "1.0.0",
+        trustMcp: true,
+      });
+      expect(dialog().textContent).toContain("Draft changed");
+      await button("Preview again");
+      await button("Install & Trust");
+      expect(nav()).toContain("Reading List");
+      expect(
+        container.querySelector('[aria-label="Reviewer"]')?.textContent,
+      ).not.toContain("Zotero");
+      await button("Move Reading List up");
+      expect(store.getState().sidebarOrder).toEqual({
+        author: ["reading-list", "zotero"],
+        reviewer: [],
+      });
+      await button("Move Reading List down");
+      expect(store.getState().sidebarOrder.author).toEqual([
+        "zotero",
+        "reading-list",
+      ]);
+      await button("Enable Reading List");
+      expect(nav()).not.toContain("Reading List");
+      search("Paper limit");
+      clickButton("Paper limit");
+      await act(async () => {
+        await new Promise(requestAnimationFrame);
+      });
+      expect(
+        vi.mocked(Element.prototype.scrollIntoView).mock.contexts,
+      ).toContain(
+        container.querySelector(
+          '[data-settings-row-id="manage-ext-reading-list"]',
+        ),
+      );
+      search("");
+      await button("Enable Reading List");
+      await button("Reading List");
+      await button("Sync reading list");
+      await edit("Collection", "New papers");
+      await edit("Paper limit", "110");
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        "100",
+      );
+      await edit("Paper limit", "42");
+      expect(
+        container.querySelector('[aria-label="Sort by"]')?.textContent,
+      ).toContain("Date");
+      const select = container.querySelector<HTMLElement>(
+        '[aria-label="Sort by"]',
+      )!;
+      const pressEnter = (element: Element) =>
+        act(async () => {
+          element.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+          );
+        });
+      await pressEnter(select);
+      const option = Array.from(
+        document.querySelectorAll('[role="option"]'),
+      ).find((node) => node.textContent === "Title")!;
+      await pressEnter(option);
+      expect(select.textContent).toContain("Title");
+      await edit("API key", "private", false);
+      expect(input("API key").type).toBe("password");
+      await button("Save");
+      expect(input("API key").value).toBe("");
+      expect(container.textContent).toContain("Saved");
+      expect(await store.getState().getSettings("reading-list")).toEqual({
+        values: {
+          sync: false,
+          collection: "New papers",
+          limit: 42,
+          sort: "Title",
+        },
+        secretKeysSet: ["token"],
+      });
+      await button("Clear");
+      expect(container.textContent).not.toContain("Saved");
+      await button("Update from folder");
+      expect(dialog().textContent).toContain("1 modified");
+      await button("Update & Trust");
+      expect(container.textContent).toContain("1.1.0");
+      expect(input("Collection").value).toBe("New papers");
+      await act(async () => store.getState().setEnabled("reading-list", false));
+      expect(
+        container.querySelector('[aria-label="Manage extensions"]'),
+      ).not.toBeNull();
+      await button("Enable Reading List");
+      window.history.replaceState(
+        null,
+        "",
+        "/?settings=1&section=ext:reading-list",
+      );
+      await act(async () => root.render(<SettingsWindow key="custom" />));
+      expect(input("Collection").value).toBe("New papers");
+      const [installed] = store.getState().extensions;
+      act(() =>
+        store.setState({
+          extensions: [
+            {
+              ...installed,
+              manifest: null,
+              trusted: false,
+              status: "tampered",
+              error: "Installed files changed.",
+            },
+          ],
+        }),
+      );
+      expect(nav()).not.toContain("Reading List");
+      const broken = container.querySelector(
+        '[data-settings-row-id="manage-ext-reading-list"]',
+      )!;
+      expect(broken.textContent).toContain("Tampered");
+      expect(
+        broken.querySelector<HTMLButtonElement>('[role="switch"]')?.disabled,
+      ).toBe(true);
+      expect(container.querySelector('[aria-label="Reviewer"]')).toBeNull();
+      await act(async () => store.getState().refresh());
+      await button("Reading List");
+      await button("Remove");
+      expect(dialog().textContent).toContain("saved secrets");
+      await button("Remove", dialog());
+      expect(nav()).not.toContain("Reading List");
+      expect(container.textContent).toContain(
+        "No custom extensions installed.",
+      );
+    } finally {
+      host.mockReset();
+      folder.mockReset();
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+      act(() => store.setState(store.getInitialState(), true));
+    }
+  });
+
+  it("shows validation diagnostics with no install action", async () => {
+    const initial = useCustomExtensionsStore.getState();
+    try {
+      vi.mocked(openFolder).mockResolvedValueOnce("/invalid");
+      useCustomExtensionsStore.setState({
+        previewDraft: async () => ({
+          valid: false,
+          manifest: null,
+          digest: null,
+          capabilities: [],
+          isUpdate: false,
+          diagnostics: [
+            { severity: "error", field: "id", message: "Invalid ID" },
+          ],
+          diff: {
+            added: 0,
+            removed: 0,
+            modified: 0,
+            unchanged: 0,
+            truncated: false,
+            files: [],
+          },
+        }),
+      });
+      clickButton("Manage");
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-settings-row-id="install-extension"]',
+          )!
+          .click();
+      });
+      const dialog = document.querySelector('[role="dialog"]')!;
+      expect(dialog.textContent).toContain("Invalid ID");
+      expect(
+        Array.from(dialog.querySelectorAll("button"), (b) => b.textContent),
+      ).toEqual(["Close"]);
+    } finally {
+      act(() => useCustomExtensionsStore.setState(initial));
+    }
+  });
   it("loads status before visiting Zotero and resyncs Keyboard and search on focus", async () => {
     expect(refreshOnMount).toHaveBeenCalledOnce();
     clickButton("Keyboard");
@@ -242,9 +487,7 @@ describe("SettingsWindow", () => {
       await new Promise(requestAnimationFrame);
     });
     expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(
-      container.querySelector(
-        '[data-settings-row-id="zotero-extension-enabled"]',
-      ),
+      container.querySelector('[data-settings-row-id="manage-ext-zotero"]'),
     );
   });
 
@@ -253,7 +496,16 @@ describe("SettingsWindow", () => {
     await act(async () => root.render(<SettingsWindow key="reopened" />));
     const section = () =>
       container.querySelector('[aria-label="Zotero settings"]');
-    expect(section()).not.toBeNull();
+    expect(section()).toBeNull();
+    expect(
+      container.querySelector('[data-settings-row-id="manage-ext-zotero"]'),
+    ).not.toBeNull();
+    act(() =>
+      useZoteroStore.setState({
+        status: connectedStatus,
+        refreshStatus: async () => connectedStatus,
+      }),
+    );
     clickButton("Keyboard");
     expect(section()).toBeNull();
     const navigate = vi
@@ -362,7 +614,8 @@ describe("SettingsWindow", () => {
         return connectedStatus;
       },
     });
-    const section = await openZoteroSettings();
+    clickButton("Manage");
+    const section = container;
     await act(async () =>
       section
         .querySelector<HTMLButtonElement>(
@@ -395,7 +648,7 @@ describe("SettingsWindow", () => {
       );
     expect(headings()).toEqual(["General", "Extensions", "System"]);
     const extensions = container.querySelectorAll("nav h2")[1]?.parentElement;
-    expect(extensions?.querySelector("button")?.textContent).toBe("Zotero");
+    expect(extensions?.querySelector("button")?.textContent).toBe("Manage");
 
     const input = container.querySelector(
       'input[type="search"]',
@@ -415,7 +668,7 @@ describe("SettingsWindow", () => {
     }
   });
 
-  it("keeps language and dictionary accessible when Spell Check is off under Extensions", async () => {
+  it("routes disabled Spell Check settings to Manage and preserves the dictionary", async () => {
     const original = useSettingsStore.getState();
     try {
       act(() =>
@@ -428,18 +681,32 @@ describe("SettingsWindow", () => {
       expect(groups[0].parentElement?.textContent).not.toContain("Spell Check");
       expect(groups[1].textContent).toBe("Extensions");
       expect(groups[1].parentElement?.textContent).toContain("Spell Check");
-      clickButton("Spell Check");
+      clickButton("Manage");
       const toggle = container.querySelector<HTMLButtonElement>(
         '[role="switch"][aria-label="Spell Check"]',
       )!;
       act(() => toggle.click());
       expect(toggle.getAttribute("aria-checked")).toBe("false");
       expect(useSettingsStore.getState().spellCheck).toBe(false);
+      expect(groups[1].parentElement?.textContent).not.toContain("Spell Check");
+      search("Personal Dictionary");
+      clickButton("Personal Dictionary");
+      await act(async () => {
+        await new Promise(requestAnimationFrame);
+      });
+      const manageRow = container.querySelector(
+        '[data-settings-row-id="manage-ext-spelling"]',
+      )!;
       expect(
-        container.querySelector<HTMLButtonElement>(
-          '[aria-label="Spelling language"]',
-        )?.disabled,
-      ).toBe(false);
+        vi.mocked(Element.prototype.scrollIntoView).mock.contexts,
+      ).toContain(manageRow);
+      search("");
+      act(() => manageRow.querySelector("button")!.click());
+      clickButton("Spell Check");
+      expect(
+        container.querySelector('[aria-label="Spelling language"]'),
+      ).not.toBeNull();
+      expect(container.querySelector('[role="switch"]')).toBeNull();
       clickButton("Appearance");
       search("Personal Dictionary");
       clickButton("Personal Dictionary");
@@ -463,7 +730,7 @@ describe("SettingsWindow", () => {
     }
   });
 
-  it("shows only the extension switch and preservation note when Zotero is off", async () => {
+  it("moves the Zotero switch to Manage and returns there after external disable", async () => {
     const updateConnectorSettings = vi.fn(async ({ extensionEnabled }) => {
       const status = {
         ...connectedStatus,
@@ -481,37 +748,29 @@ describe("SettingsWindow", () => {
       }),
     );
     const section = await openZoteroSettings();
-    const row = section.querySelector(
-      '[data-settings-row-id="zotero-extension-enabled"]',
-    );
-    expect(row?.firstElementChild?.textContent).toBe("Zotero extension");
-    const toggle = section.querySelector<HTMLButtonElement>(
-      'button[aria-label="Enable Zotero extension"]',
-    );
-    const rowIds = () =>
-      Array.from(section.querySelectorAll("[data-settings-row-id]"), (row) =>
-        row.getAttribute("data-settings-row-id"),
-      );
-    const enabledRows = rowIds();
-    const note =
-      "Turn on to show Zotero in the workspace sidebar and connect your reference library. Saved settings and project scopes are preserved.";
-    await act(async () => toggle?.click());
+    expect(
+      section.querySelector('[aria-label="Enable Zotero extension"]'),
+    ).toBeNull();
+    clickButton("Manage");
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Enable Zotero extension"]',
+    )!;
+    await act(async () => toggle.click());
     expect(updateConnectorSettings).toHaveBeenLastCalledWith({
       extensionEnabled: false,
     });
-    expect(rowIds()).toEqual(["zotero-extension-enabled"]);
-    expect(section.textContent).not.toContain("Local (Zotero Desktop)");
-    expect(section.textContent).not.toContain("Web API");
-    expect(section.querySelector("p.text-muted-foreground")?.textContent).toBe(
-      note,
-    );
-    await act(async () => toggle?.click());
+    expect(container.querySelector("nav")?.textContent).not.toContain("Zotero");
+    await act(async () => toggle.click());
     expect(updateConnectorSettings).toHaveBeenLastCalledWith({
       extensionEnabled: true,
     });
-    expect(rowIds()).toEqual(enabledRows);
-    expect(section.textContent).toContain("Local · Better BibTeX");
-    expect(section.textContent).not.toContain(note);
+    expect((await openZoteroSettings()).textContent).toContain(
+      "Local · Better BibTeX",
+    );
+    act(() => useZoteroStore.setState({ status: disabled }));
+    expect(
+      container.querySelector('[aria-label="Manage extensions"]'),
+    ).not.toBeNull();
   });
 
   it.each([
@@ -653,7 +912,6 @@ describe("SettingsWindow", () => {
     );
     expect(rows.map((row) => row.getAttribute("data-settings-row-id"))).toEqual(
       [
-        "zotero-extension-enabled",
         "zotero-status",
         "zotero-local-api",
         "zotero-local-port",

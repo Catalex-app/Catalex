@@ -140,16 +140,20 @@ try {
   await settings.screenshot({
     path: path.join(artifacts, "dictionary-populated.png"),
   });
+  await settings.getByRole("combobox", { name: "Spelling language" }).click();
+  await settings
+    .getByRole("option", { name: "English (UK)", exact: true })
+    .click();
+  await settings.getByRole("button", { name: "Manage", exact: true }).click();
   const toggle = settings.getByRole("switch", {
     name: "Spell Check",
     exact: true,
   });
   await toggle.click();
   await expect(spelling(page)).toHaveCount(0);
-  await settings.getByRole("combobox", { name: "Spelling language" }).click();
-  await settings
-    .getByRole("option", { name: "English (UK)", exact: true })
-    .click();
+  await expect(
+    settings.getByRole("button", { name: "Spell Check", exact: true }),
+  ).toHaveCount(0);
   await settings.screenshot({ path: path.join(artifacts, "settings.png") });
   await app.close();
   page = await start();
@@ -163,10 +167,22 @@ try {
   await expect(page.locator(".cm-content")).toBeVisible();
   await expect(spelling(page)).toHaveCount(0);
   settings = await openSettings(page);
-  await openSpellCheck(settings);
+  await settings.getByRole("button", { name: "Manage", exact: true }).click();
+  await expect(
+    settings.getByRole("button", { name: "Spell Check", exact: true }),
+  ).toHaveCount(0);
   await settings
     .getByRole("switch", { name: "Spell Check", exact: true })
     .click();
+  await openSpellCheck(settings);
+  await expect(
+    settings.getByRole("combobox", { name: "Spelling language" }),
+  ).toContainText("English (UK)");
+  await expect(
+    spellCheckSettings(settings).getByRole("button", {
+      name: "Remove sentnce",
+    }),
+  ).toBeVisible();
   await expect(spelling(page).filter({ hasText: /^color$/ })).toBeVisible();
   await expect(spelling(page).filter({ hasText: /^Colour$/ })).toHaveCount(0);
   await expect(spelling(page).filter({ hasText: /^sentnce$/ })).toHaveCount(0);

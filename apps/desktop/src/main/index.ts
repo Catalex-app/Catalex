@@ -52,7 +52,7 @@ import {
 } from "./chat-checkpoints";
 import { WorkspaceStateStorage } from "./workspace-state-storage";
 import { PdfSnapshots } from "./pdf-snapshots";
-import { BUILTIN_EXTENSION_SECTION_IDS } from "../builtin-extensions";
+import { isExtensionSettingsSection } from "../builtin-extensions";
 import {
   hasAllowedExternalUrlScheme,
   isAllowedExternalUrl,
@@ -972,14 +972,11 @@ async function hostCommand(
       )
         ? args.provider
         : "";
-      const section = [
-        "agent",
-        "storage",
-        "about",
-        ...BUILTIN_EXTENSION_SECTION_IDS,
-      ].includes(args.section)
-        ? args.section
-        : null;
+      const section =
+        ["agent", "storage", "about"].includes(args.section) ||
+        isExtensionSettingsSection(args.section)
+          ? args.section
+          : null;
       const query = new URLSearchParams({ settings: "1" });
       // Storage can open on one stored project, named by its storage ID.
       const storedProject =

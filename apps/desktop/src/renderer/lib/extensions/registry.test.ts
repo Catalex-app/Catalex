@@ -67,7 +67,7 @@ describe("built-in extensions", () => {
       spelling.settings
         .getSearchEntries(false)
         .map((entry) => entry.scrollRowId),
-    ).toEqual(["spelling-enabled", "spelling-language", "personal-dictionary"]);
+    ).toEqual(Array(3).fill("manage-ext-spelling"));
   });
 
   it("reacts independently to the Zotero and Spell Check switches", () => {
@@ -143,7 +143,9 @@ describe("built-in extensions", () => {
     const { settings } = getBuiltinExtension("zotero");
     expect(settings.getSearchEntries(true)).toHaveLength(7);
     for (const entry of settings.getSearchEntries(true))
-      expect(entry.scrollRowId).toBe(entry.id);
+      expect(entry.scrollRowId).toBe(
+        entry.id === settings.enableRowId ? "zotero-status" : entry.id,
+      );
     for (const entry of settings.getSearchEntries(false))
       expect(entry.scrollRowId).toBe(settings.enableRowId);
   });

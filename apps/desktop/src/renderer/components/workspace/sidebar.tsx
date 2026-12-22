@@ -122,7 +122,7 @@ import {
   findCurrentOutlineLine,
 } from "@/lib/document-outline";
 import { useSidebarExtensions } from "@/lib/extensions/sidebar-sections";
-import type { BuiltinExtensionId } from "../../../builtin-extensions";
+import type { ExtensionSettingsSection } from "../../../builtin-extensions";
 import { SessionListPanel } from "@/components/agent-chat/session-list-panel";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
@@ -195,7 +195,7 @@ const HANDWRITTEN_CJK_CAT_FONT = `"Hannotate SC", "Xingkai SC", "Kaiti SC", "STK
 const HANDWRITTEN_CJK_BOLD_SHADOW =
   "0.45px 0 currentColor, -0.45px 0 currentColor, 0 0.45px currentColor, 0 -0.45px currentColor";
 
-function openSettingsWindow(section?: "about" | BuiltinExtensionId) {
+function openSettingsWindow(section?: "about" | ExtensionSettingsSection) {
   invoke("open_settings_window", section ? { section } : undefined).catch(
     (error) => {
       log.error("Failed to open settings window", { error: String(error) });

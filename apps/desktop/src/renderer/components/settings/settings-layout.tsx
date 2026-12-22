@@ -20,9 +20,11 @@ export function SettingsRow({
       className="grid min-h-10 scroll-mt-4 gap-3 border-border/45 border-t py-2 first:border-t-0 sm:grid-cols-[max-content_minmax(0,1fr)] sm:items-center"
     >
       <div className="flex min-h-8 min-w-0 items-center gap-1.5">
-        <div className="whitespace-nowrap font-normal text-muted-foreground text-sm">
-          {title}
-        </div>
+        {title ? (
+          <div className="whitespace-nowrap font-normal text-muted-foreground text-sm">
+            {title}
+          </div>
+        ) : null}
         {titleAction}
       </div>
       <div

@@ -1,12 +1,17 @@
 import { LibraryIcon, SpellCheckIcon, type LucideIcon } from "lucide-react";
 import { type ComponentType, useMemo } from "react";
 import {
+  customExtensionSectionId,
+  EXTENSIONS_MANAGE_SECTION_ID,
+  type ExtensionSettingsSection,
   type BuiltinExtensionId,
   type BuiltinExtensionMeta,
   type BuiltinExtensionRole,
   SPELLING_META,
   ZOTERO_META,
 } from "../../../builtin-extensions";
+import { useCustomExtensionsStore } from "@/stores/custom-extensions-store";
+import { isActiveExtension } from "./custom-types";
 import { SpellingSettings } from "@/components/settings/spelling-settings";
 import { SPELLING_LANGUAGES } from "@/lib/spelling/types";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -29,7 +34,7 @@ export interface BuiltinExtensionDefinition extends BuiltinExtensionMeta {
   settings: {
     sectionId: BuiltinExtensionMeta["settingsSectionId"];
     enableRowId: string;
-    Component: ComponentType<{ onReenabled?: () => void }>;
+    Component: ComponentType;
     getSearchEntries(enabled: boolean): ExtensionSettingsSearchEntry[];
   };
   shortcutIds?: readonly KeyboardShortcutActionId[];
@@ -38,7 +43,7 @@ export interface BuiltinExtensionDefinition extends BuiltinExtensionMeta {
   ensureGlobalStatusLoaded?(refresh?: boolean): Promise<void>;
 }
 
-const enableRowId = "zotero-extension-enabled";
+const enableRowId = "manage-ext-zotero";
 const zoteroSearchEntries = [
   {
     id: enableRowId,
@@ -143,7 +148,11 @@ export const ZOTERO_EXTENSION: BuiltinExtensionDefinition = {
     getSearchEntries(enabled) {
       return zoteroSearchEntries.map((entry) => ({
         ...entry,
-        scrollRowId: enabled ? entry.id : enableRowId,
+        scrollRowId: !enabled
+          ? enableRowId
+          : entry.id === enableRowId
+            ? "zotero-status"
+            : entry.id,
       }));
     },
   },
@@ -168,13 +177,13 @@ export const SPELLING_EXTENSION: BuiltinExtensionDefinition = {
   icon: SpellCheckIcon,
   settings: {
     sectionId: SPELLING_META.settingsSectionId,
-    enableRowId: "spelling-enabled",
+    enableRowId: "manage-ext-spelling",
     Component: SpellingSettings,
     getSearchEntries(enabled) {
       const { spellingLanguage } = useSettingsStore.getState();
       return [
         {
-          id: "spelling-enabled",
+          id: "manage-ext-spelling",
           label: "Spell Check",
           valueLabel: enabled ? "On" : "Off",
           searchText: ["Spell Check", "Spelling", "Dictionary", "Extension"],
@@ -197,7 +206,14 @@ export const SPELLING_EXTENSION: BuiltinExtensionDefinition = {
           label: "Personal Dictionary",
           searchText: ["Personal Dictionary", "Spelling", "Added words"],
         },
-      ].map((entry) => ({ ...entry, scrollRowId: entry.id }));
+      ].map((entry) => ({
+        ...entry,
+        scrollRowId: !enabled
+          ? "manage-ext-spelling"
+          : entry.id === "manage-ext-spelling"
+            ? "spelling-language"
+            : entry.id,
+      }));
     },
   },
   getGlobalStatus: () => globalStatus(useSettingsStore.getState().spellCheck),
@@ -254,14 +270,72 @@ export function useExtensionSearchEntries(
 ) {
   // Rebuild the search labels when the selected dictionary changes.
   const spellingLanguage = useSettingsStore((state) => state.spellingLanguage);
-  return useMemo(
-    () =>
-      BUILTIN_EXTENSIONS.flatMap(({ id, settings }) =>
-        settings.getSearchEntries(enabled[id]).map((entry) => ({
-          ...entry,
-          section: settings.sectionId,
-        })),
+  const extensions = useCustomExtensionsStore((s) => s.extensions);
+  type Entry = ExtensionSettingsSearchEntry & {
+    section: ExtensionSettingsSection;
+  };
+  return useMemo<Entry[]>(
+    () => [
+      {
+        id: "install-extension",
+        label: "Install from folder",
+        searchText: [
+          "Manage",
+          "Extensions",
+          "Custom extensions",
+          "Install from folder",
+        ],
+        section: EXTENSIONS_MANAGE_SECTION_ID,
+      },
+      {
+        id: "sidebar-order",
+        label: "Sidebar Order",
+        searchText: ["Sidebar Order", "Extensions"],
+        section: EXTENSIONS_MANAGE_SECTION_ID,
+      },
+      ...BUILTIN_EXTENSIONS.flatMap(({ id, settings }) =>
+        settings.getSearchEntries(enabled[id]).map(
+          (entry): Entry => ({
+            ...entry,
+            section: enabled[id]
+              ? settings.sectionId
+              : EXTENSIONS_MANAGE_SECTION_ID,
+          }),
+        ),
       ),
-    [enabled, spellingLanguage],
+      ...extensions.flatMap((extension): Entry[] => {
+        const { id, manifest } = extension;
+        const active = isActiveExtension(extension);
+        const section = active
+          ? customExtensionSectionId(id)
+          : EXTENSIONS_MANAGE_SECTION_ID;
+        const name = manifest?.name ?? id;
+        const search = [name, id, manifest?.description ?? ""];
+        return [
+          {
+            id: customExtensionSectionId(id),
+            label: name,
+            searchText: [...search, "Extension"],
+            scrollRowId: active ? "extension-overview" : `manage-ext-${id}`,
+            section,
+          },
+          ...(manifest?.settings ?? []).map(
+            (field): Entry => ({
+              id: `ext:${id}:${field.id}`,
+              label: field.label,
+              searchText: [
+                ...search,
+                field.label,
+                field.description ?? "",
+                ...(field.type === "select" ? field.options : []),
+              ],
+              section,
+              scrollRowId: active ? `field-${field.id}` : `manage-ext-${id}`,
+            }),
+          ),
+        ];
+      }),
+    ],
+    [enabled, spellingLanguage, extensions],
   );
 }

@@ -1,3 +1,10 @@
+import type {
+  ExtensionList,
+  ExtensionManifest,
+  ExtensionSettings,
+  DraftPreview,
+  InstalledExtensionSummary,
+} from "@/lib/extensions/custom-types";
 import { dispatchMockDefault } from "./strict-mock-dispatcher";
 import {
   type CompileFailure,
@@ -256,6 +263,113 @@ export function ensureDesktopBrowserMocks() {
   const resolvedGitConflicts = new Set<string>();
   let demoGitDirty = true;
   let threeWayGitResolution: Record<string, unknown> | null = null;
+
+  const extensionList: ExtensionList = {
+    extensions: [],
+    sidebarOrder: { author: [], reviewer: [] },
+  };
+  const extensionSettings = new Map<string, ExtensionSettings>();
+  function previewExtension(): DraftPreview {
+    const isUpdate = extensionList.extensions.length > 0;
+    const manifest: ExtensionManifest = {
+      schemaVersion: 1,
+      id: "reading-list",
+      name: "Reading List",
+      version: isUpdate ? "1.1.0" : "1.0.0",
+      description: "Track papers and reading notes.",
+      icon: "book-open",
+      roles: ["author", "reviewer"],
+      sidebar: { defaultHeight: 140, items: [] },
+      settings: [
+        {
+          id: "sync",
+          label: "Sync reading list",
+          type: "boolean",
+          default: true,
+        },
+        {
+          id: "collection",
+          label: "Collection",
+          type: "string",
+          default: "Research",
+        },
+        {
+          id: "limit",
+          label: "Paper limit",
+          type: "number",
+          min: 1,
+          max: 100,
+          default: 20,
+        },
+        {
+          id: "sort",
+          label: "Sort by",
+          type: "select",
+          options: ["Date", "Title"],
+          default: "Date",
+        },
+        { id: "token", label: "API key", type: "secret" },
+      ],
+      mcp: {
+        command: "node",
+        args: [`\${extensionDir}/index.js`],
+        env: { TOKEN: `\${secret:token}` },
+        timeoutSeconds: 30,
+      },
+    };
+    const json = JSON.stringify(manifest, null, 2);
+    const old = extensionList.extensions[0]?.manifest;
+    const previous = old ? JSON.stringify(old, null, 2) : "";
+    const patch =
+      previous === json
+        ? []
+        : [
+            {
+              path: "extension.json",
+              change: old ? ("modified" as const) : ("added" as const),
+              oldBytes: previous.length,
+              newBytes: json.length,
+              unifiedDiff:
+                "--- a/extension.json\n+++ b/extension.json\n" +
+                (old
+                  ? '@@ -5 +5 @@\n-  "version": "1.0.0",\n+  "version": "1.1.0",'
+                  : "@@ -0,0 +1," +
+                    json.split("\n").length +
+                    " @@\n+" +
+                    json.split("\n").join("\n+")),
+            },
+          ];
+    if (!old)
+      patch.push({
+        path: "index.js",
+        change: "added",
+        oldBytes: 0,
+        newBytes: 12,
+        unifiedDiff: "@@ -0,0 +1 @@\n+// Demo only",
+      });
+    return {
+      manifest,
+      isUpdate,
+      valid: true,
+      diagnostics: [],
+      digest: manifest.version,
+      capabilities: [
+        "Stores local settings.",
+        "Stores local secrets.",
+        "Adds a sidebar panel.",
+        "Available in Reviewer projects.",
+        "MCP runs local code as the same user, with access to your files and network.",
+      ],
+      diff: {
+        added: old ? 0 : 2,
+        modified: old ? patch.length : 0,
+        removed: 0,
+        unchanged: 2 - patch.length,
+        files: patch,
+        truncated: false,
+      },
+    };
+  }
 
   const invokeFallback = async (
     cmd: string,
@@ -744,6 +858,11 @@ export function ensureDesktopBrowserMocks() {
       };
     }
     if (cmd === "plugin:dialog|open") {
+      if (
+        (args.options as { title?: string })?.title ===
+        "Select extension folder"
+      )
+        return "/tmp/reading-list";
       return "/tmp/typora-themes";
     }
     if (
@@ -1059,6 +1178,93 @@ Making some problems
     }
     if (cmd === "plugin:webview|unlisten" || cmd === "plugin:window|unlisten") {
       return null;
+    }
+    if (cmd.startsWith("extensions_")) {
+      const id = String(args.id);
+      const settings = extensionSettings.get(id);
+      let result: InstalledExtensionSummary | null = null;
+      switch (cmd) {
+        case "extensions_list":
+          return structuredClone(extensionList);
+        case "extensions_preview_draft":
+          return previewExtension();
+        case "extensions_install": {
+          const { manifest, digest } = previewExtension();
+          if (!manifest || !digest || digest !== args.expectedDigest)
+            throw new Error(
+              "Draft changed. Preview it again before installing.",
+            );
+          if (manifest.mcp && !args.trustMcp)
+            throw new Error("Explicit trust required.");
+          result = {
+            id: manifest.id,
+            manifest,
+            enabled: extensionList.extensions[0]?.enabled ?? true,
+            installedDigest: digest,
+            trustedDigest: digest,
+            trustedMcpSignature: digest,
+            installedAt: new Date().toISOString(),
+            sourcePathHint: String(args.draftDir),
+            mcpEnabled: false,
+            enabledTools: [],
+            discoveredTools: [],
+            status: "installed",
+            trusted: true,
+            error: null,
+          };
+          extensionList.extensions = [result];
+          if (!extensionSettings.has(manifest.id))
+            extensionSettings.set(manifest.id, {
+              values: Object.fromEntries(
+                manifest.settings.flatMap((f) =>
+                  "default" in f ? [[f.id, f.default]] : [],
+                ),
+              ),
+              secretKeysSet: [],
+            });
+          break;
+        }
+        case "extensions_remove":
+          extensionList.extensions = extensionList.extensions.filter(
+            (e) => e.id !== id,
+          );
+          extensionSettings.delete(id);
+          for (const role of ["author", "reviewer"] as const)
+            extensionList.sidebarOrder[role] = extensionList.sidebarOrder[
+              role
+            ].filter((key) => key !== id);
+          break;
+        case "extensions_set_enabled":
+          extensionList.extensions = extensionList.extensions.map((e) =>
+            e.id === id ? { ...e, enabled: Boolean(args.enabled) } : e,
+          );
+          break;
+        case "extensions_set_sidebar_order":
+          extensionList.sidebarOrder[args.role as "author" | "reviewer"] =
+            args.order as string[];
+          break;
+        case "extensions_get_settings":
+          return structuredClone(settings);
+        case "extensions_update_settings":
+          if (settings) Object.assign(settings.values, args.values);
+          break;
+        case "extensions_set_secret":
+        case "extensions_clear_secret":
+          if (settings) {
+            settings.secretKeysSet = settings.secretKeysSet.filter(
+              (key) => key !== args.key,
+            );
+            if (cmd === "extensions_set_secret")
+              settings.secretKeysSet.push(String(args.key));
+          }
+          break;
+        default:
+          throw new Error("Unknown extension command");
+      }
+      await invokeFallback("plugin:event|emit", {
+        event: "extensions:changed",
+      });
+      return structuredClone(result);
     }
     if (cmd.startsWith("zotero_")) {
       const zoteroHandled = await handleDemoZoteroCommand(

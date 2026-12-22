@@ -8,11 +8,9 @@ import {
 } from "@/lib/spelling/types";
 import { SettingsDropdown } from "./settings-dropdown";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
-import { SettingsSwitch } from "./settings-switch";
 import { broadcastSettingsChanged } from "./solar-mode-effect";
 
 export function SpellingSettings() {
-  const spellCheck = useSettingsStore((s) => s.spellCheck);
   const spellingLanguage = useSettingsStore((s) => s.spellingLanguage);
   const spellingWords = useSettingsStore((s) => s.spellingWords);
   const sortedSpellingWords = useMemo(
@@ -22,16 +20,6 @@ export function SpellingSettings() {
 
   return (
     <section aria-label="Spell Check settings">
-      <SettingsRow id="spelling-enabled" title="Spell Check">
-        <SettingsSwitch
-          checked={spellCheck}
-          label="Spell Check"
-          onCheckedChange={(enabled) => {
-            useSettingsStore.getState().setSpellCheck(enabled);
-            broadcastSettingsChanged();
-          }}
-        />
-      </SettingsRow>
       <SettingsRow id="spelling-language" title="Spelling Language">
         <SettingsDropdown
           ariaLabel="Spelling language"

@@ -1,3 +1,7 @@
+import {
+  useSidebarExtensions,
+  type SidebarExtension,
+} from "@/lib/extensions/sidebar-sections";
 import { SidebarMotion } from "./workspace/sidebar-motion";
 import {
   REVIEWER_REFERENCE_EVENT,
@@ -354,6 +358,19 @@ export function ReviewerProjectScreen({
   const reviewId = context?.project.review.id;
   const stageProposals = useReviewerStageProposalInput(reviewId);
   const sourceRoot = context?.projectRoot;
+  const reviewerExtensions = useSidebarExtensions(
+    sourceRoot ?? null,
+    true,
+    "reviewer",
+  );
+  const [extensionHeights, setExtensionHeights] = useState<
+    Record<string, number>
+  >({});
+  const sizeExtension = useCallback((key: string, height: number) => {
+    setExtensionHeights((previous) =>
+      previous[key] === height ? previous : { ...previous, [key]: height },
+    );
+  }, []);
   const {
     conflictPaths,
     fileConflict,
@@ -750,6 +767,12 @@ export function ReviewerProjectScreen({
         filesSize.height,
       ),
       ...(!freeform && { files: 0 }),
+      ...Object.fromEntries(
+        reviewerExtensions.map(({ key }) => [
+          key,
+          extensionHeights[key] ?? sidebarSectionBaseHeight(true, false),
+        ]),
+      ),
     },
   );
   useLayoutEffect(() => {
@@ -1834,6 +1857,16 @@ export function ReviewerProjectScreen({
                     }}
                   />
                 </SidebarSectionFrame>
+                {reviewerExtensions.map((extension) => (
+                  <ReviewerExtensionSection
+                    key={extension.key}
+                    extension={extension}
+                    height={sectionHeights[extension.key]}
+                    resizing={resizing}
+                    setResizing={setResizing}
+                    onSize={sizeExtension}
+                  />
+                ))}
               </div>
               {commentScope && (
                 <CommentVisibilitySection
@@ -1937,5 +1970,59 @@ function ReviewerRound({
         )}
       />
     </>
+  );
+}
+
+function ReviewerExtensionSection({
+  extension,
+  height,
+  resizing,
+  setResizing,
+  onSize,
+}: {
+  extension: SidebarExtension;
+  height: number;
+  resizing: boolean;
+  setResizing: (value: boolean) => void;
+  onSize: (key: string, height: number) => void;
+}) {
+  const { key, title, Icon, Content, defaultBodyHeight } = extension;
+  const [collapsed, setCollapsed] = useState(true);
+  const size = useBottomSectionResize(
+    defaultBodyHeight,
+    undefined,
+    setResizing,
+  );
+  useLayoutEffect(() => {
+    onSize(key, sidebarSectionBaseHeight(collapsed, false, size.height));
+  }, [key, collapsed, size.height, onSize]);
+  return (
+    <SidebarSectionFrame
+      section={key}
+      height={height}
+      transitionDuration={resizing ? "0ms" : undefined}
+      className="overflow-hidden border-sidebar-border border-t"
+      resizeLabel={title}
+      onResize={collapsed ? undefined : size.startResize}
+    >
+      <SidebarSectionHeader
+        section={key}
+        title={title}
+        icon={<Icon className="size-3.5" />}
+        collapsed={collapsed}
+        label={`${collapsed ? "Expand" : "Collapse"} ${title}`}
+        onToggle={() => setCollapsed((value) => !value)}
+      />
+      <SidebarSectionBody
+        inert={collapsed}
+        className="min-h-0 flex-1 overflow-hidden"
+      >
+        <Content
+          onOpenSettings={() =>
+            void invoke("open_settings_window", { section: key })
+          }
+        />
+      </SidebarSectionBody>
+    </SidebarSectionFrame>
   );
 }

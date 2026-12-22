@@ -42,9 +42,24 @@ export {
 import { LatexInstallationControl } from "@/components/latex-installation";
 import { StorageSettings } from "./storage-settings";
 import { toast } from "sonner";
-import type {
-  BuiltinExtensionId,
-  BuiltinExtensionMeta,
+import { ExtensionsManage } from "./extensions-manage";
+import { CustomExtensionSettings } from "./custom-extension-settings";
+import {
+  useCustomExtensionSync,
+  useCustomExtensionsStore,
+} from "@/stores/custom-extensions-store";
+import { useZoteroStore } from "@/stores/zotero-store";
+import {
+  isActiveExtension,
+  resolveExtensionIcon,
+} from "@/lib/extensions/custom-types";
+import {
+  type BuiltinExtensionId,
+  type ExtensionSettingsSection,
+  customExtensionSectionId,
+  parseCustomExtensionSectionId,
+  isExtensionSettingsSection,
+  EXTENSIONS_MANAGE_SECTION_ID,
 } from "../../../builtin-extensions";
 import {
   BUILTIN_EXTENSIONS,
@@ -99,6 +114,7 @@ import {
   SearchIcon,
   SettingsIcon,
   SunIcon,
+  PuzzleIcon,
 } from "lucide-react";
 import { open } from "@/lib/desktop/dialog";
 import { open as openExternal } from "@/lib/desktop/shell";
@@ -180,7 +196,7 @@ type SettingsSection =
   | "appearance"
   | "cat"
   | "agent"
-  | BuiltinExtensionMeta["settingsSectionId"]
+  | ExtensionSettingsSection
   | "keyboard"
   | "rendering"
   | "storage"
@@ -203,8 +219,10 @@ interface SettingsNavSection {
   icon: LucideIcon;
 }
 
-const SECTION_GROUPS: Array<{ title: string; sections: SettingsNavSection[] }> =
-  [
+function sectionGroups(
+  extensions: SettingsNavSection[],
+): Array<{ title: string; sections: SettingsNavSection[] }> {
+  return [
     {
       title: "General",
       sections: [
@@ -217,11 +235,10 @@ const SECTION_GROUPS: Array<{ title: string; sections: SettingsNavSection[] }> =
     },
     {
       title: "Extensions",
-      sections: BUILTIN_EXTENSIONS.map(({ settings, name, icon }) => ({
-        id: settings.sectionId,
-        label: name,
-        icon,
-      })),
+      sections: [
+        { id: EXTENSIONS_MANAGE_SECTION_ID, label: "Manage", icon: PuzzleIcon },
+        ...extensions,
+      ],
     },
     {
       title: "System",
@@ -231,6 +248,7 @@ const SECTION_GROUPS: Array<{ title: string; sections: SettingsNavSection[] }> =
       ],
     },
   ];
+}
 
 export const THEME_OPTIONS: Array<{
   value: ThemeOption;
@@ -833,7 +851,22 @@ function handleExtensionReenabled(id: BuiltinExtensionId) {
 
 export function SettingsWindow() {
   useAppZoomShortcuts();
+  useCustomExtensionSync();
+  const extensions = useCustomExtensionsStore((s) => s.extensions);
+  const customLoaded = useCustomExtensionsStore((s) => s.loaded);
+  const zoteroLoaded = useZoteroStore((s) => s.status !== null || !!s.error);
   const enabledExtensions = useEnabledExtensions();
+  const activeCustom = extensions.filter(isActiveExtension);
+  const groups = sectionGroups([
+    ...BUILTIN_EXTENSIONS.filter((e) => enabledExtensions[e.id]).map(
+      ({ id, name, icon }) => ({ id, label: name, icon }),
+    ),
+    ...activeCustom.map(({ id, manifest }) => ({
+      id: customExtensionSectionId(id),
+      label: manifest.name,
+      icon: resolveExtensionIcon(manifest.icon),
+    })),
+  ]);
   const extensionSearchEntries = useExtensionSearchEntries(enabledExtensions);
   const activeShortcuts = useMemo(
     () =>
@@ -847,7 +880,14 @@ export function SettingsWindow() {
     void ensureAllExtensionStatusesLoaded();
     const onFocus = () => void ensureAllExtensionStatusesLoaded(true);
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    const stop = listen(
+      "zotero:config-changed",
+      () => void useZoteroStore.getState().refreshStatus(),
+    );
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      void stop.then((unlisten) => unlisten());
+    };
   }, []);
   const [activeSection, setActiveSection] = useState<SettingsSection>(() => {
     const section = new URLSearchParams(window.location.search).get("section");
@@ -856,10 +896,27 @@ export function SettingsWindow() {
       section === "storage" ||
       section === "about"
       ? section
-      : (getBuiltinExtensionBySettingsSection(section)?.settings.sectionId ??
-          "appearance");
+      : isExtensionSettingsSection(section)
+        ? section
+        : "appearance";
   });
   const activeExtension = getBuiltinExtensionBySettingsSection(activeSection);
+  const customId = parseCustomExtensionSectionId(activeSection);
+  const custom = activeCustom.find((e) => e.id === customId);
+  const disabledId =
+    customId && customLoaded && !custom
+      ? customId
+      : activeExtension &&
+          (activeExtension.id !== "zotero" || zoteroLoaded) &&
+          !enabledExtensions[activeExtension.id]
+        ? activeExtension.id
+        : null;
+  useEffect(() => {
+    if (!disabledId) return;
+    setSearchQuery("");
+    setActiveSection(EXTENSIONS_MANAGE_SECTION_ID);
+    setPendingScrollRowId(`manage-ext-${disabledId}`);
+  }, [disabledId]);
   const unskipUpdateVersion = useSettingsStore((s) => s.unskipUpdateVersion);
   const autoDownloadUpdates = useSettingsStore((s) => s.autoDownloadUpdates);
   const {
@@ -889,7 +946,9 @@ export function SettingsWindow() {
       const section =
         payload === "storage" || payload === "about" || payload === "keyboard"
           ? payload
-          : getBuiltinExtensionBySettingsSection(payload)?.settings.sectionId;
+          : isExtensionSettingsSection(payload)
+            ? payload
+            : null;
       if (section) {
         setActiveSection(section);
         setSearchQuery("");
@@ -2249,7 +2308,7 @@ export function SettingsWindow() {
           </div>
           <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto pb-3">
             <nav className="space-y-2 px-3">
-              {SECTION_GROUPS.map(({ title, sections }) => {
+              {groups.map(({ title, sections }) => {
                 const visible = normalizedSearchQuery
                   ? sections.filter(
                       ({ id }) => searchMatchesBySection.get(id)?.length,
@@ -2275,9 +2334,7 @@ export function SettingsWindow() {
                             onClick={() => {
                               setActiveSection(section.id);
                               if (
-                                getBuiltinExtensionBySettingsSection(
-                                  section.id,
-                                ) &&
+                                isExtensionSettingsSection(section.id) &&
                                 contentScrollRef.current
                               )
                                 contentScrollRef.current.scrollTop = 0;
@@ -3343,11 +3400,19 @@ export function SettingsWindow() {
                   </section>
                 )}
 
-                {activeExtension && (
-                  <activeExtension.settings.Component
-                    onReenabled={() =>
-                      handleExtensionReenabled(activeExtension.id)
-                    }
+                {activeSection === EXTENSIONS_MANAGE_SECTION_ID && (
+                  <ExtensionsManage
+                    onReenabled={handleExtensionReenabled}
+                    onConfigure={setActiveSection}
+                  />
+                )}
+                {activeExtension && !disabledId && (
+                  <activeExtension.settings.Component />
+                )}
+                {custom && (
+                  <CustomExtensionSettings
+                    key={`${custom.id}:${custom.installedDigest}`}
+                    extension={custom}
                   />
                 )}
                 {activeSection === "storage" && <StorageSettings />}

@@ -98,15 +98,21 @@ test("settings reuse existing controls and persist across reloads", async ({
   await expect(toggle).toHaveCount(0);
   await expect(language).toHaveCount(0);
   await tab.click();
-  await expect(toggle).toBeVisible();
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(toggle).toHaveCount(0);
   await language.click();
   await page.getByRole("option", { name: "English (UK)", exact: true }).click();
+  const manage = page.getByRole("button", { name: "Manage", exact: true });
+  await manage.click();
+  await toggle.click();
+  await expect(tab).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
   await saveEvidence(page, "test-results/spelling-settings.png");
   await page.reload();
-  await tab.click();
+  await manage.click();
+  await expect(tab).toHaveCount(0);
   await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await toggle.click();
+  await tab.click();
   await expect(language).toContainText("English (UK)");
 });
 
@@ -144,7 +150,9 @@ test("the Spell Check tab is searchable and scrolls long dictionaries at a narro
   await expect(remove).not.toBeInViewport();
   await page.getByPlaceholder("Search settings").clear();
   await tab.click();
-  await expect(spellCheck.getByRole("switch")).toBeInViewport();
+  await expect(
+    spellCheck.getByRole("combobox", { name: "Spelling language" }),
+  ).toBeInViewport();
   await saveEvidence(page, "test-results/personal-dictionary.png");
   await remove.focus();
   await expect(remove).toBeInViewport();
