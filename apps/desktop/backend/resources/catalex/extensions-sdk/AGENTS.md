@@ -47,7 +47,9 @@ For sidebar calls put this object in `result.structuredContent` and include its 
 {"status":"1 found","items":[{"title":"Paper","subtitle":"Reading note","badge":"New","copyText":"Citation","url":"https://example.org/"}]}
 ```
 
-All top-level fields are optional. Use `text` (up to 1000 characters) for a plain summary. Keep `status` within 120 characters. Return up to 20 items. Only `title` (1–120) is required per item. Limit `subtitle` to 200, `badge` to 32 and `copyText` to 4096. Only HTTPS links are allowed. In builds without the MCP runtime, test over stdio. In-app tool clicks report that the runtime is unavailable.
+All top-level fields are optional. Use `text` (up to 1000 characters) for a plain summary. Keep `status` within 120 characters. Return up to 20 items. Only `title` (1–120) is required per item. Limit `subtitle` to 200, `badge` to 32 and `copyText` to 4096. Only HTTPS links are allowed. A declared sidebar action runs on click independently of agent permissions.
+
+Under **Settings → Extensions → your extension → Agent Tools (MCP)**, the user can **Refresh tools**, turn on **Expose tools to agents** and select individual tools. Newly discovered tools start off, including after updates. Enabled tools are preapproved for supported roles as `ext_<id_with_underscores>__<tool>`. Keep tool names stable. Return at most 32 tools with brief descriptions and object input schemas up to 16 KiB each.
 
 ## Validate and hand off
 

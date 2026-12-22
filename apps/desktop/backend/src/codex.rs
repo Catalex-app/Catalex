@@ -3178,7 +3178,7 @@ mod tests {
             let config = codex_mcp_config(&settings, &plan);
             let tools = config["catalex"]["tools"].as_object().unwrap();
             assert_eq!(tools.len(), plan.preapproved_tool_names().len());
-            for &name in plan.preapproved_tool_names() {
+            for name in plan.preapproved_tool_names() {
                 assert_eq!(tools[name]["approval_mode"], "approve");
             }
         }

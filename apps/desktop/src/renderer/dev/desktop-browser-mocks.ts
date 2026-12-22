@@ -268,6 +268,11 @@ export function ensureDesktopBrowserMocks() {
     extensions: [],
     sidebarOrder: { author: [], reviewer: [] },
   };
+  const readingTools = [
+    { name: "list_papers", description: "Find papers by title or author." },
+    { name: "get_notes", description: "Read the notes for a paper." },
+    { name: "save_paper", description: "Add a paper to the reading list." },
+  ];
   const extensionSettings = new Map<string, ExtensionSettings>();
   function previewExtension(): DraftPreview {
     const isUpdate = extensionList.extensions.length > 0;
@@ -1266,9 +1271,10 @@ Making some problems
             trustedMcpSignature: digest,
             installedAt: new Date().toISOString(),
             sourcePathHint: String(args.draftDir),
-            mcpEnabled: false,
-            enabledTools: [],
-            discoveredTools: [],
+            mcpEnabled: extensionList.extensions[0]?.mcpEnabled ?? false,
+            enabledTools: extensionList.extensions[0]?.enabledTools ?? [],
+            discoveredTools: readingTools,
+            lastStderr: "Reading List ready · 3 tools available",
             status: "installed",
             trusted: true,
             error: null,
@@ -1295,6 +1301,30 @@ Making some problems
               role
             ].filter((key) => key !== id);
           break;
+        case "extensions_refresh_mcp_tools":
+        case "extensions_set_mcp_enabled":
+        case "extensions_set_tool_enabled": {
+          const extension = extensionList.extensions.find((e) => e.id === id);
+          if (!extension?.trusted || !extension.manifest?.mcp)
+            throw new Error("MCP unavailable.");
+          if (cmd === "extensions_refresh_mcp_tools") {
+            extension.discoveredTools = readingTools;
+            extension.lastError = null;
+            extension.lastStderr = "Reading List ready · 3 tools available";
+            result = extension;
+          } else if (cmd === "extensions_set_mcp_enabled") {
+            extension.mcpEnabled = Boolean(args.enabled);
+          } else {
+            const tool = String(args.tool);
+            if (!extension.discoveredTools.some((t) => t.name === tool))
+              throw new Error("Unknown tool.");
+            extension.enabledTools = extension.enabledTools.filter(
+              (name) => name !== tool,
+            );
+            if (args.enabled) extension.enabledTools.push(tool);
+          }
+          break;
+        }
         case "extensions_set_enabled":
           extensionList.extensions = extensionList.extensions.map((e) =>
             e.id === id ? { ...e, enabled: Boolean(args.enabled) } : e,

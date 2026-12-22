@@ -61,9 +61,9 @@ pub(crate) fn system_prompt(provider: Provider, role: ProjectRole) -> &'static s
     }
 }
 
-pub(crate) fn session_prompt(provider: Provider, role: ProjectRole, extension_rules: &[&str]) -> String {
+pub(crate) fn session_prompt(provider: Provider, role: ProjectRole, extension_rules: &[impl AsRef<str>]) -> String {
     let mut prompt = system_prompt(provider, role).to_owned();
-    for rule in extension_rules.iter().filter(|rule| !rule.trim().is_empty()) {
+    for rule in extension_rules.iter().map(AsRef::as_ref).filter(|rule| !rule.trim().is_empty()) {
         prompt.push('\n');
         prompt.push_str(rule);
     }
@@ -217,7 +217,7 @@ mod tests {
         for provider in [Provider::Claude, Provider::Codex, Provider::Pi, Provider::Antigravity] {
             for role in [ProjectRole::Author, ProjectRole::Reviewer] {
                 let base = super::system_prompt(provider, role);
-                assert_eq!(session_prompt(provider, role, &[]), base);
+                assert_eq!(session_prompt(provider, role, &[] as &[&str]), base);
                 assert_eq!(session_prompt(provider, role, &["", "  "]), base);
                 assert_eq!(session_prompt(provider, role, &["one", "", "two"]), format!("{base}\none\ntwo"));
             }

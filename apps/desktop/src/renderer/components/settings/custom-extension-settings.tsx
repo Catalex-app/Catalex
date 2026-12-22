@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { RefreshCwIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type {
@@ -175,6 +176,46 @@ export function CustomExtensionSettings({
   const actions = useExtensionActions();
   const [settings, setSettings] = useState<ExtensionSettings>();
   const [error, setError] = useState("");
+  const { refreshMcpTools, setMcpEnabled, setToolEnabled } =
+    useCustomExtensionsStore.getState();
+  const [refreshing, setRefreshing] = useState(false);
+  const [toolError, setToolError] = useState("");
+  const attempted = useRef(new Set<string>());
+  async function refreshTools() {
+    setRefreshing(true);
+    setToolError("");
+    try {
+      await refreshMcpTools(id);
+    } catch (e) {
+      setToolError(String(e));
+    } finally {
+      setRefreshing(false);
+    }
+  }
+  function saveTool(change: Promise<void>) {
+    setToolError("");
+    void change.catch((e) => setToolError(String(e)));
+  }
+  useEffect(() => {
+    const key = `${id}:${extension.installedDigest}`;
+    if (
+      !trusted ||
+      !mcp ||
+      discoveredTools.length ||
+      extension.lastError ||
+      attempted.current.has(key)
+    )
+      return;
+    attempted.current.add(key);
+    void refreshTools();
+  }, [
+    id,
+    extension.installedDigest,
+    trusted,
+    mcp,
+    discoveredTools.length,
+    extension.lastError,
+  ]);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     if (!fields.length) return;
@@ -268,18 +309,91 @@ export function CustomExtensionSettings({
         </div>
       )}
       {mcp && (
-        <SettingsGroup title="Agent Tools (MCP)">
+        <SettingsGroup
+          title="Agent Tools (MCP)"
+          titleAction={
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={refreshing || !trusted}
+              onClick={refreshTools}
+            >
+              <RefreshCwIcon
+                className={refreshing ? "animate-spin" : undefined}
+              />{" "}
+              Refresh tools
+            </Button>
+          }
+        >
           <SettingsRow title="Command" contentClassName="text-right text-xs">
-            <code>
+            <code className="min-w-0 font-mono">
               {[mcp.command, ...mcp.args]
                 .map((arg) => JSON.stringify(arg))
                 .join(" ")}
             </code>
           </SettingsRow>
-          <SettingsRow title="Status" contentClassName="font-sans text-sm">
-            {mcpEnabled ? "On" : "Off"} · {discoveredTools.length} tools
-            discovered
+          <SettingsRow
+            title="Expose tools to agents"
+            contentClassName="font-sans"
+          >
+            <SettingsSwitch
+              label="Expose tools to agents"
+              checked={mcpEnabled}
+              disabled={!trusted}
+              onCheckedChange={(next) => saveTool(setMcpEnabled(id, next))}
+            />
           </SettingsRow>
+          {discoveredTools.length === 0 && (
+            <p className="py-2 text-muted-foreground text-xs">
+              No tools discovered yet.
+            </p>
+          )}
+          {discoveredTools.map((tool) => (
+            <SettingsRow
+              key={tool.name}
+              id={`tool-${tool.name}`}
+              title=""
+              titleAction={
+                <div className="max-w-56 font-sans">
+                  <div className="text-foreground text-sm">{tool.name}</div>
+                  {tool.description && (
+                    <p
+                      className="line-clamp-2 text-muted-foreground text-xs"
+                      title={tool.description}
+                    >
+                      {tool.description}
+                    </p>
+                  )}
+                </div>
+              }
+              contentClassName="font-sans"
+            >
+              <SettingsSwitch
+                label={tool.name}
+                checked={extension.enabledTools.includes(tool.name)}
+                disabled={!trusted || !mcpEnabled}
+                onCheckedChange={(next) =>
+                  saveTool(setToolEnabled(id, tool.name, next))
+                }
+              />
+            </SettingsRow>
+          ))}
+          {(extension.lastError || toolError) && (
+            <p
+              role="alert"
+              className="rounded-lg bg-destructive/5 p-2 text-destructive text-xs"
+            >
+              {extension.lastError || toolError}
+            </p>
+          )}
+          {extension.lastStderr?.trim() && (
+            <details className="py-2 text-muted-foreground text-xs">
+              <summary className="cursor-pointer">Server diagnostics</summary>
+              <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap font-mono">
+                {extension.lastStderr}
+              </pre>
+            </details>
+          )}
         </SettingsGroup>
       )}
       {actions.dialog}

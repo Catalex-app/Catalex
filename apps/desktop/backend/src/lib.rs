@@ -10,6 +10,7 @@ mod comments;
 mod compile_diagnostics;
 mod custom_extensions;
 mod extension_manifest;
+mod extension_mcp;
 mod extensions;
 pub use custom_extensions::project_extension_data_path;
 mod git_conflicts;

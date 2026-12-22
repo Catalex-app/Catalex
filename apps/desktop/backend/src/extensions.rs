@@ -83,6 +83,8 @@ pub(crate) struct ExtensionPolicy {
 }
 
 impl ExtensionPolicy {
+    pub fn generation(&self) -> u64 { self.generation.load(Ordering::Acquire) }
+
     pub fn committed(&self, project: Option<&Path>, enabled: bool) {
         if !enabled {
             self.projects.lock().unwrap().retain(|path, token| {
@@ -101,8 +103,13 @@ pub(crate) fn generation(service: &ServiceContext) -> u64 {
     BUILTIN_EXTENSIONS
         .iter()
         .filter(|ext| ext.supports_role(service.agent_project_role()))
-        .map(|ext| (ext.policy)(service).generation.load(Ordering::Acquire))
-        .sum()
+        .map(|ext| (ext.policy)(service).generation())
+        .sum::<u64>()
+        .wrapping_add(service.custom_extensions.policy_generation())
+}
+
+pub(crate) fn custom_tool_public_name(ext_id: &str, tool_name: &str) -> String {
+    format!("ext_{}__{tool_name}", ext_id.replace('-', "_"))
 }
 
 #[cfg(test)]

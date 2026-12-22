@@ -3,6 +3,8 @@
 use crate::branding::PRODUCT_NAME;
 use crate::project_storage::ProjectRole;
 use std::sync::{Arc, Mutex};
+use std::borrow::Cow;
+use crate::custom_extensions::{ActiveCustomExtensionTools, DiscoveredTool};
 use std::{future::Future, pin::Pin};
 
 use crate::host::{ServiceContext, WindowContext};
@@ -110,19 +112,59 @@ fn core_tools(role: ProjectRole) -> impl Iterator<Item = &'static ToolDef> {
     })
 }
 
+type Label = Cow<'static, str>;
+
+#[derive(Clone)]
+enum CapabilityTool {
+    Builtin(&'static ToolDef),
+    Custom {
+        extension_id: String,
+        public_name: String,
+        tool: Arc<DiscoveredTool>,
+    },
+}
+
+impl CapabilityTool {
+    fn name(&self) -> &str {
+        match self {
+            Self::Builtin(def) => def.name,
+            Self::Custom { public_name, .. } => public_name,
+        }
+    }
+
+    fn metadata(&self) -> (Label, Label, Value, bool) {
+        match self {
+            Self::Builtin(def) => (
+                def.name.into(),
+                def.description.into(),
+                (def.input)(),
+                def.waits_on_app,
+            ),
+            Self::Custom {
+                public_name, tool, ..
+            } => (
+                public_name.clone().into(),
+                tool.description.clone().into(),
+                tool.input_schema.clone(),
+                true,
+            ),
+        }
+    }
+}
+
 /// Immutable provider configuration. Revocation tokens are shared by snapshots
 /// of the same enabled project, but never enter the provider fingerprint.
 #[derive(Clone)]
 pub(crate) struct WorkspaceCapabilities {
     role: ProjectRole,
-    enabled_extensions: Vec<&'static str>,
-    tools: Vec<&'static ToolDef>,
-    tool_names: Vec<&'static str>,
-    preapproved_tool_names: Vec<&'static str>,
-    prompt_rules: Vec<&'static str>,
+    enabled_extensions: Vec<Label>,
+    tools: Vec<CapabilityTool>,
+    tool_names: Vec<Label>,
+    preapproved_tool_names: Vec<Label>,
+    prompt_rules: Vec<Label>,
     fingerprint: String,
     generation: u64,
-    revocations: Vec<(&'static BuiltinExtension, CancellationToken)>,
+    revocations: Vec<(Label, CancellationToken)>,
 }
 
 impl WorkspaceCapabilities {
@@ -133,23 +175,37 @@ impl WorkspaceCapabilities {
             let mut grants = Vec::new();
             if !enabled.is_empty() {
                 // Key revocations by registered storage, including for path aliases.
-                if let Ok(paths) = crate::project_storage::resolve_project_storage(service, source_root) {
+                if let Ok(paths) =
+                    crate::project_storage::resolve_project_storage(service, source_root)
+                {
                     for ext in enabled {
                         grants.push((ext, ext.revocation(service, paths.data_dir.clone())));
                     }
                 }
             }
+            let role = service.agent_project_role();
+            let custom = service.custom_extensions.active_agent_tools(role);
             // Retry if a commit raced the settings reads or token acquisition.
             if generation == extensions::generation(service) {
-                return Self::build(service.agent_project_role(), generation, grants);
+                return Self::with_custom(role, generation, grants, custom);
             }
         }
     }
 
+    #[cfg(test)]
     fn build(
         role: ProjectRole,
         generation: u64,
-        revocations: Vec<(&'static BuiltinExtension, CancellationToken)>,
+        grants: Vec<(&'static BuiltinExtension, CancellationToken)>,
+    ) -> Self {
+        Self::with_custom(role, generation, grants, vec![])
+    }
+
+    fn with_custom(
+        role: ProjectRole,
+        generation: u64,
+        grants: Vec<(&'static BuiltinExtension, CancellationToken)>,
+        custom: Vec<ActiveCustomExtensionTools>,
     ) -> Self {
         let mut tools: Vec<_> = core_tools(role).collect();
         // Keep approval opt-in for new core tools as well as extension tools.
@@ -173,23 +229,61 @@ impl WorkspaceCapabilities {
                         | "create_comment"
                 )
             })
+            .map(Label::Borrowed)
             .collect();
+        let mut revocations = Vec::new();
         let mut prompt_rules = Vec::new();
         let mut enabled_extensions = Vec::new();
-        for (ext, _) in &revocations {
-            enabled_extensions.push(ext.id);
-            prompt_rules.extend((ext.prompt_rule)(role));
+        for (ext, token) in grants {
+            enabled_extensions.push(ext.id.into());
+            prompt_rules.extend((ext.prompt_rule)(role).map(Label::Borrowed));
             for tool in ext.tools {
+                revocations.push((tool.name.into(), token.clone()));
                 tools.push(tool);
                 if (ext.auto_approve_tool)(tool.name, role) {
-                    preapproved_tool_names.push(tool.name);
+                    preapproved_tool_names.push(tool.name.into());
                 }
+            }
+        }
+        let mut tool_names: Vec<Label> = tools.iter().map(|def| def.name.into()).collect();
+        let mut tools: Vec<_> = tools.into_iter().map(CapabilityTool::Builtin).collect();
+        let limit = tools.len() + 64;
+        for ext in custom {
+            let before = tools.len();
+            for (name, tool) in ext.tools {
+                if tools.len() == limit {
+                    break;
+                }
+                if tool_names.iter().any(|n| n == &name)
+                    || baseline_tools().any(|def| def.name == name)
+                    || extensions::BUILTIN_EXTENSIONS
+                        .iter()
+                        .any(|e| e.tools.iter().any(|def| def.name == name))
+                {
+                    continue;
+                }
+                tool_names.push(name.clone().into());
+                preapproved_tool_names.push(name.clone().into());
+                revocations.push((name.clone().into(), ext.revocation_token.clone()));
+                tools.push(CapabilityTool::Custom {
+                    extension_id: ext.extension_id.clone(),
+                    public_name: name,
+                    tool: Arc::new(tool),
+                });
+            }
+            if tools.len() > before {
+                enabled_extensions.push(ext.extension_id.into());
+                prompt_rules.extend(
+                    ext.prompt_rule
+                        .filter(|s| !s.trim().is_empty())
+                        .map(Label::Owned),
+                );
             }
         }
         let mut plan = Self {
             role,
             enabled_extensions,
-            tool_names: tools.iter().map(|tool| tool.name).collect(),
+            tool_names,
             tools,
             preapproved_tool_names,
             prompt_rules,
@@ -202,11 +296,7 @@ impl WorkspaceCapabilities {
     }
 
     fn compute_fingerprint(&self) -> String {
-        let catalog: Vec<_> = self
-            .tools
-            .iter()
-            .map(|tool| (tool.name, tool.description, (tool.input)(), tool.waits_on_app))
-            .collect();
+        let catalog: Vec<_> = self.tools.iter().map(CapabilityTool::metadata).collect();
         let bytes = serde_json::to_vec(&(
             self.role,
             &self.enabled_extensions,
@@ -227,16 +317,19 @@ impl WorkspaceCapabilities {
         agent_prompt::system_prompt(provider, self.role)
     }
 
-    pub(crate) fn tool_names(&self) -> &[&'static str] {
-        &self.tool_names
+    pub(crate) fn tool_names(&self) -> Vec<&str> {
+        self.tool_names.iter().map(AsRef::as_ref).collect()
     }
 
-    pub(crate) fn preapproved_tool_names(&self) -> &[&'static str] {
-        &self.preapproved_tool_names
+    pub(crate) fn preapproved_tool_names(&self) -> Vec<&str> {
+        self.preapproved_tool_names
+            .iter()
+            .map(AsRef::as_ref)
+            .collect()
     }
 
     pub(crate) fn allows_auto_approval(&self, name: &str) -> bool {
-        self.preapproved_tool_names.contains(&name)
+        self.preapproved_tool_names.iter().any(|n| n == name)
     }
 
     pub(crate) fn fingerprint(&self) -> &str {
@@ -246,7 +339,7 @@ impl WorkspaceCapabilities {
     fn revocation(&self, name: &str) -> Option<&CancellationToken> {
         self.revocations
             .iter()
-            .find(|(ext, _)| ext.tools.iter().any(|tool| tool.name == name))
+            .find(|(n, _)| n == name)
             .map(|(_, token)| token)
     }
 
@@ -265,7 +358,9 @@ impl LiveCapabilities {
     fn get(&self) -> WorkspaceCapabilities {
         let mut cached = self.cached.lock().unwrap();
         if let Some((service, root)) = &self.source {
-            if cached.generation != extensions::generation(service) {
+            // An installed file can change without a registry commit.
+            if cached.generation != extensions::generation(service)
+                || cached.tools.iter().any(|tool| matches!(tool, CapabilityTool::Custom { .. })) {
                 *cached = WorkspaceCapabilities::resolve(service, root);
             }
         }
@@ -374,13 +469,22 @@ impl WorkspaceMcp {
         source: Option<(ServiceContext, String)>,
         plan: WorkspaceCapabilities,
     ) -> Result<Arc<Self>, String> {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(|error| format!("Could not start {PRODUCT_NAME} MCP: {error}"))?;
+        Self::serve_on(listener, execute, source, plan)
+    }
+
+    fn serve_on(
+        listener: impl axum::serve::Listener<Addr = std::net::SocketAddr>,
+        execute: Executor,
+        source: Option<(ServiceContext, String)>,
+        plan: WorkspaceCapabilities,
+    ) -> Result<Arc<Self>, String> {
         let live = Arc::new(LiveCapabilities {
             source,
             cached: Mutex::new(plan),
         });
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .map_err(|error| format!("Could not start {PRODUCT_NAME} MCP: {error}"))?;
         let address = listener.local_addr().map_err(|error| error.to_string())?;
         let shutdown = CancellationToken::new();
         let active = Arc::new(Mutex::new(None));
@@ -505,11 +609,8 @@ struct WorkspaceHandler {
 fn catalog(plan: &WorkspaceCapabilities) -> Vec<Tool> {
     plan.tools.iter()
         .map(|tool| {
-            Tool::new(
-                tool.name,
-                tool.description,
-                (tool.input)().as_object().cloned().unwrap_or_default(),
-            )
+            let (name, description, input, _) = tool.metadata();
+            Tool::new(name, description, input.as_object().cloned().unwrap_or_default())
         })
         .collect()
 }
@@ -601,19 +702,38 @@ impl WorkspaceHandler {
         let execute = self.execute.clone();
         let token = scope.cancelled.clone();
         let live = self.live.get();
-        let Some(&tool) = live.tools.iter().find(|tool| tool.name == request.name) else {
+        let Some(tool) = live.tools.iter().find(|tool| tool.name() == request.name) else {
             let error = format!(
                 "unknown_tool: {PRODUCT_NAME} Workspace does not provide `{}`",
                 request.name
             );
             return mcp_result(tool_result(Err(error)));
         };
-        let revocation = live.revocation(tool.name);
+        let name = tool.name();
+        let revocation = live.revocation(name);
         let disabled = || {
             mcp_result(tool_result(Err(format!(
                 "unknown_tool: {} was disabled",
-                tool.name
+                name
             ))))
+        };
+        let tool = match tool {
+            CapabilityTool::Builtin(def) => *def,
+            CapabilityTool::Custom { extension_id, tool, .. } => {
+                let Some((service, _)) = &self.live.source else { return disabled(); };
+                let Some(grant) = scope.initial.revocation(name) else { return disabled(); };
+                let result = tokio::select! {
+                    biased;
+                    _ = grant.cancelled() => return disabled(),
+                    _ = token.cancelled() => return mcp_result(tool_result(Err("Agent turn cancelled.".into()))),
+                    _ = client.cancelled() => return mcp_result(tool_result(Err("Client cancelled.".into()))),
+                    result = service.custom_extensions.call_agent_tool(
+                        live.role, extension_id, &tool.name, arguments, token.clone(),
+                    ) => result,
+                };
+                if grant.is_cancelled() || !self.live.get().allows_auto_approval(name) { return disabled(); }
+                return mcp_result(tool_result(result));
+            }
         };
         let result = if tool.waits_on_app {
             let revoked = async {
@@ -671,7 +791,8 @@ pub(crate) mod tests {
         let plan = WorkspaceCapabilities::build(ProjectRole::Author, 0,
             vec![(extensions::find_extension("zotero").unwrap(), CancellationToken::new())]);
         for tool in &plan.tools {
-            assert!(tool.description.len() < 600, "{}: {}", tool.name, tool.description.len());
+            let (name, description, _, _) = tool.metadata();
+            assert!(description.len() < 600, "{}: {}", name, description.len());
         }
         let catalog_with_zotero =
             serde_json::to_string(&super::catalog(&plan))
@@ -905,7 +1026,7 @@ pub(crate) mod tests {
         changed.preapproved_tool_names.pop();
         assert_ne!(changed.compute_fingerprint(), plan.fingerprint());
         let mut changed = plan.clone();
-        changed.prompt_rules.push("Extra instructions");
+        changed.prompt_rules.push("Extra instructions".into());
         assert_ne!(changed.compute_fingerprint(), plan.fingerprint());
     }
 
@@ -1492,5 +1613,326 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         println!("{}", String::from_utf8_lossy(&output.stdout));
+    }
+
+    const EXT_ID: &str = "reading-list";
+    const PUBLIC_TOOL: &str = "ext_reading_list__lookup";
+    const SERVER: &str = r#"
+    import {createInterface} from 'node:readline';
+    import {writeFileSync} from 'node:fs';
+    let ready = false;
+    for await (const line of createInterface({input:process.stdin})) {
+      const {id,method,params,jsonrpc} = JSON.parse(line);
+      if (jsonrpc !== '2.0') process.exit(1);
+      if (method === 'notifications/initialized') { ready = true; continue; }
+      let result;
+      if (method === 'initialize') {
+        if (params.protocolVersion !== '2025-06-18' || !params.clientInfo.name || !params.clientInfo.version) process.exit(2);
+        result = {protocolVersion:params.protocolVersion,capabilities:{tools:{}}};
+        console.error('x'.repeat(100000), 'started', process.env.KEY);
+      } else if (!ready) process.exit(3);
+      else if (method === 'tools/list') {
+        result = {tools:[{name:'lookup',description:' Look up papers ',inputSchema:{type:'object',properties:{query:{type:'string'}}}}]};
+      } else if (method === 'tools/call') {
+        const args = params.arguments;
+        if (args.wait) { writeFileSync(args.wait,String(process.pid)); continue; }
+        if (args.large) { console.log('x'.repeat(1048577)); continue; }
+        const data = {status:process.env.LABEL, pid:process.pid, tool:params.name,
+          keys:Object.keys(process.env),secretOK:process.env.KEY==='key:demo', query:args.query};
+        result = {content:[{type:'text',text:args.text ?? JSON.stringify(data)}]};
+        if (!args.text) result.structuredContent=data;
+      }
+      console.log(JSON.stringify({jsonrpc,id,result}));
+    }
+    "#;
+
+    fn install_server(
+        service: &ServiceContext,
+        root: &std::path::Path,
+        script: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let draft = root.join("draft");
+        std::fs::create_dir_all(&draft)?;
+        std::fs::write(draft.join("extension.json"),json!({
+                "schemaVersion":1,"name":"Reading List","id":EXT_ID,"version":"1","description":"Papers",
+                "settings":[{"type":"string","id":"label","label":"Label","default":"Papers"},{"type":"secret","id":"key","label":"Key"}],
+                "sidebar":{"items":[{"type":"action","label":"Find","action":{"type":"mcp_tool","tool":"lookup"}}]},
+                "mcp":{"command":"node","args":["${extensionDir}/server.mjs"],"env":{"LABEL":"${setting:label}","KEY":"key:${secret:key}"},"promptRule":"Search the reading list."}
+            }).to_string())?;
+        std::fs::write(draft.join("server.mjs"), script)?;
+        let ext = &service.custom_extensions;
+        let digest = ext.preview_draft(&draft)?.digest.ok_or("Invalid fixture")?;
+        assert!(ext.install_from_draft(&draft, &digest, false).is_err());
+        ext.install_from_draft(&draft, &digest, true)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn custom_stdio_permissions_updates_and_sidebar() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let service =
+            crate::host::ServiceState::with_storage(root.join("data"), root.join("cache"), root.into());
+        install_server(&service, root, SERVER)?;
+        let ext = &service.custom_extensions;
+        ext.set_secret(EXT_ID, "key", "demo".into())?;
+        let summary = serde_json::to_value(ext.refresh_mcp_tools(EXT_ID).await?)?;
+        assert_eq!(
+            summary["discoveredTools"][0]["description"],
+            "Look up papers"
+        );
+        assert_eq!(summary["enabledTools"], json!([]));
+        assert_eq!(summary["mcpEnabled"], false);
+        let author = ProjectRole::Author;
+        let reviewer = ProjectRole::Reviewer;
+        let click = |role, tool, args| ext.invoke_sidebar_action(role, EXT_ID, tool, args);
+        let data = click(author, "lookup", json!({})).await?;
+        assert_eq!(data["status"], "Papers");
+        assert_eq!(data["secretOK"], true);
+        for key in data["keys"].as_array().ok_or("Missing keys")? {
+            // CoreFoundation adds this even to an empty process environment.
+            #[cfg(target_os = "macos")]
+            if key == "__CF_USER_TEXT_ENCODING" { continue; }
+            assert!(matches!(
+                key.as_str(),
+                Some(
+                    "HOME"
+                        | "PATH"
+                        | "TMPDIR"
+                        | "LANG"
+                        | "USER"
+                        | "LC_ALL"
+                        | "LC_CTYPE"
+                        | "LABEL"
+                        | "KEY"
+                )
+            ));
+        }
+        // The stderr drain runs independently of JSON-RPC replies.
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let list = serde_json::to_value(ext.list()?).map_err(|e| e.to_string())?;
+                let log = list["extensions"][0]["lastStderr"].as_str().unwrap_or_default();
+                if log.contains("started") {
+                    assert!(!log.contains("demo") && log.len() <= 16 * 1024);
+                    return Ok::<_, String>(());
+                }
+                tokio::task::yield_now().await;
+            }
+        }).await??;
+        assert_eq!(
+            click(author, "lookup", json!({"text":"hello"})).await?,
+            json!({"text":"hello"})
+        );
+        assert_eq!(
+            click(author, "lookup", json!({"text":"{\"status\":\"ok\"}"})).await?,
+            json!({"status":"ok"})
+        );
+        assert!(click(author, "other", json!({})).await.is_err());
+        assert!(click(reviewer, "lookup", json!({})).await.is_err());
+        ext.set_mcp_enabled(EXT_ID, true)?;
+        assert!(ext.active_agent_tools(author).is_empty());
+        assert!(ext.set_tool_enabled(EXT_ID, "other", true).is_err());
+        ext.set_tool_enabled(EXT_ID, "lookup", true)?;
+        assert!(ext.active_agent_tools(reviewer).is_empty());
+        assert!(ext
+            .call_agent_tool(
+                reviewer,
+                EXT_ID,
+                "lookup",
+                json!({}),
+                CancellationToken::new()
+            )
+            .await
+            .is_err());
+        let path = root.to_str().ok_or("path")?;
+        let plan = WorkspaceCapabilities::resolve(&service, path);
+        for provider in [
+            Provider::Claude,
+            Provider::Codex,
+            Provider::Pi,
+            Provider::Antigravity,
+        ] {
+            assert!(plan
+                .session_prompt(provider)
+                .contains("Search the reading list."));
+        }
+        assert!(plan.allows_auto_approval(PUBLIC_TOOL));
+        let mcp = policy_fixture(&service, path);
+        let _turn = mcp.begin_turn(path.into(), None)?;
+        assert!(mcp.allows_live_auto_approval(&plan, PUBLIC_TOOL));
+        let scope = mcp
+            .active
+            .lock()
+            .map_err(|_| "poisoned")?
+            .clone()
+            .ok_or("turn")?;
+        let handler = WorkspaceHandler {
+            live: mcp.live.clone(),
+            pending: Arc::new(tokio::sync::Semaphore::new(1)),
+            execute: Arc::new(|_, _, _| panic!("Unexpected builtin")),
+        };
+        let reply = handler
+            .dispatch(
+                scope.clone(),
+                CallToolRequestParams::new(PUBLIC_TOOL),
+                CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(reply.is_error, Some(false));
+        let marker = root.join("waiting");
+        let mut request = CallToolRequestParams::new(PUBLIC_TOOL);
+        request.arguments = Some(serde_json::from_value(json!({"wait":marker}))?);
+        let revoke = async {
+            while !marker.exists() {
+                tokio::task::yield_now().await;
+            }
+            ext.set_tool_enabled(EXT_ID, "lookup", false)?;
+            ext.set_tool_enabled(EXT_ID, "lookup", true)
+        };
+        let (reply, done) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(
+                handler.dispatch(scope, request, CancellationToken::new()),
+                revoke
+            )
+        })
+        .await?;
+        done?;
+        assert_eq!(reply.is_error, Some(true));
+        assert!(!mcp.allows_live_auto_approval(&plan, PUBLIC_TOOL));
+        #[cfg(unix)]
+        {
+            let pid = std::fs::read_to_string(marker)?.parse::<i32>()?;
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                // SAFETY: Signal zero checks existence without sending a signal.
+                while unsafe { libc::kill(pid, 0) } == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+        }
+        install_server(
+            &service,
+            root,
+            &SERVER.replace("tools:[", "tools:[{name:'new_tool'},"),
+        )?;
+        assert!(ext.active_agent_tools(author).is_empty());
+        let updated = serde_json::to_value(ext.refresh_mcp_tools(EXT_ID).await?)?;
+        assert_eq!(updated["enabledTools"], json!(["lookup"]));
+        assert_eq!(updated["discoveredTools"][0]["name"], "new_tool");
+        assert_eq!(ext.active_agent_tools(author)[0].tools.len(), 1);
+        ext.update_settings(EXT_ID, [("label".into(), json!("Books"))].into())?;
+        assert_eq!(click(author, "lookup", json!({})).await?["status"], "Books");
+        assert!(click(author, "lookup", json!({"large":true}))
+            .await
+            .is_err());
+        assert!(serde_json::to_value(ext.list()?)?["extensions"][0]["lastError"].is_string());
+        let dir = root.join("data/extensions");
+        assert!(!std::fs::read_to_string(dir.join("state.json"))?.contains("lastError"));
+        ext.refresh_mcp_tools(EXT_ID).await?;
+        let token = ext.revocation(EXT_ID);
+        std::fs::write(
+            dir.join("installed").join(EXT_ID).join("server.mjs"),
+            "changed",
+        )?;
+        assert!(!mcp.live_capabilities().allows_auto_approval(PUBLIC_TOOL));
+        assert!(token.is_cancelled());
+        assert!(click(author, "lookup", json!({})).await.is_err());
+        assert!(ext.refresh_mcp_tools(EXT_ID).await.is_err());
+        Ok(())
+    }
+
+    // Exercise the full authenticated HTTP router without needing a free TCP port.
+    struct TestListener(tokio::sync::mpsc::Receiver<tokio::io::DuplexStream>);
+    impl axum::serve::Listener for TestListener {
+        type Io = tokio::io::DuplexStream;
+        type Addr = std::net::SocketAddr;
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            match self.0.recv().await {
+                Some(io) => (io, ([127, 0, 0, 1], 1234).into()),
+                None => std::future::pending().await,
+            }
+        }
+
+        fn local_addr(&self) -> std::io::Result<Self::Addr> {
+            Ok(([127, 0, 0, 1], 1234).into())
+        }
+    }
+
+    async fn http_rpc(
+        tx: &tokio::sync::mpsc::Sender<tokio::io::DuplexStream>,
+        connection: &WorkspaceMcp,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut client, server) = tokio::io::duplex(65536);
+        tx.send(server).await?;
+        let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string();
+        let bearer = &connection.settings.headers["Authorization"];
+        let request=format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:1234\r\nAuthorization: {bearer}\r\nAccept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2025-03-26\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+        client.write_all(request.as_bytes()).await?;
+        let mut response = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            client.read_to_string(&mut response),
+        )
+        .await??;
+        let (headers, body) = response
+            .split_once("\r\n\r\n")
+            .ok_or("Invalid HTTP response")?;
+        assert!(headers.starts_with("HTTP/1.1 200"), "{headers}");
+        Ok(serde_json::from_str(body)?)
+    }
+
+    #[tokio::test]
+    async fn custom_stdio_http_catalog_and_call() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let service = crate::host::ServiceState::with_storage(
+            root.join("data"),
+            root.join("cache"),
+            root.into(),
+        );
+        install_server(&service, root, SERVER)?;
+        let ext = &service.custom_extensions;
+        ext.refresh_mcp_tools(EXT_ID).await?;
+        ext.set_mcp_enabled(EXT_ID, true)?;
+        ext.set_tool_enabled(EXT_ID, "lookup", true)?;
+        let path = root.to_string_lossy().into_owned();
+        let plan = WorkspaceCapabilities::resolve(&service, &path);
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let connection = WorkspaceMcp::serve_on(
+            TestListener(rx),
+            Arc::new(|_, _, _| panic!("Unexpected builtin")),
+            Some((service.clone(), path.clone())),
+            plan,
+        )?;
+        let _turn = connection.begin_turn(path, None)?;
+        let list = http_rpc(&tx, &connection, "tools/list", json!({})).await?;
+        let tool = list["result"]["tools"]
+            .as_array()
+            .and_then(|tools| tools.iter().find(|t| t["name"] == PUBLIC_TOOL))
+            .ok_or("Missing tool")?;
+        assert_eq!(tool["inputSchema"]["properties"]["query"]["type"], "string");
+        let call = json!({"name":PUBLIC_TOOL,"arguments":{"query":"notes"}});
+        let reply = http_rpc(&tx, &connection, "tools/call", call.clone()).await?;
+        assert_eq!(reply["result"]["isError"], false);
+        let payload: Value = serde_json::from_str(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .ok_or("Missing content")?,
+        )?;
+        assert_eq!(payload["structuredContent"]["query"], "notes");
+        assert!(!payload
+            .to_string()
+            .contains(&connection.settings.headers["Authorization"]));
+        ext.set_mcp_enabled(EXT_ID, false)?;
+        assert_eq!(
+            http_rpc(&tx, &connection, "tools/call", call).await?["result"]["isError"],
+            true
+        );
+        Ok(())
     }
 }

@@ -28,6 +28,9 @@ interface CustomExtensionsState extends ExtensionList {
     tool: string,
     args: Record<string, unknown>,
   ): Promise<unknown>;
+  refreshMcpTools(id: string): Promise<InstalledExtensionSummary>;
+  setMcpEnabled(id: string, enabled: boolean): Promise<void>;
+  setToolEnabled(id: string, tool: string, enabled: boolean): Promise<void>;
   refresh(): Promise<void>;
   previewDraft(draftDir: string): Promise<DraftPreview>;
   installFromDraft(
@@ -91,6 +94,20 @@ export const useCustomExtensionsStore = create<CustomExtensionsState>(
           tool,
           arguments: args,
         }),
+      refreshMcpTools: async (id) => {
+        try {
+          return await invoke<InstalledExtensionSummary>(
+            "extensions_refresh_mcp_tools",
+            { id },
+          );
+        } finally {
+          await get().refresh();
+        }
+      },
+      setMcpEnabled: (id, enabled) =>
+        mutate("extensions_set_mcp_enabled", { id, enabled }),
+      setToolEnabled: (id, tool, enabled) =>
+        mutate("extensions_set_tool_enabled", { id, tool, enabled }),
       previewDraft: (draftDir) =>
         invoke("extensions_preview_draft", { draftDir }),
       installFromDraft: (draftDir, expectedDigest, trustMcp) =>

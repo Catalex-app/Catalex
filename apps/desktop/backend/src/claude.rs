@@ -819,7 +819,7 @@ impl ClaudePermission {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ClaudeAgentTurnRequest {
+struct ClaudeAgentTurnRequest<'a> {
     #[serde(rename = "type")]
     message_type: &'static str,
     request_id: String,
@@ -836,8 +836,8 @@ struct ClaudeAgentTurnRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     permission_mode: Option<&'static str>,
     system_prompt: String,
-    tools: Vec<&'static str>,
-    preapproved_tools: Vec<&'static str>,
+    tools: Vec<&'a str>,
+    preapproved_tools: Vec<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resume_session_id: Option<String>,
     continue_session: bool,
@@ -1063,8 +1063,8 @@ async fn send_claude_agent_turn(
         effort,
         permission_mode: permission.unwrap_or_default().sdk_mode(),
         system_prompt: plan.session_prompt(crate::agent_prompt::Provider::Claude),
-        tools: plan.tool_names().to_vec(),
-        preapproved_tools: plan.preapproved_tool_names().to_vec(),
+        tools: plan.tool_names(),
+        preapproved_tools: plan.preapproved_tool_names(),
         resume_session_id,
         continue_session,
     };

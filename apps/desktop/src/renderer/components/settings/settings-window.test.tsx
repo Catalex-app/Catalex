@@ -350,6 +350,34 @@ describe("SettingsWindow", () => {
       search("");
       await button("Enable Reading List");
       await button("Reading List");
+      const toolSwitch = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[role="switch"][aria-label="list_papers"]',
+        )!;
+      expect(toolSwitch().disabled).toBe(true);
+      await button("Refresh tools");
+      expect(host).toHaveBeenCalledWith("extensions_refresh_mcp_tools", {
+        id: "reading-list",
+      });
+      expect(container.querySelector("details pre")?.textContent).toContain(
+        "3 tools available",
+      );
+      await button("Expose tools to agents");
+      expect(toolSwitch().disabled).toBe(false);
+      expect(toolSwitch().getAttribute("aria-checked")).toBe("false");
+      await button("list_papers");
+      expect(host).toHaveBeenCalledWith("extensions_set_tool_enabled", {
+        id: "reading-list",
+        tool: "list_papers",
+        enabled: true,
+      });
+      await button("Expose tools to agents");
+      expect(host).toHaveBeenCalledWith("extensions_set_mcp_enabled", {
+        id: "reading-list",
+        enabled: false,
+      });
+      expect(toolSwitch().disabled).toBe(true);
+      expect(toolSwitch().getAttribute("aria-checked")).toBe("true");
       await button("Sync reading list");
       await edit("Collection", "New papers");
       await edit("Paper limit", "110");

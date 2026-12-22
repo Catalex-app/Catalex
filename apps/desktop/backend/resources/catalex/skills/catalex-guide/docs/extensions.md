@@ -16,10 +16,16 @@ Under **Sidebar Order**, use the arrows to move enabled extension panels within 
 
 Catalex keeps an installed copy. Edit the original folder, then choose **Update** in Manage and review the changes before confirming. Changes made directly to the installed copy invalidate trust. Reinstall from a trusted folder to restore it. Removing an extension deletes its settings and saved secrets.
 
+## Agent Tools (MCP)
+
+Opening a trusted extension’s settings starts its local server to discover tools if the list is empty. Use **Refresh tools** to check again. Under **Agent Tools (MCP)**, turn on **Expose tools to agents**, then turn on each tool you want agents to use. Agents can call those tools without another prompt in supported project roles.
+
+New tools start off, including after updates. Turning off **Expose tools to agents** keeps your selections. You can still run declared sidebar actions by clicking them.
+
 ## Build one with an agent
 
 In **Manage → Authoring Kit**, choose **Declarative** for links, copy actions and status rows, or **MCP (Node)** for a local tool example. Select **Export starter** and choose an empty folder.
 
 Open that folder in your coding agent. Choose **Copy prompt** in Catalex, paste it into the agent and describe what you want. The folder includes the instructions, schema and example. You can also use **Copy AGENTS.md path** to point an agent to the bundled guide.
 
-Ask the agent to run the offline check in the prompt and show you the results. Review and install the folder yourself. The Node example can be tested separately over standard input and output. In-app tool calls require a build with the MCP runtime enabled.
+Ask the agent to run the offline check in the prompt and show you the results. Review and install the folder yourself. The Node example can be tested separately over standard input and output.

@@ -1,4 +1,5 @@
 //! App-scoped extension registry. Drafts are data only. No code is run here.
+use crate::extension_mcp::{discover_tools, ExtensionMcpSupervisor, Launch, Session};
 use crate::{
     extension_manifest::{
         mcp_signature, validate_extension_id, ExtensionManifest, SidebarAction, SidebarItem,
@@ -9,10 +10,11 @@ use crate::{
     project_storage::{resolve_project_storage, ProjectRole},
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::sync::Arc;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
@@ -21,6 +23,7 @@ use std::{
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const MAX_FILE: usize = 2 * 1024 * 1024;
@@ -454,10 +457,29 @@ struct StoredExtensionRecord {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DiscoveredTool {
-    name: String,
-    description: String,
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DiscoveredTool {
+    pub name: String,
+    pub description: String,
+    #[serde(default = "default_tool_schema")]
+    pub input_schema: Value,
+}
+pub(crate) fn default_tool_schema() -> Value {
+    json!({"type":"object","properties":{}})
+}
+
+pub(crate) struct ActiveCustomExtensionTools {
+    pub extension_id: String,
+    pub prompt_rule: Option<String>,
+    pub revocation_token: CancellationToken,
+    pub tools: Vec<(String, DiscoveredTool)>,
+}
+
+#[derive(Clone, Copy)]
+enum Access<'a> {
+    Discovery,
+    Sidebar(ProjectRole, &'a str),
+    Agent(ProjectRole, &'a str),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -506,6 +528,8 @@ pub struct InstalledExtensionSummary {
     status: &'static str,
     trusted: bool,
     error: Option<String>,
+    last_error: Option<String>,
+    last_stderr: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -619,12 +643,14 @@ pub struct CustomExtensionService {
     base_data_dir: PathBuf,
     lock: Mutex<()>,
     policy: ExtensionPolicy,
+    mcp: Arc<ExtensionMcpSupervisor>,
 }
 
 // Hold the same guard through each read/modify/write and through snapshot verification.
 struct Storage<'a> {
     _guard: MutexGuard<'a, ()>,
     policy: &'a ExtensionPolicy,
+    mcp: &'a ExtensionMcpSupervisor,
     root: PathBuf,
     installed: PathBuf,
     config: PathBuf,
@@ -648,7 +674,10 @@ impl Storage<'_> {
     }
 
     fn summary(&self, id: &str, record: &StoredExtensionRecord) -> InstalledExtensionSummary {
+        let (last_error, last_stderr) = self.mcp.diagnostics(id);
         let mut summary = InstalledExtensionSummary {
+            last_error,
+            last_stderr,
             id: id.into(),
             record: record.clone(),
             manifest: None,
@@ -656,11 +685,24 @@ impl Storage<'_> {
             trusted: false,
             error: None,
         };
+        self.verify_snapshot(id, record, &mut summary);
+        if !summary.trusted || !record.enabled {
+            self.mcp.shutdown_extension(id);
+        }
+        summary
+    }
+
+    fn verify_snapshot(
+        &self,
+        id: &str,
+        record: &StoredExtensionRecord,
+        summary: &mut InstalledExtensionSummary,
+    ) {
         let files = match collect(&self.installed.join(id), false) {
             Ok(files) => files,
             Err(e) => {
                 summary.error = Some(e);
-                return summary;
+                return;
             }
         };
         let live = digest(&files);
@@ -668,7 +710,7 @@ impl Storage<'_> {
             summary.status = "tampered";
             summary.error =
                 Some("Installed files changed. Review and reinstall this extension.".into());
-            return summary;
+            return;
         }
         match parse(&files) {
             Ok(m) if m.id == id && mcp_signature(&live, &m) == record.trusted_mcp_signature => {
@@ -680,14 +722,76 @@ impl Storage<'_> {
                 summary.error = Some("Invalid installed manifest or MCP signature.".into());
             }
         }
-        summary
+    }
+
+    fn check_access(&self, id: &str, access: Access<'_>) -> Result<ExtensionManifest, String> {
+        let r = self.state.record(id)?;
+        let manifest = self.manifest(id)?;
+        if !r.enabled || manifest.mcp.is_none() {
+            return Err("Extension disabled or missing MCP configuration.".into());
+        }
+        let allowed = match access {
+            Access::Discovery => true,
+            Access::Agent(role, tool) => {
+                manifest.roles.contains(&role)
+                    && r.mcp_enabled
+                    && r.enabled_tools.iter().any(|name| name == tool)
+                    && r.discovered_tools.iter().any(|entry| entry.name == tool)
+            }
+            Access::Sidebar(role, tool) => {
+                manifest.roles.contains(&role)
+                    && manifest.sidebar.as_ref().is_some_and(|sidebar| {
+                        sidebar.items.iter().any(|item| {
+                            matches!(
+                                item,
+                                SidebarItem::Action {
+                                    action: SidebarAction::McpTool { tool: name, .. },
+                                    ..
+                                } if name == tool
+                            )
+                        })
+                    })
+            }
+        };
+        if !allowed {
+            return Err("Extension tool is not enabled or declared for this role.".into());
+        }
+        Ok(manifest)
     }
 
     fn manifest(&self, id: &str) -> Result<ExtensionManifest, String> {
         let summary = self.summary(id, self.state.record(id)?);
         summary
             .manifest
-            .ok_or_else(|| "Reinstall this extension before editing its settings.".into())
+            .ok_or_else(|| "Extension is no longer trusted. Review and reinstall it.".into())
+    }
+
+    fn settings(
+        &self,
+        id: &str,
+        manifest: &ExtensionManifest,
+        secrets: &Secrets,
+    ) -> Result<ExtensionSettings, String> {
+        let mut saved: Values = read_json_checked(&self.config_path(id))?;
+        let mut values = Values::new();
+        let mut secret_keys_set = vec![];
+        for f in &manifest.settings {
+            if f.kind.secret() {
+                if secrets.contains_key(&f.id) {
+                    secret_keys_set.push(f.id.clone());
+                }
+            } else if let Some(v) = saved
+                .remove(&f.id)
+                .filter(|v| f.kind.accepts(v))
+                .or_else(|| f.kind.default_value())
+            {
+                values.insert(f.id.clone(), v);
+            }
+        }
+        Ok(ExtensionSettings {
+            values,
+            secret_keys_set,
+        })
     }
 
     fn config_path(&self, id: &str) -> PathBuf {
@@ -772,16 +876,30 @@ fn exchange(a: &Path, b: &Path) -> io::Result<()> {
     Ok(())
 }
 
+impl Drop for CustomExtensionService {
+    fn drop(&mut self) {
+        self.mcp.shutdown_all();
+    }
+}
 impl CustomExtensionService {
     pub fn new(base_data_dir: PathBuf) -> Self {
         Self {
             base_data_dir,
             lock: Mutex::new(()),
             policy: ExtensionPolicy::default(),
+            mcp: Default::default(),
         }
     }
 
+    pub(crate) fn shutdown_all(&self) {
+        self.mcp.shutdown_all();
+    }
+
     fn storage(&self) -> Result<Storage<'_>, String> {
+        self.open_storage().inspect_err(|_| self.mcp.shutdown_all())
+    }
+
+    fn open_storage(&self) -> Result<Storage<'_>, String> {
         let guard = self
             .lock
             .lock()
@@ -800,6 +918,7 @@ impl CustomExtensionService {
         Ok(Storage {
             _guard: guard,
             policy: &self.policy,
+            mcp: &self.mcp,
             state,
             installed: child_dir(&root, "installed")?,
             config: child_dir(&root, "config")?,
@@ -954,7 +1073,10 @@ impl CustomExtensionService {
             }
             .map_err(problem)
         };
-        if let Err(e) = stage_snapshot(&stage, &files).and_then(|()| publish(&stage, &target)) {
+        if let Err(e) = stage_snapshot(&stage, &files).and_then(|()| {
+            self.mcp.shutdown_extension(id);
+            publish(&stage, &target)
+        }) {
             let _ = fs::remove_dir_all(&stage);
             return Err(e);
         }
@@ -974,6 +1096,7 @@ impl CustomExtensionService {
         let mut s = self.storage()?;
         s.state.record(id)?;
         s.check_settings_files(id)?;
+        self.mcp.shutdown_extension(id);
         let target = s.installed.join(id);
         if let Some(m) = metadata(&target)? {
             if !m.is_dir() {
@@ -1002,6 +1125,9 @@ impl CustomExtensionService {
             .get_mut(id)
             .ok_or("Extension is not installed.")?
             .enabled = enabled;
+        if !enabled {
+            self.mcp.shutdown_extension(id);
+        }
         s.save()
     }
 
@@ -1018,27 +1144,216 @@ impl CustomExtensionService {
     pub fn get_settings(&self, id: &str) -> Result<ExtensionSettings, String> {
         let s = self.storage()?;
         let manifest = s.manifest(id)?;
-        let mut saved: Values = read_json_checked(&s.config_path(id))?;
-        let secrets: Secrets = read_json_checked(&s.secrets_path(id))?;
-        let mut values = Values::new();
-        let mut secret_keys_set = vec![];
-        for f in manifest.settings {
-            if f.kind.secret() {
-                if secrets.contains_key(&f.id) {
-                    secret_keys_set.push(f.id);
+        s.settings(id, &manifest, &read_json_checked(&s.secrets_path(id))?)
+    }
+
+    pub(crate) fn policy_generation(&self) -> u64 {
+        self.policy.generation()
+    }
+
+    pub(crate) fn revocation(&self, id: &str) -> CancellationToken {
+        self.mcp.session(id).revoked.clone()
+    }
+
+    pub(crate) fn active_agent_tools(&self, role: ProjectRole) -> Vec<ActiveCustomExtensionTools> {
+        let Ok(s) = self.storage() else {
+            return vec![];
+        };
+        s.state
+            .extensions
+            .iter()
+            .filter_map(|(id, r)| {
+                if !r.enabled || !r.mcp_enabled || r.enabled_tools.is_empty() {
+                    return None;
                 }
-            } else if let Some(v) = saved
-                .remove(&f.id)
-                .filter(|v| f.kind.accepts(v))
-                .or_else(|| f.kind.default_value())
-            {
-                values.insert(f.id, v);
-            }
+                let manifest = s.manifest(id).ok()?;
+                if !manifest.roles.contains(&role) {
+                    return None;
+                }
+                let tools = r
+                    .discovered_tools
+                    .iter()
+                    .filter(|t| r.enabled_tools.contains(&t.name))
+                    .map(|t| {
+                        (
+                            crate::extensions::custom_tool_public_name(id, &t.name),
+                            t.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if tools.is_empty() {
+                    return None;
+                }
+                Some(ActiveCustomExtensionTools {
+                    extension_id: id.clone(),
+                    prompt_rule: manifest.mcp?.prompt_rule,
+                    revocation_token: self.revocation(id),
+                    tools,
+                })
+            })
+            .collect()
+    }
+
+    fn session(&self, id: &str) -> Result<Arc<Session>, String> {
+        let s = self.storage()?;
+        s.state.record(id)?;
+        Ok(self.mcp.session(id))
+    }
+
+    pub async fn refresh_mcp_tools(&self, id: &str) -> Result<InstalledExtensionSummary, String> {
+        let session = self.session(id)?;
+        let tools = session
+            .request(
+                || self.launch(id, Access::Discovery),
+                "tools/list",
+                json!({}),
+                CancellationToken::new(),
+                discover_tools,
+            )
+            .await?;
+        let mut s = self.storage()?;
+        s.check_access(id, Access::Discovery)?;
+        if session.revoked.is_cancelled() {
+            return Err("Extension changed during discovery.".into());
         }
-        Ok(ExtensionSettings {
-            values,
-            secret_keys_set,
+        let r = s.state.extensions.get_mut(id).ok_or("Extension removed.")?;
+        let before = r.enabled_tools.len();
+        r.enabled_tools
+            .retain(|name| tools.iter().any(|t| &t.name == name));
+        r.discovered_tools = tools;
+        if before != r.enabled_tools.len() {
+            self.mcp.shutdown_extension(id);
+        }
+        s.save()?;
+        Ok(s.summary(id, s.state.record(id)?))
+    }
+
+    pub fn set_mcp_enabled(&self, id: &str, enabled: bool) -> Result<(), String> {
+        let mut s = self.storage()?;
+        s.manifest(id)?
+            .mcp
+            .ok_or("Extension does not declare MCP.")?;
+        s.state
+            .extensions
+            .get_mut(id)
+            .ok_or("Extension removed.")?
+            .mcp_enabled = enabled;
+        if !enabled {
+            self.mcp.shutdown_extension(id);
+        }
+        s.save()
+    }
+
+    pub fn set_tool_enabled(&self, id: &str, tool: &str, enabled: bool) -> Result<(), String> {
+        let mut s = self.storage()?;
+        s.manifest(id)?
+            .mcp
+            .ok_or("Extension does not declare MCP.")?;
+        let r = s.state.extensions.get_mut(id).ok_or("Extension removed.")?;
+        if !r.discovered_tools.iter().any(|t| t.name == tool) {
+            return Err("Unknown MCP tool.".into());
+        }
+        r.enabled_tools.retain(|v| v != tool);
+        if enabled {
+            r.enabled_tools.push(tool.to_owned());
+        } else {
+            self.mcp.shutdown_extension(id);
+        }
+        s.save()
+    }
+
+    fn launch(&self, id: &str, access: Access<'_>) -> Result<Launch<'_>, String> {
+        let s = self.storage()?;
+        let manifest = s.check_access(id, access)?;
+        let secrets = read_json_checked(&s.secrets_path(id))?;
+        let settings = s.settings(id, &manifest, &secrets)?.values;
+        Ok(Launch {
+            dir: directory(&s.installed.join(id))?,
+            config: manifest.mcp.ok_or("Missing MCP configuration.")?,
+            settings,
+            secrets,
+            _guard: s._guard,
         })
+    }
+
+    async fn call(
+        &self,
+        id: &str,
+        access: Access<'_>,
+        tool: &str,
+        arguments: Value,
+        cancelled: CancellationToken,
+    ) -> Result<Value, String> {
+        if !arguments.is_object() {
+            return Err("Tool arguments must be an object.".into());
+        }
+        let session = self.session(id)?;
+        let result = session
+            .request(
+                || self.launch(id, access),
+                "tools/call",
+                json!({"name":tool,"arguments":arguments}),
+                cancelled.clone(),
+                |result| {
+                    if result["isError"] == true {
+                        return Err("MCP tool reported an error.".into());
+                    }
+                    Ok(result)
+                },
+            )
+            .await?;
+        let s = self.storage()?;
+        s.check_access(id, access)?;
+        if session.revoked.is_cancelled() || cancelled.is_cancelled() {
+            return Err("Tool cancelled.".into());
+        }
+        Ok(result)
+    }
+
+    pub async fn call_agent_tool(
+        &self,
+        role: ProjectRole,
+        id: &str,
+        tool: &str,
+        arguments: Value,
+        cancelled: CancellationToken,
+    ) -> Result<Value, String> {
+        self.call(id, Access::Agent(role, tool), tool, arguments, cancelled)
+            .await
+    }
+
+    pub async fn invoke_sidebar_action(
+        &self,
+        role: ProjectRole,
+        id: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, String> {
+        let result = self
+            .call(
+                id,
+                Access::Sidebar(role, tool),
+                tool,
+                arguments,
+                CancellationToken::new(),
+            )
+            .await?;
+        if let Some(content) = result.get("structuredContent") {
+            return Ok(content.clone());
+        }
+        let text = result["content"]
+            .as_array()
+            .and_then(|items| items.iter().find(|v| v["type"] == "text"))
+            .and_then(|item| item["text"].as_str())
+            .ok_or("Missing sidebar tool content.")?;
+        Ok(serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(|v| {
+                ["status", "items", "text"]
+                    .iter()
+                    .any(|key| v.get(key).is_some())
+            })
+            .unwrap_or_else(|| json!({"text":text})))
     }
 
     pub fn update_settings(&self, id: &str, values: Values) -> Result<(), String> {
@@ -1057,6 +1372,7 @@ impl CustomExtensionService {
             saved.insert(key, value);
         }
         write_json(&path, &saved)?;
+        self.mcp.shutdown_extension(id);
         self.policy.committed(None, false);
         Ok(())
     }
@@ -1087,6 +1403,7 @@ impl CustomExtensionService {
             secrets.remove(key);
         }
         write_json(&path, &secrets)?;
+        self.mcp.shutdown_extension(id);
         self.policy.committed(None, false);
         Ok(())
     }

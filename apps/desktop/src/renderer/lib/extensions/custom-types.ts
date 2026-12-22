@@ -81,6 +81,12 @@ export interface ExtensionManifest {
     timeoutSeconds: number;
   };
 }
+export interface DiscoveredTool {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+}
+
 export interface InstalledExtensionSummary {
   id: string;
   enabled: boolean;
@@ -91,7 +97,9 @@ export interface InstalledExtensionSummary {
   sourcePathHint: string;
   mcpEnabled: boolean;
   enabledTools: string[];
-  discoveredTools: { name: string; description: string }[];
+  discoveredTools: DiscoveredTool[];
+  lastError?: string | null;
+  lastStderr?: string | null;
   manifest: ExtensionManifest | null;
   status: "installed" | "tampered" | "error";
   trusted: boolean;

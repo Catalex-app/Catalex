@@ -74,7 +74,10 @@ fn extension_request(service: &ServiceContext, command: &str, args: &Value) -> R
             &argument::<std::path::PathBuf>(args, "destinationDir")?,
             &argument::<String>(args, "template")?,
         )),
-        "extensions_invoke_sidebar_action" => return Err(json!("MCP runtime is not enabled yet.")),
+        "extensions_set_mcp_enabled" => result(extensions.set_mcp_enabled(&id()?, argument(args, "enabled")?)),
+        "extensions_set_tool_enabled" => result(extensions.set_tool_enabled(
+            &id()?, &argument::<String>(args, "tool")?, argument(args, "enabled")?,
+        )),
         "extensions_list" => return result(extensions.list()),
         "extensions_preview_draft" => return result(extensions.preview_draft(&draft()?)),
         "extensions_get_settings" => return result(extensions.get_settings(&id()?)),
@@ -457,6 +460,15 @@ pub(crate) async fn dispatch(
             }
             result(agent_workspace::list_agent_workspaces(service.clone(), project_root))
         }),
+        "extensions_refresh_mcp_tools" => {
+            let refreshed = service.custom_extensions.refresh_mcp_tools(&argument::<String>(&args, "id")?).await;
+            result(service.emit_global("extensions:changed", ()))?;
+            result(refreshed)
+        }
+        "extensions_invoke_sidebar_action" => result(service.custom_extensions.invoke_sidebar_action(
+            service.agent_project_role(), &argument::<String>(&args, "id")?,
+            &argument::<String>(&args, "tool")?, argument(&args, "arguments")?,
+        ).await),
         name if name.starts_with("extensions_") => tokio::task::block_in_place(|| {
             extension_request(&service, command, &args)
         }),
@@ -1530,6 +1542,7 @@ pub async fn run() -> Result<(), String> {
         });
     }
     while cleanup.join_next().await.is_some() {}
+    service.custom_extensions.shutdown_all();
     crate::claude::kill_all_processes(&service.claude).await;
     crate::latex::cleanup_all_builds(&service.latex).await;
     for context in reviewer_services.values() {
