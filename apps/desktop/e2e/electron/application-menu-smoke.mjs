@@ -324,7 +324,7 @@ try {
   await expect
     .poll(async () => Boolean((await menu("save-file"))?.enabled))
     .toBe(false);
-  await settings.getByRole("button", { name: "Keyboard", exact: true }).click();
+  await settings.getByRole("button", { name: "Hotkeys", exact: true }).click();
   await settings.locator('[data-shortcut-action="new-window"]').click();
   await settings.keyboard.press("Meta+Alt+n");
   await expect(

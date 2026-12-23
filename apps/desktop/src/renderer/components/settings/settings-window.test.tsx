@@ -882,9 +882,9 @@ describe("SettingsWindow", () => {
       act(() => useCustomExtensionsStore.setState(initial));
     }
   });
-  it("loads status before visiting Zotero and resyncs Keyboard and search on focus", async () => {
+  it("loads status before visiting Zotero and resyncs Hotkeys and search on focus", async () => {
     expect(refreshOnMount).toHaveBeenCalledOnce();
-    clickButton("Keyboard");
+    clickButton("Hotkeys");
     const shortcut = () =>
       container.querySelector('[data-shortcut-action="zotero-quick-cite"]');
     expect(shortcut()).toBeNull();
@@ -935,7 +935,7 @@ describe("SettingsWindow", () => {
         refreshStatus: async () => connectedStatus,
       }),
     );
-    clickButton("Keyboard");
+    clickButton("Hotkeys");
     expect(section()).toBeNull();
     const navigate = vi
       .mocked(listen)
@@ -960,7 +960,7 @@ describe("SettingsWindow", () => {
         },
       }),
     );
-    clickButton("Keyboard");
+    clickButton("Hotkeys");
     clickButton("Reset all");
     expect(overrides()).toEqual({ "zotero-quick-cite": "Alt+KeyJ" });
     const recorder = container.querySelector<HTMLButtonElement>(
@@ -993,7 +993,7 @@ describe("SettingsWindow", () => {
   });
 
   it("keeps Quick Cite unassigned when Save owns its default after re-enable", async () => {
-    clickButton("Keyboard");
+    clickButton("Hotkeys");
     const recorder = container.querySelector<HTMLButtonElement>(
       '[data-shortcut-action="save-file"]',
     )!;
@@ -1011,7 +1011,7 @@ describe("SettingsWindow", () => {
       );
     });
     await reenableZotero();
-    clickButton("Keyboard");
+    clickButton("Hotkeys");
     const expected = {
       "save-file": "Mod+Shift+KeyK",
       "zotero-quick-cite": null,
@@ -1069,27 +1069,110 @@ describe("SettingsWindow", () => {
     return section;
   }
 
-  it("groups the navigation and hides empty groups during search", () => {
+  it("keeps core sections in order above enabled extensions", () => {
+    act(() => useZoteroStore.setState({ status: connectedStatus }));
+    const groups = Array.from(
+      container.querySelectorAll("nav h2"),
+      (heading) => [
+        heading.textContent,
+        ...Array.from(
+          heading.parentElement!.querySelectorAll("button"),
+          (button) => button.textContent,
+        ),
+      ],
+    );
+    expect(groups).toEqual([
+      ["General", "Appearance", "Agent", "Documents", "Cat"],
+      ["System", "Hotkeys", "Storage", "About"],
+      ["Extensions", "Manage", "Zotero", "Spell Check"],
+    ]);
+  });
+
+  it.each([
+    ["rendering", "Documents"],
+    ["documents", "Documents"],
+    ["latex", "Documents"],
+    ["markdown", "Documents"],
+    ["compile", "Documents"],
+    ["theme", "Documents"],
+    ["keyboard", "Hotkeys"],
+    ["shortcuts", "Hotkeys"],
+    ["hotkeys", "Hotkeys"],
+  ])("finds %s in the %s section", (query, section) => {
+    search(query);
+    expect(
+      Array.from(
+        container.querySelectorAll("nav button"),
+        (button) => button.textContent,
+      ),
+    ).toContain(section);
+  });
+
+  it("opens the Antigravity provider and scrolls to its controls from search", async () => {
+    search("antigravity");
+    const model = Array.from(
+      container.querySelectorAll<HTMLButtonElement>("nav button"),
+    ).find((button) => button.textContent?.startsWith("Antigravity Model"));
+    expect(model).toBeDefined();
+    await act(async () => model!.click());
+    expect(
+      container
+        .querySelector("#agent-tab-antigravity")
+        ?.getAttribute("aria-selected"),
+    ).toBe("true");
+    await act(async () => {
+      await new Promise(requestAnimationFrame);
+    });
+    expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toContain(
+      container.querySelector('[data-settings-row-id="agent-provider-tabs"]'),
+    );
+  });
+
+  it("resets the content scroll when changing or reselecting a core section", () => {
+    const content = container.querySelector<HTMLElement>(
+      "main .app-scrollbar",
+    )!;
+    content.scrollTop = 150;
+    clickButton("About");
+    expect(content.scrollTop).toBe(0);
+    expect(
+      container.querySelector('[data-settings-row-id="about-version"]'),
+    ).not.toBeNull();
+    content.scrollTop = 75;
+    clickButton("About");
+    expect(content.scrollTop).toBe(0);
+  });
+
+  it.each([
+    ["rendering", "rendering-markdown-math-engine"],
+    ["keyboard", "keyboard-save-file"],
+  ])("routes %s links and navigation events to the renamed section", async (section, row) => {
+    window.history.replaceState(null, "", `/?settings=1&section=${section}`);
+    await act(async () => root.render(<SettingsWindow key="reopened" />));
+    const target = () =>
+      container.querySelector(`[data-settings-row-id="${row}"]`);
+    expect(target()).not.toBeNull();
+    clickButton("Appearance");
+    expect(target()).toBeNull();
+    const navigate = vi
+      .mocked(listen)
+      .mock.calls.slice()
+      .reverse()
+      .find(([event]) => event === "settings-navigate")![1];
+    await act(async () => {
+      navigate({ event: "settings-navigate", id: 1, payload: section });
+    });
+    expect(target()).not.toBeNull();
+  });
+
+  it("hides empty groups during search", () => {
     const headings = () =>
       Array.from(
         container.querySelectorAll("nav h2"),
         (heading) => heading.textContent,
       );
-    expect(headings()).toEqual(["General", "Extensions", "System"]);
-    const extensions = container.querySelectorAll("nav h2")[1]?.parentElement;
-    expect(extensions?.querySelector("button")?.textContent).toBe("Manage");
-
-    const input = container.querySelector(
-      'input[type="search"]',
-    ) as HTMLInputElement;
     for (const query of ["extension", "zotero extension", "enable zotero"]) {
-      act(() => {
-        Object.getOwnPropertyDescriptor(
-          HTMLInputElement.prototype,
-          "value",
-        )?.set?.call(input, query);
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      search(query);
       expect(headings()).toEqual(["Extensions"]);
       expect(container.querySelector("nav")?.textContent).toContain(
         "Zotero extension",
@@ -1108,8 +1191,8 @@ describe("SettingsWindow", () => {
       );
       const groups = container.querySelectorAll("nav h2");
       expect(groups[0].parentElement?.textContent).not.toContain("Spell Check");
-      expect(groups[1].textContent).toBe("Extensions");
-      expect(groups[1].parentElement?.textContent).toContain("Spell Check");
+      expect(groups[2].textContent).toBe("Extensions");
+      expect(groups[2].parentElement?.textContent).toContain("Spell Check");
       clickButton("Manage");
       const toggle = container.querySelector<HTMLButtonElement>(
         '[role="switch"][aria-label="Spell Check"]',
@@ -1117,7 +1200,7 @@ describe("SettingsWindow", () => {
       act(() => toggle.click());
       expect(toggle.getAttribute("aria-checked")).toBe("false");
       expect(useSettingsStore.getState().spellCheck).toBe(false);
-      expect(groups[1].parentElement?.textContent).not.toContain("Spell Check");
+      expect(groups[2].parentElement?.textContent).not.toContain("Spell Check");
       search("Personal Dictionary");
       clickButton("Personal Dictionary");
       await act(async () => {

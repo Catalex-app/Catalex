@@ -1,11 +1,28 @@
 import { expect, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
+test("fits all ten Settings tabs at 720 × 520 without scrolling", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 720, height: 520 });
+  await page.goto("/?debug=markdown-settings&zotero=1");
+  const nav = page.getByRole("navigation");
+  await expect(nav.getByRole("button")).toHaveCount(10);
+  await expect(nav.getByRole("button", { name: "Spell Check" })).toBeInViewport(
+    { ratio: 1 },
+  );
+  const overflow = await nav.evaluate((element) => {
+    const scroller = element.parentElement!;
+    return scroller.scrollHeight - scroller.clientHeight;
+  });
+  expect(overflow).toBe(0);
+});
+
 test("sets the default Markdown math engine without replacing file choices @release", async ({
   page,
 }) => {
   await page.goto("/?debug=markdown-settings");
-  await page.getByRole("button", { name: "Rendering", exact: true }).click();
+  await page.getByRole("button", { name: "Documents", exact: true }).click();
   const engine = page.getByRole("combobox", {
     name: "Default Markdown math engine",
   });
@@ -40,7 +57,7 @@ test("sets the default Markdown math engine without replacing file choices @rele
     animations: "disabled",
   });
   await page.reload();
-  await page.getByRole("button", { name: "Rendering", exact: true }).click();
+  await page.getByRole("button", { name: "Documents", exact: true }).click();
   await expect(engine).toContainText("MathJax (OpenReview)");
   await page
     .getByRole("searchbox", { name: "Search settings" })
@@ -58,7 +75,7 @@ test("configures separate light and dark Markdown themes", async ({ page }) => {
   await expect(
     page.getByTestId("markdown-settings-harness-shell"),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Rendering" }).click();
+  await page.getByRole("button", { name: "Documents" }).click();
   await expect(page.getByText("LaTeX defaults", { exact: true })).toBeVisible();
   await expect(page.getByText("Markdown", { exact: true })).toBeVisible();
   const folderRow = page.locator(
@@ -293,7 +310,7 @@ test("leaves the Typora theme folder empty when no default exists", async ({
   await page.goto("/?debug=markdown-settings", {
     waitUntil: "domcontentloaded",
   });
-  await page.getByRole("button", { name: "Rendering" }).click();
+  await page.getByRole("button", { name: "Documents" }).click();
 
   const folderRow = page.locator(
     '[data-settings-row-id="rendering-markdown-theme-folder"]',

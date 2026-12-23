@@ -99,10 +99,11 @@ import { AGENT_EXECUTION_MODES } from "@/lib/agent-execution-mode";
 import {
   BotMessageSquareIcon,
   CatIcon,
-  CodeXmlIcon,
   ExternalLinkIcon,
+  FileTextIcon,
   FolderOpenIcon,
   HardDriveIcon,
+  InfoIcon,
   KeyboardIcon,
   type LucideIcon,
   MinusIcon,
@@ -110,7 +111,6 @@ import {
   RefreshCwIcon,
   RotateCcwIcon,
   SearchIcon,
-  SettingsIcon,
   SunIcon,
   BlocksIcon,
 } from "lucide-react";
@@ -236,10 +236,17 @@ function sectionGroups(
       title: "General",
       sections: [
         { id: "appearance", label: "Appearance", icon: SunIcon },
-        { id: "cat", label: "Cat", icon: CatIcon },
         { id: "agent", label: "Agent", icon: BotMessageSquareIcon },
-        { id: "keyboard", label: "Keyboard", icon: KeyboardIcon },
-        { id: "rendering", label: "Rendering", icon: CodeXmlIcon },
+        { id: "rendering", label: "Documents", icon: FileTextIcon },
+        { id: "cat", label: "Cat", icon: CatIcon },
+      ],
+    },
+    {
+      title: "System",
+      sections: [
+        { id: "keyboard", label: "Hotkeys", icon: KeyboardIcon },
+        { id: "storage", label: "Storage", icon: HardDriveIcon },
+        { id: "about", label: "About", icon: InfoIcon },
       ],
     },
     {
@@ -247,13 +254,6 @@ function sectionGroups(
       sections: [
         { id: EXTENSIONS_MANAGE_SECTION_ID, label: "Manage", icon: BlocksIcon },
         ...extensions,
-      ],
-    },
-    {
-      title: "System",
-      sections: [
-        { id: "storage", label: "Storage", icon: HardDriveIcon },
-        { id: "about", label: "About", icon: SettingsIcon },
       ],
     },
   ];
@@ -628,7 +628,7 @@ function SectionButton({
       <button
         type="button"
         className={cn(
-          "flex h-9 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm transition-colors",
+          "flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-sm transition-colors",
           active
             ? "bg-sidebar-accent text-sidebar-accent-foreground"
             : "text-foreground hover:bg-sidebar-accent/60",
@@ -869,6 +869,7 @@ export function SettingsWindow() {
   const [activeSection, setActiveSection] = useState<SettingsSection>(() => {
     const section = new URLSearchParams(window.location.search).get("section");
     return section === "agent" ||
+      section === "rendering" ||
       section === "keyboard" ||
       section === "storage" ||
       section === "about"
@@ -922,7 +923,10 @@ export function SettingsWindow() {
   useEffect(() => {
     const unlisten = listen<string>("settings-navigate", ({ payload }) => {
       const section =
-        payload === "storage" || payload === "about" || payload === "keyboard"
+        payload === "storage" ||
+        payload === "about" ||
+        payload === "keyboard" ||
+        payload === "rendering"
           ? payload
           : isExtensionSettingsSection(payload)
             ? payload
@@ -989,10 +993,12 @@ export function SettingsWindow() {
   const pi = usePiSetupStore();
   const antigravity = useAntigravitySetupStore();
   const antigravityModel = useSettingsStore((s) => s.antigravityModel);
-  const agy = antigravityDropdowns(
-    antigravityModel,
-    antigravity.models,
-    (value) => useSettingsStore.setState({ antigravityModel: value }),
+  const agy = useMemo(
+    () =>
+      antigravityDropdowns(antigravityModel, antigravity.models, (value) =>
+        useSettingsStore.setState({ antigravityModel: value }),
+      ),
+    [antigravityModel, antigravity.models],
   );
   const antigravityEnabled = useSettingsStore(
     (s) => s.enabledProviders.antigravity,
@@ -1781,6 +1787,37 @@ export function SettingsWindow() {
         searchOptions: getSearchOptions(codexReasoningOptions),
       },
       {
+        id: "agent-antigravity-model",
+        section: "agent",
+        scrollRowId: antigravityEnabled ? undefined : "agent-provider-tabs",
+        label: "Antigravity Model",
+        valueLabel:
+          getOptionLabel(agy.model.options, agy.model.value) ||
+          agy.model.placeholder,
+        searchText: [
+          "Antigravity Model",
+          agy.model.placeholder,
+          ...getOptionSearchText(agy.model.options),
+        ],
+        searchOptions: getSearchOptions(agy.model.options),
+      },
+      {
+        id: "agent-antigravity-level",
+        section: "agent",
+        scrollRowId:
+          antigravityEnabled && agy.effort ? undefined : "agent-provider-tabs",
+        label: "Antigravity Thinking level",
+        valueLabel: agy.effort
+          ? getOptionLabel(agy.effort.options, agy.effort.value)
+          : undefined,
+        searchText: [
+          "Antigravity Thinking level",
+          "Antigravity effort",
+          ...getOptionSearchText(agy.effort?.options ?? []),
+        ],
+        searchOptions: getSearchOptions(agy.effort?.options ?? []),
+      },
+      {
         id: "agent-default-mode",
         section: "agent",
         label: "Default",
@@ -1877,7 +1914,7 @@ export function SettingsWindow() {
             action.label,
             action.description,
             action.group,
-            "Keyboard Hotkey Shortcut",
+            "Keyboard Hotkeys Shortcuts",
             valueLabel,
           ],
         };
@@ -1999,8 +2036,15 @@ export function SettingsWindow() {
       }
     }
 
+    for (const setting of settings) {
+      if (setting.section === "rendering") {
+        setting.searchText.push("Documents", "Rendering");
+      }
+    }
     return settings;
   }, [
+    agy,
+    antigravityEnabled,
     catCountdownPrecision,
     catCustomText,
     catDisplayMode,
@@ -2258,6 +2302,8 @@ export function SettingsWindow() {
     if (setting.id.startsWith("agent-claude-")) selectAgentProvider("claude");
     if (setting.id.startsWith("agent-codex-")) selectAgentProvider("codex");
     if (setting.id.startsWith("agent-pi-")) selectAgentProvider("pi");
+    if (setting.id.startsWith("agent-antigravity-"))
+      selectAgentProvider("antigravity");
     setActiveSection(setting.section);
     setPendingScrollRowId(setting.scrollRowId ?? setting.id);
   };
@@ -2271,8 +2317,11 @@ export function SettingsWindow() {
             data-window-drag-region
             aria-hidden="true"
           />
-          <div className="px-3 pb-3">
-            <label className="flex h-8 w-full items-center gap-2 rounded-lg border border-border/70 bg-background px-2.5 text-muted-foreground transition-colors focus-within:border-ring">
+          <div className="px-3 pb-2">
+            <label
+              data-settings-input=""
+              className="flex h-8 w-full items-center gap-2 rounded-lg border border-border/70 bg-background px-2.5 text-muted-foreground transition-colors focus-within:border-foreground"
+            >
               <SearchIcon className="size-3.5 shrink-0" />
               <input
                 type="search"
@@ -2284,8 +2333,8 @@ export function SettingsWindow() {
               />
             </label>
           </div>
-          <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto pb-3">
-            <nav className="space-y-2 px-3">
+          <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto pb-2">
+            <nav className="space-y-3 px-3">
               {groups.map(({ title, sections }) => {
                 const visible = normalizedSearchQuery
                   ? sections.filter(
@@ -2294,8 +2343,8 @@ export function SettingsWindow() {
                   : sections;
                 if (!visible.length) return null;
                 return (
-                  <div key={title} className="pt-3 first:pt-0">
-                    <h2 className="px-2 pb-1 font-medium text-[11px] text-muted-foreground/80">
+                  <div key={title}>
+                    <h2 className="px-2 pb-1 font-medium text-[11px] text-muted-foreground/80 leading-4">
                       {title}
                     </h2>
                     <div className="space-y-0.5">
@@ -2311,10 +2360,8 @@ export function SettingsWindow() {
                             matches={matches}
                             onClick={() => {
                               setActiveSection(section.id);
-                              if (
-                                isExtensionSettingsSection(section.id) &&
-                                contentScrollRef.current
-                              )
+                              setPendingScrollRowId(null);
+                              if (contentScrollRef.current)
                                 contentScrollRef.current.scrollTop = 0;
                             }}
                             onMatchClick={(id) => {

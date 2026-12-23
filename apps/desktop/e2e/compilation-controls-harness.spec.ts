@@ -104,7 +104,7 @@ test("project toggles are independent and settings defaults apply only to newly 
   const settings = await context.newPage();
   await settings.goto("/?debug=markdown-settings");
   await settings
-    .getByRole("button", { name: "Rendering", exact: true })
+    .getByRole("button", { name: "Documents", exact: true })
     .click();
   const defaultToggle = settings.getByRole("switch", {
     name: "Auto compile for new projects",
@@ -168,7 +168,7 @@ test("project toggles are independent and settings defaults apply only to newly 
   await idle(page);
   await settings.reload();
   await settings
-    .getByRole("button", { name: "Rendering", exact: true })
+    .getByRole("button", { name: "Documents", exact: true })
     .click();
   await expect(defaultToggle).toHaveAttribute("aria-checked", "true");
   await saveEvidence(settings, {
@@ -390,7 +390,7 @@ test("the default Auto engine becomes a concrete document choice that survives o
   const settings = await context.newPage();
   await settings.goto("/?debug=markdown-settings");
   await settings
-    .getByRole("button", { name: "Rendering", exact: true })
+    .getByRole("button", { name: "Documents", exact: true })
     .click();
   await settings
     .locator('[data-settings-row-id="compiler-engine"]')

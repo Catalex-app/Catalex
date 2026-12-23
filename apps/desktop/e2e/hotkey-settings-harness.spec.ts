@@ -8,7 +8,7 @@ test("customizes keyboard shortcuts and prevents conflicts", async ({
     waitUntil: "domcontentloaded",
   });
 
-  await page.getByRole("button", { name: "Keyboard" }).click();
+  await page.getByRole("button", { name: "Hotkeys" }).click();
   await expect(
     page.getByRole("heading", { name: "Keyboard shortcuts" }),
   ).toBeVisible();
