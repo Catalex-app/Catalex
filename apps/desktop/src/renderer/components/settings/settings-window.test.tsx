@@ -1,4 +1,5 @@
 import { invoke } from "@/lib/desktop/core";
+import { getCurrentWebview } from "@/lib/desktop/webview";
 import { open as openFolder } from "@/lib/desktop/dialog";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { ensureDesktopBrowserMocks } from "@/dev/desktop-browser-mocks";
@@ -35,7 +36,7 @@ describe("EditorFontSizeDropdown", () => {
   let root: Root;
   let value = 14;
   let onValueChange: ReturnType<typeof vi.fn>;
-  let scrollIntoView: ReturnType<typeof vi.fn>;
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
 
   function renderDropdown() {
     act(() => {
@@ -45,9 +46,11 @@ describe("EditorFontSizeDropdown", () => {
     });
   }
 
-  function clickElement(element: Element) {
-    act(() => {
-      element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  async function pressEnter(element: Element) {
+    await act(async () => {
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
     });
   }
 
@@ -56,8 +59,7 @@ describe("EditorFontSizeDropdown", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     value = 14;
-    scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
+    Element.prototype.scrollIntoView = vi.fn();
     onValueChange = vi.fn((nextValue: number) => {
       value = nextValue;
       renderDropdown();
@@ -68,13 +70,18 @@ describe("EditorFontSizeDropdown", () => {
     act(() => {
       root.unmount();
     });
+    Element.prototype.scrollIntoView = originalScrollIntoView;
     document.body.replaceChildren();
   });
 
-  it("opens a compact option list without a search input", () => {
+  it("opens a compact option list without a search input", async () => {
     renderDropdown();
 
-    clickElement(container.querySelector("button") as HTMLButtonElement);
+    const trigger = container.querySelector(
+      '[role="combobox"][aria-label="Editor font size"]',
+    )!;
+    expect(trigger.classList).toContain("font-mono");
+    await pressEnter(trigger);
 
     const options = Array.from(
       document.body.querySelectorAll('[role="option"]'),
@@ -83,19 +90,24 @@ describe("EditorFontSizeDropdown", () => {
     expect(options).toHaveLength(15);
     expect(options[0]?.textContent).toBe("8px");
     expect(options[options.length - 1]?.textContent).toBe("22px");
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+    expect(options[6]?.querySelector(".font-mono")?.textContent).toBe("14px");
+    expect(options[6]?.getAttribute("data-state")).toBe("checked");
   });
 
-  it("selects the maximum font size from the dropdown", () => {
+  it("selects the maximum font size from the dropdown", async () => {
     renderDropdown();
 
-    clickElement(container.querySelector("button") as HTMLButtonElement);
+    const trigger = container.querySelector(
+      '[role="combobox"][aria-label="Editor font size"]',
+    )!;
+    expect(trigger.classList).toContain("font-mono");
+    await pressEnter(trigger);
 
-    const maxOption = Array.from(document.body.querySelectorAll("button")).find(
-      (button) => button.textContent === "22px",
-    );
+    const maxOption = Array.from(
+      document.body.querySelectorAll('[role="option"]'),
+    ).find((button) => button.textContent === "22px");
     expect(maxOption).toBeTruthy();
-    clickElement(maxOption as HTMLButtonElement);
+    await pressEnter(maxOption!);
 
     expect(onValueChange).toHaveBeenLastCalledWith(22);
     expect(container.textContent).toContain("22px");
@@ -178,8 +190,10 @@ describe("SettingsWindow", () => {
 
   it("shows independent theme assignments alongside light and dark appearance", () => {
     expect(
-      container.querySelector('[aria-label="Appearance"]')?.textContent,
-    ).toBe("System");
+      container.querySelector<HTMLInputElement>(
+        '[role="radiogroup"][aria-label="Appearance"] input:checked',
+      )?.value,
+    ).toBe("system");
     expect(
       container.querySelector('[aria-label="Artisan theme"]')?.textContent,
     ).toBe("Classic");
@@ -187,6 +201,60 @@ describe("SettingsWindow", () => {
       container.querySelector('[aria-label="Duet theme"]')?.textContent,
     ).toBe("Modern");
     expect(container.querySelector('[aria-label="Vibe theme"]')).toBeNull();
+  });
+
+  it("keeps picker search targets in order with zoom actions inside the input", async () => {
+    const rows = container.querySelectorAll<HTMLElement>(
+      '[data-settings-row-id^="appearance-"]',
+    );
+    expect(Array.from(rows, (row) => row.dataset.settingsRowId)).toEqual([
+      "appearance-theme",
+      "appearance-solarize",
+      "appearance-app-zoom",
+      "appearance-editor-minimap",
+      "appearance-editor-color-scheme",
+      "appearance-editor-font-size",
+      "appearance-mode-theme-artisan",
+      "appearance-mode-theme-duet",
+      "appearance-show-tooltips",
+      "appearance-tooltip-delay",
+    ]);
+    expect(
+      rows[4].querySelector(
+        '[role="radiogroup"][aria-label="Editor color scheme"]',
+      ),
+    ).toBeTruthy();
+    const zoom = rows[2].querySelector("[data-settings-input]")!;
+    const level = zoom.querySelector<HTMLInputElement>(
+      '[aria-label="App zoom level"]',
+    )!;
+    const zoomIn = zoom.querySelector<HTMLButtonElement>(
+      '[aria-label="Zoom in app"]',
+    )!;
+    const zoomOut = zoom.querySelector<HTMLButtonElement>(
+      '[aria-label="Zoom out app"]',
+    )!;
+    const reset = rows[2].querySelector<HTMLButtonElement>(
+      '[aria-label="Reset app zoom"]',
+    )!;
+    expect(level.classList).toContain("font-mono");
+    expect(reset.disabled).toBe(true);
+    await act(async () => zoomIn.click());
+    expect(level.value).toBe("110");
+    await act(async () => zoomOut.click());
+    expect(level.value).toBe("100");
+    vi.mocked(getCurrentWebview().setZoom).mockRejectedValueOnce(
+      new Error("closed"),
+    );
+    await act(async () => zoomOut.click());
+    expect(rows[2].querySelector('[role="alert"]')?.textContent).toContain(
+      "Could not change app zoom",
+    );
+    expect(level.value).toBe("100");
+    await act(async () => zoomIn.click());
+    expect(rows[2].querySelector('[role="alert"]')).toBeNull();
+    await act(async () => reset.click());
+    expect(level.value).toBe("100");
   });
 
   it("finds theme assignments by an available theme name", () => {
@@ -203,9 +271,9 @@ describe("SettingsWindow", () => {
     });
 
     const navigation = container.querySelector("nav");
-    expect(navigation?.textContent).toContain("Artisan Theme");
-    expect(navigation?.textContent).toContain("Duet Theme");
-    expect(navigation?.textContent).not.toContain("Vibe Theme");
+    expect(navigation?.textContent).toContain("Artisan theme");
+    expect(navigation?.textContent).toContain("Duet theme");
+    expect(navigation?.textContent).not.toContain("Vibe theme");
     expect(navigation?.textContent).toContain("Classic");
   });
 

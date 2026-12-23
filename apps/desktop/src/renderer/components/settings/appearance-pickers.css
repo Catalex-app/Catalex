@@ -1,0 +1,87 @@
+.visual-picker {
+  container-type: inline-size;
+}
+
+/* Inset the hairline so full-bleed swatches keep their exact height. */
+.picker-art::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  content: "";
+  pointer-events: none;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+}
+
+.picker-option:hover input:not(:checked) + .picker-art::after {
+  border-color: color-mix(in srgb, var(--foreground) 30%, transparent);
+}
+
+.picker-option input:checked + .picker-art {
+  outline: 2px solid color-mix(in srgb, var(--foreground) 85%, transparent);
+  outline-offset: 2px;
+}
+
+/* Keyboard-only focus rings matching Catalex focus.css (never thick gray halos on pointer click). */
+:root:not([data-input-modality="pointer"]) .picker-option input:focus-visible ~ .picker-label,
+:root:not([data-input-modality="pointer"]) .scheme-pill-option input:focus-visible + .scheme-pill {
+  outline: 1.5px solid currentColor;
+  outline-offset: 1px;
+}
+
+:root[data-input-modality="pointer"] .picker-option input:focus-visible ~ .picker-label,
+:root[data-input-modality="pointer"] .scheme-pill-option input:focus-visible + .scheme-pill {
+  outline: none;
+}
+
+/* Solarize: growing warm fill bar whose color temperature shifts across Off..Max */
+.solar-capsule-fill {
+  background-color: var(--solar-fill-light);
+  transition:
+    width 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 200ms ease-out,
+    opacity 180ms ease-out;
+}
+
+html.dark .solar-capsule-fill {
+  background-color: var(--solar-fill-dark);
+}
+
+.solar-slider-thumb {
+  transition: left 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.solar-sun-rays {
+  transform-origin: 12px 12px;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.solar-sun-ray {
+  transition:
+    stroke-dashoffset 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease-out;
+}
+
+.solar-sun-core {
+  transition: fill-opacity 200ms ease-out;
+}
+
+:root:not([data-input-modality="pointer"]) .solar-slider:has(input:focus-visible) .solar-slider-thumb {
+  outline: 1.5px solid var(--foreground);
+  outline-offset: 1px;
+}
+
+:root[data-input-modality="pointer"] .solar-slider:has(input:focus-visible) .solar-slider-thumb {
+  outline: none;
+}
+
+/* Reuse the editor's colors while keeping the specimen's regular mono text. */
+[data-latex-preview] .truncate > span {
+  font-weight: inherit;
+  font-style: inherit;
+}
+
+@container (max-width: 380px) {
+  .visual-picker .scheme-pill-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

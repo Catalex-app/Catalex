@@ -151,7 +151,7 @@ try {
   );
   await prefs.getByPlaceholder("Search settings").fill("zoom");
   await expect(
-    prefs.getByText("App Zoom", { exact: true }).first(),
+    prefs.getByText("App zoom", { exact: true }).first(),
   ).toBeVisible();
   assert.equal(
     await prefs.evaluate(() => localStorage.getItem("catalex-app-zoom")),

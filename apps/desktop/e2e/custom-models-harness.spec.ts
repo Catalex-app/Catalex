@@ -115,10 +115,10 @@ test("adds custom models, validates input, persists and selects them", async ({
   ).toHaveCount(0);
   await page.getByRole("button", { name: "Appearance", exact: true }).click();
   await page
-    .locator('[data-settings-row-id="appearance-theme"]')
-    .getByRole("combobox")
+    .locator('[data-settings-row-id="appearance-theme"] label', {
+      hasText: "Dark",
+    })
     .click();
-  await page.getByRole("option", { name: "Dark", exact: true }).click();
   await page.getByRole("button", { name: "Agent", exact: true }).click();
   await saveEvidence(page, {
     animations: "disabled",
@@ -285,10 +285,10 @@ test("provider tabs separate navigation from the exclusive default choice", asyn
   });
   await page.getByRole("button", { name: "Appearance", exact: true }).click();
   await page
-    .locator('[data-settings-row-id="appearance-theme"]')
-    .getByRole("combobox")
+    .locator('[data-settings-row-id="appearance-theme"] label', {
+      hasText: "Dark",
+    })
     .click();
-  await page.getByRole("option", { name: "Dark", exact: true }).click();
   await page.getByRole("button", { name: "Agent", exact: true }).click();
   await saveEvidence(page, {
     animations: "disabled",

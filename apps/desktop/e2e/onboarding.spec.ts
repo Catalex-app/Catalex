@@ -294,7 +294,7 @@ test("appearance preview follows settings and switches example files", async ({
   await page.getByRole("option", { name: "Ocean", exact: true }).click();
   await page
     .locator('[data-settings-row-id="onboarding-font-size"]')
-    .getByRole("button")
+    .getByRole("combobox")
     .click();
   await page.getByRole("option", { name: "18px", exact: true }).click();
   await expect(editor.locator(".cm-editor")).toHaveCSS("font-size", "18px");

@@ -71,7 +71,7 @@ for (const [name, url, ready] of [
   [
     "settings",
     "/?settings=1",
-    '[data-settings-row-id="appearance-theme"] button',
+    '[data-settings-row-id="appearance-theme"] [role="radiogroup"]',
   ],
   ["diagnostics", "/?debug", 'role=heading[name="Debug"]'],
 ]) {

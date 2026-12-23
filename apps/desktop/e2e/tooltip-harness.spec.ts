@@ -154,7 +154,7 @@ test("Appearance exposes searchable tooltip preferences", async ({ page }) => {
   });
   await page.getByPlaceholder("Search settings").fill("tooltip");
   await expect(
-    page.getByRole("button", { name: "Show Tooltips", exact: true }),
+    page.getByRole("button", { name: "Show tooltips", exact: true }),
   ).toBeVisible();
 });
 

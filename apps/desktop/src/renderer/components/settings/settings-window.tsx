@@ -27,7 +27,6 @@ import { useOnboardingStore } from "@/stores/onboarding-store";
 import { ConferenceDeadlinePicker } from "./conference-deadline-picker";
 import {
   SettingsDropdown,
-  SolarizeDropdown,
   EDITOR_COLOR_SCHEME_OPTIONS,
   SOLAR_MODE_LABELS,
   SOLAR_MODE_OPTIONS,
@@ -101,7 +100,6 @@ import {
   BotMessageSquareIcon,
   CatIcon,
   CheckIcon,
-  ChevronDownIcon,
   CircleHelpIcon,
   CodeXmlIcon,
   ExternalLinkIcon,
@@ -111,8 +109,6 @@ import {
   type LucideIcon,
   MinusIcon,
   PlusIcon,
-  MonitorIcon,
-  MoonIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SearchIcon,
@@ -139,10 +135,18 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+  AppearancePicker,
+  EditorColorSchemePicker,
+  SolarizeSlider,
+  THEME_OPTIONS,
+  type ThemeOption,
+} from "./appearance-pickers";
+export { THEME_OPTIONS } from "./appearance-pickers";
+import {
+  SettingsInput,
+  SettingsInputAction,
+  SettingsUtility,
+} from "./settings-primitives";
 import { Hint, TooltipProvider } from "@/components/ui/tooltip";
 import { resolveAppVersion } from "@/lib/app-version";
 import { DEFAULT_AGENT_MD } from "@/lib/default-agent-md";
@@ -205,7 +209,6 @@ type SettingsSection =
   | "rendering"
   | "storage"
   | "about";
-type ThemeOption = "system" | "light" | "dark";
 
 const EDITOR_FONT_SIZE_MIN = 8;
 const EDITOR_FONT_SIZE_MAX = 22;
@@ -213,7 +216,7 @@ const EDITOR_FONT_SIZE_OPTIONS = Array.from(
   { length: EDITOR_FONT_SIZE_MAX - EDITOR_FONT_SIZE_MIN + 1 },
   (_, index) => {
     const value = EDITOR_FONT_SIZE_MIN + index;
-    return { value, label: `${value}px` };
+    return { value: String(value), label: `${value}px` };
   },
 );
 
@@ -253,16 +256,6 @@ function sectionGroups(
     },
   ];
 }
-
-export const THEME_OPTIONS: Array<{
-  value: ThemeOption;
-  label: string;
-  icon: LucideIcon;
-}> = [
-  { value: "system", label: "System", icon: MonitorIcon },
-  { value: "light", label: "Light", icon: SunIcon },
-  { value: "dark", label: "Dark", icon: MoonIcon },
-];
 
 const BUILT_IN_MARKDOWN_THEME_OPTIONS: Array<{
   value: string;
@@ -539,6 +532,26 @@ function ShortcutRecorder({
   );
 }
 
+function PickerRow({
+  id,
+  title,
+  children,
+}: {
+  id: string;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      data-settings-row-id={id}
+      className="scroll-mt-4 border-border/45 border-t pt-2.5 pb-3 first:border-t-0"
+    >
+      <div className="mb-3 font-normal text-foreground text-sm">{title}</div>
+      {children}
+    </div>
+  );
+}
+
 export function EditorFontSizeDropdown({
   value,
   onValueChange,
@@ -546,52 +559,14 @@ export function EditorFontSizeDropdown({
   value: number;
   onValueChange: (value: number) => void;
 }) {
-  const [open, setOpen] = useState(false);
-
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          aria-expanded={open}
-          aria-haspopup="listbox"
-          className="h-8 rounded-lg bg-muted/70 px-2 font-mono font-normal text-foreground text-sm hover:bg-muted dark:bg-muted/55 dark:hover:bg-muted/70"
-          type="button"
-          variant="ghost"
-        >
-          <span>{value}px</span>
-          <ChevronDownIcon className="size-3 text-muted-foreground" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="z-[9999] w-24 rounded-lg p-1">
-        <div className="max-h-36 overflow-y-auto" role="listbox">
-          {EDITOR_FONT_SIZE_OPTIONS.map((option) => (
-            <button
-              aria-selected={option.value === value}
-              className="flex h-7 w-full items-center justify-between rounded-md px-2 font-mono text-sm hover:bg-muted"
-              key={option.value}
-              onClick={() => {
-                onValueChange(option.value);
-                setOpen(false);
-              }}
-              ref={
-                option.value === value
-                  ? (node) => {
-                      node?.scrollIntoView({ block: "center" });
-                    }
-                  : undefined
-              }
-              role="option"
-              type="button"
-            >
-              <span>{option.label}</span>
-              {option.value === value ? (
-                <CheckIcon className="size-3 text-muted-foreground" />
-              ) : null}
-            </button>
-          ))}
-        </div>
-      </PopoverContent>
-    </Popover>
+    <SettingsDropdown
+      technical
+      ariaLabel="Editor font size"
+      value={String(value)}
+      options={EDITOR_FONT_SIZE_OPTIONS}
+      onChange={(next) => onValueChange(Number(next))}
+    />
   );
 }
 
@@ -762,31 +737,22 @@ export function AppZoomControl() {
   };
   return (
     <div className="flex flex-col items-end gap-1">
-      <div className="flex items-center gap-1">
-        <Button
-          variant="ghost"
-          size="sm"
+      <div className="flex items-center gap-2.5">
+        <SettingsUtility
           disabled={pending || zoom === DEFAULT_APP_ZOOM}
           aria-label="Reset app zoom"
           onClick={() => void changeZoom(resetAppZoom)}
         >
           Reset
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Zoom out app"
-          disabled={pending || zoom <= MIN_APP_ZOOM}
-          onClick={() => void changeZoom(zoomOutApp)}
-        >
-          <MinusIcon className="size-4" />
-        </Button>
-        <div className="flex h-8 items-center rounded-md border border-input bg-background focus-within:ring-1 focus-within:ring-ring">
-          <Hint content="App zoom (50%–300%)">
-            <input
+        </SettingsUtility>
+        <Hint content="App zoom (50%–300%)">
+          <div>
+            <SettingsInput
+              mono
               aria-label="App zoom level"
               inputMode="decimal"
-              className="h-full w-12 bg-transparent pl-1 text-right text-sm tabular-nums outline-none"
+              className="w-[116px]"
+              inputClassName="px-1 text-center tabular-nums"
               value={draft ?? String(Math.round(zoom * 100))}
               disabled={pending}
               onFocus={(event) => event.currentTarget.select()}
@@ -802,24 +768,37 @@ export function AppZoomControl() {
                   setDraft(null);
                 }
               }}
+              startActions={
+                <SettingsInputAction
+                  iconOnly
+                  aria-label="Zoom out app"
+                  disabled={pending || zoom <= MIN_APP_ZOOM}
+                  onClick={() => void changeZoom(zoomOutApp)}
+                >
+                  <MinusIcon />
+                </SettingsInputAction>
+              }
+              endActions={
+                <>
+                  <span aria-hidden="true" className="-ml-1 font-mono text-sm">
+                    %
+                  </span>
+                  <SettingsInputAction
+                    iconOnly
+                    aria-label="Zoom in app"
+                    disabled={pending || zoom >= MAX_APP_ZOOM}
+                    onClick={() => void changeZoom(zoomInApp)}
+                  >
+                    <PlusIcon />
+                  </SettingsInputAction>
+                </>
+              }
             />
-          </Hint>
-          <span aria-hidden="true" className="pr-2 pl-0.5 text-sm">
-            %
-          </span>
-        </div>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Zoom in app"
-          disabled={pending || zoom >= MAX_APP_ZOOM}
-          onClick={() => void changeZoom(zoomInApp)}
-        >
-          <PlusIcon className="size-4" />
-        </Button>
+          </div>
+        </Hint>
       </div>
       {error && (
-        <p role="alert" className="text-destructive text-xs">
+        <p role="alert" className="text-right text-destructive text-xs">
           {error}
         </p>
       )}
@@ -1490,29 +1469,29 @@ export function SettingsWindow() {
       {
         id: "appearance-app-zoom",
         section: "appearance",
-        label: "App Zoom",
-        searchText: ["App Zoom", "Scale interface size zoom in out reset"],
+        label: "App zoom",
+        searchText: ["App zoom", "Scale interface size zoom in out reset"],
       },
       {
         id: "appearance-show-tooltips",
         section: "appearance",
-        label: "Show Tooltips",
+        label: "Show tooltips",
         searchText: ["Show tooltips", "Hints hover help visibility"],
       },
       {
         id: "appearance-tooltip-delay",
         section: "appearance",
-        label: "Hover Delay",
+        label: "Hover delay",
         searchText: ["Tooltip hover delay", "400 ms immediate"],
       },
       ...WORKSPACE_MODES.map(({ id, label }) => ({
         id: `appearance-mode-theme-${id}`,
         section: "appearance" as const,
-        label: `${label} Theme`,
+        label: `${label} theme`,
         valueLabel: getOptionLabel(UI_THEME_OPTIONS, modeThemes[id]),
         searchText: [
-          `${label} Theme`,
-          "Workspace Themes Style",
+          `${label} theme`,
+          "Workspace themes style",
           ...getOptionSearchText(UI_THEME_OPTIONS),
         ],
         searchOptions: getSearchOptions(UI_THEME_OPTIONS),
@@ -1532,13 +1511,13 @@ export function SettingsWindow() {
       {
         id: "appearance-editor-color-scheme",
         section: "appearance",
-        label: "Editor Color Scheme",
+        label: "Editor color scheme",
         valueLabel: getOptionLabel(
           EDITOR_COLOR_SCHEME_OPTIONS,
           editorColorScheme,
         ),
         searchText: [
-          "Editor Color Scheme",
+          "Editor color scheme",
           getOptionLabel(EDITOR_COLOR_SCHEME_OPTIONS, editorColorScheme),
           ...getOptionSearchText(EDITOR_COLOR_SCHEME_OPTIONS),
         ],
@@ -1547,10 +1526,10 @@ export function SettingsWindow() {
       {
         id: "appearance-editor-minimap",
         section: "appearance",
-        label: "Show Minimap",
+        label: "Show minimap",
         valueLabel: showEditorMinimap ? "On" : "Off",
         searchText: [
-          "Show Minimap",
+          "Show minimap",
           "Editor navigation scrollbar",
           showEditorMinimap ? "On" : "Off",
         ],
@@ -1558,10 +1537,10 @@ export function SettingsWindow() {
       {
         id: "appearance-editor-font-size",
         section: "appearance",
-        label: "Editor Font Size",
+        label: "Editor font size",
         valueLabel: `${editorFontSize}px`,
         searchText: [
-          "Editor Font Size",
+          "Editor font size",
           `${editorFontSize}px`,
           ...getOptionSearchText(EDITOR_FONT_SIZE_OPTIONS),
         ],
@@ -2387,28 +2366,34 @@ export function SettingsWindow() {
                   <section>
                     <div>
                       <SettingsGroup title="General">
-                        <SettingsRow id="appearance-theme" title="Appearance">
-                          <SettingsDropdown
-                            ariaLabel="Appearance"
+                        <PickerRow id="appearance-theme" title="Appearance">
+                          <AppearancePicker
                             value={resolvedTheme}
-                            options={THEME_OPTIONS}
-                            onChange={(value) => setTheme(value)}
+                            onChange={setTheme}
                           />
-                        </SettingsRow>
-                        <SettingsRow id="appearance-app-zoom" title="App Zoom">
-                          <AppZoomControl />
-                        </SettingsRow>
-                        <SettingsRow id="appearance-solarize" title="Solarize">
-                          <SolarizeDropdown
+                        </PickerRow>
+                        <SettingsRow
+                          id="appearance-solarize"
+                          title="Solarize"
+                          status={
+                            <span className="inline-block min-w-[30px] text-right">
+                              {SOLAR_MODE_LABELS[solarModeLevel]}
+                            </span>
+                          }
+                        >
+                          <SolarizeSlider
                             value={solarModeLevel}
-                            onValueChange={handleSolarModeChange}
+                            onChange={handleSolarModeChange}
                           />
+                        </SettingsRow>
+                        <SettingsRow id="appearance-app-zoom" title="App zoom">
+                          <AppZoomControl />
                         </SettingsRow>
                       </SettingsGroup>
                       <SettingsGroup title="Editor">
                         <SettingsRow
                           id="appearance-editor-minimap"
-                          title="Show Minimap"
+                          title="Show minimap"
                         >
                           <SettingsSwitch
                             checked={showEditorMinimap}
@@ -2419,19 +2404,18 @@ export function SettingsWindow() {
                             }}
                           />
                         </SettingsRow>
-                        <SettingsRow
+                        <PickerRow
                           id="appearance-editor-color-scheme"
-                          title="Editor Color Scheme"
+                          title="Editor color scheme"
                         >
-                          <SettingsDropdown
+                          <EditorColorSchemePicker
                             value={editorColorScheme}
-                            options={EDITOR_COLOR_SCHEME_OPTIONS}
                             onChange={handleEditorColorSchemeChange}
                           />
-                        </SettingsRow>
+                        </PickerRow>
                         <SettingsRow
                           id="appearance-editor-font-size"
-                          title="Editor Font Size"
+                          title="Editor font size"
                         >
                           <EditorFontSizeDropdown
                             value={editorFontSize}
@@ -2439,12 +2423,12 @@ export function SettingsWindow() {
                           />
                         </SettingsRow>
                       </SettingsGroup>
-                      <SettingsGroup title="Workspace Themes">
+                      <SettingsGroup title="Workspace themes">
                         {WORKSPACE_MODES.map(({ id, label }) => (
                           <SettingsRow
                             key={id}
                             id={`appearance-mode-theme-${id}`}
-                            title={`${label} Theme`}
+                            title={`${label} theme`}
                           >
                             <SettingsDropdown
                               ariaLabel={`${label} theme`}
@@ -2460,7 +2444,8 @@ export function SettingsWindow() {
                       <SettingsGroup title="Tooltips">
                         <SettingsRow
                           id="appearance-show-tooltips"
-                          title="Show Tooltips"
+                          title="Show tooltips"
+                          help="Hover over the zoom field to test this setting."
                         >
                           <SettingsSwitch
                             checked={showTooltips}
@@ -2473,21 +2458,17 @@ export function SettingsWindow() {
                         </SettingsRow>
                         <SettingsRow
                           id="appearance-tooltip-delay"
-                          title="Hover Delay"
+                          title="Hover delay"
+                          status={tooltipHoverDelay ? "400 ms" : "Immediate"}
                         >
-                          <div className="flex items-center gap-3">
-                            <span className="text-muted-foreground text-xs">
-                              {tooltipHoverDelay ? "400 ms" : "Immediate"}
-                            </span>
-                            <SettingsSwitch
-                              checked={tooltipHoverDelay}
-                              label="Tooltip hover delay"
-                              onCheckedChange={(enabled) => {
-                                setTooltipHoverDelay(enabled);
-                                broadcastSettingsChanged();
-                              }}
-                            />
-                          </div>
+                          <SettingsSwitch
+                            checked={tooltipHoverDelay}
+                            label="Tooltip hover delay"
+                            onCheckedChange={(enabled) => {
+                              setTooltipHoverDelay(enabled);
+                              broadcastSettingsChanged();
+                            }}
+                          />
                         </SettingsRow>
                       </SettingsGroup>
                     </div>

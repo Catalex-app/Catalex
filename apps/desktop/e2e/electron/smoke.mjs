@@ -130,12 +130,12 @@ await runPackaged("launch", async ({ root, launch, quit }) => {
     .locator('[data-settings-row-id="appearance-editor-font-size"] button')
     .click();
   await settings.getByRole("option", { name: "18px", exact: true }).click();
-  const appearancePicker = settings
-    .locator('[data-settings-row-id="appearance-theme"]')
-    .getByRole("combobox");
   const chooseAppearance = async (name) => {
-    await appearancePicker.click();
-    await settings.getByRole("option", { name, exact: true }).click();
+    await settings
+      .locator('[data-settings-row-id="appearance-theme"] label', {
+        hasText: name,
+      })
+      .click();
   };
   await chooseAppearance("Dark");
   await expect.poll(readNativeThemeSource).toBe("dark");
