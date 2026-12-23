@@ -62,13 +62,14 @@ export const SOLAR_MODE_OPTIONS: Array<{
 ];
 
 export const SETTINGS_DROPDOWN_TRIGGER_CLASS =
-  "ml-auto h-8 w-auto min-w-0 max-w-full justify-end rounded-lg border-transparent bg-transparent px-2 font-mono font-normal text-foreground shadow-none hover:bg-background/70 dark:bg-transparent dark:hover:bg-muted/55";
+  "ml-auto h-8 w-auto min-w-0 max-w-full justify-end rounded-lg border-transparent bg-transparent px-2 font-sans font-normal text-foreground shadow-none hover:bg-background/70 dark:bg-transparent dark:hover:bg-muted/55";
 
 export function SettingsDropdown<T extends string>({
   value,
   options,
   onChange,
   disabled = false,
+  technical = false,
   ariaLabel,
   placeholder,
   onRemoveOption,
@@ -79,6 +80,7 @@ export function SettingsDropdown<T extends string>({
   placeholder?: string;
   onRemoveOption?: (value: T) => void;
   disabled?: boolean;
+  technical?: boolean;
   value: T;
   options: Array<{
     value: T;
@@ -91,6 +93,7 @@ export function SettingsDropdown<T extends string>({
   onChange: (value: T) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const labelFont = technical ? "font-mono" : "font-sans";
   const selectedOption = options.find((option) => option.value === value);
   const SelectedIcon = selectedOption?.icon;
   const remove = (option: T) => {
@@ -113,13 +116,15 @@ export function SettingsDropdown<T extends string>({
               selectedOption.description
             )
           ) : selectedOption ? (
-            <span className="break-all font-mono">{selectedOption.label}</span>
+            <span className={cn("break-all", labelFont)}>
+              {selectedOption.label}
+            </span>
           ) : null
         }
       >
         <SelectTrigger
           size="sm"
-          className={SETTINGS_DROPDOWN_TRIGGER_CLASS}
+          className={cn(SETTINGS_DROPDOWN_TRIGGER_CLASS, labelFont)}
           aria-label={ariaLabel}
         >
           {selectedOption ? (
@@ -179,7 +184,8 @@ export function SettingsDropdown<T extends string>({
                 ) : null}
                 <span
                   className={cn(
-                    "min-w-0 whitespace-normal break-all font-mono",
+                    "min-w-0 whitespace-normal break-all",
+                    labelFont,
                     option.labelClassName,
                   )}
                 >

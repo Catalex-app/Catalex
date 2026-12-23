@@ -66,12 +66,11 @@ export function SettingsSwitch(props: SettingsSwitchProps) {
       aria-checked={checked}
       aria-label={label}
       disabled={disabled}
-      className="flex items-center gap-2 rounded-lg px-1 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-45"
+      className="flex h-8 items-center rounded-lg disabled:cursor-not-allowed disabled:opacity-45"
       onClick={() => {
         if (!disabled) onCheckedChange(!checked);
       }}
     >
-      <span className="text-muted-foreground">{checked ? "On" : "Off"}</span>
       {indicator}
     </button>
   );

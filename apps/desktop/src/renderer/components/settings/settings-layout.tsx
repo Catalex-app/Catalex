@@ -1,41 +1,90 @@
 import { ButtonGroup } from "@/components/ui/button-group";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { SettingsHelpTip } from "./settings-primitives";
 
 export function SettingsRow({
   id,
   title,
   titleAction,
+  icon,
+  help,
+  description,
+  status,
+  secondary,
   children,
+  message,
+  className,
   contentClassName,
 }: {
   id?: string;
   title: string;
   titleAction?: ReactNode;
-  children: ReactNode;
+  icon?: ReactNode;
+  help?: string;
+  description?: ReactNode;
+  status?: ReactNode;
+  secondary?: ReactNode;
+  children?: ReactNode;
+  message?: ReactNode;
+  className?: string;
   contentClassName?: string;
 }) {
   return (
     <div
       data-settings-row-id={id}
-      className="grid min-h-10 scroll-mt-4 gap-3 border-border/45 border-t py-2 first:border-t-0 sm:grid-cols-[max-content_minmax(0,1fr)] sm:items-center"
+      className={cn(
+        "flex min-h-10 scroll-mt-4 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-border/45 border-t py-2 first:border-t-0",
+        className,
+      )}
     >
-      <div className="flex min-h-8 min-w-0 items-center gap-1.5">
-        {title ? (
-          <div className="whitespace-nowrap font-normal text-muted-foreground text-sm">
-            {title}
+      <div
+        className={cn(
+          "flex min-h-8 min-w-0 items-center gap-2",
+          !title && "flex-1",
+        )}
+      >
+        {icon}
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-1">
+            {title && (
+              <span className="wrap-anywhere min-w-0 font-normal text-foreground text-sm">
+                {title}
+              </span>
+            )}
+            {help && (
+              <SettingsHelpTip label={`About ${title}`} content={help} />
+            )}
+            {titleAction}
           </div>
-        ) : null}
-        {titleAction}
+          {description && (
+            <div className="mt-0.5 text-muted-foreground text-xs">
+              {description}
+            </div>
+          )}
+        </div>
       </div>
       <div
         className={cn(
-          "flex min-h-8 min-w-0 items-center justify-end font-mono font-normal text-foreground text-sm",
+          "ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-x-2.5 gap-y-1 font-normal font-sans text-foreground text-sm",
+          "has-[>.w-full]:grow",
           contentClassName,
         )}
       >
+        {status && (
+          <span className="text-muted-foreground text-xs">{status}</span>
+        )}
+        {secondary}
         {children}
       </div>
+      {message && (
+        <div
+          className="mt-1.5 flex basis-full justify-end text-right text-xs"
+          aria-live="polite"
+        >
+          {message}
+        </div>
+      )}
     </div>
   );
 }
@@ -105,7 +154,7 @@ export function SettingsTabBar<T extends string>({
           aria-selected={value === option.value}
           tabIndex={value === option.value ? 0 : -1}
           className={cn(
-            "flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-md font-medium text-xs transition-colors focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring",
+            "flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-md font-medium text-xs transition-colors focus-visible:z-10",
             wide ? "px-2" : "px-3",
             value === option.value
               ? "bg-background text-foreground shadow-sm"

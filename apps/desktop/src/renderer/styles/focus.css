@@ -19,6 +19,7 @@
 
 /* Radix restores focus on dismissal. Chromium can carry :focus-visible from
    the menu to its trigger even when the dismissal came from a pointer. */
+:root[data-input-modality="pointer"] [data-settings-input]:has(input:focus-visible),
 :root[data-input-modality="pointer"] :is(
   button,
   [role="button"],
@@ -66,12 +67,14 @@
 
 /* Draw focus on the full file tab or answer row. Separate controls keep
    their own keyboard outline. */
+[data-settings-input] > input:focus-visible,
 :root :is(.editor-file-tab .editor-file-tab-activate, [data-question-option], [data-assessment-field] :is(input, textarea)):focus-visible {
   outline: none;
 }
 
 :root:not([data-input-modality="pointer"]) :is(
   .editor-file-tab:has(.editor-file-tab-activate:focus-visible),
+  [data-settings-input]:has(input:focus-visible),
   [data-scale-track]:has(> input:focus-visible),
   [data-question-option-row]:has(> [data-question-option]:focus-visible)
 ) {
@@ -82,6 +85,7 @@
 @media (forced-colors: active) {
   :root:not([data-input-modality="pointer"]) :is(
     .editor-file-tab:has(.editor-file-tab-activate:focus-visible),
+    [data-settings-input]:has(input:focus-visible),
     [data-scale-track]:has(> input:focus-visible),
     [data-question-option-row]:has(> [data-question-option]:focus-visible)
   ) {
