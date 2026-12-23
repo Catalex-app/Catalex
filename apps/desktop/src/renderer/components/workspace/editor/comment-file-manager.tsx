@@ -4,9 +4,8 @@ import {
   TooltipTrigger,
   TooltipContent,
 } from "@/components/ui/tooltip";
-import { useId } from "react";
 import { Checkbox } from "@/components/ui/checkbox";
-import { useEffect, useMemo, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useMemo, useState } from "react";
 import {
   LinkIcon,
   Trash2Icon,
@@ -14,7 +13,11 @@ import {
   ChevronRightIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  ButtonGroup,
+  buttonGroupItemClass,
+} from "@/components/ui/button-group";
+import { cn } from "@/lib/utils";
 import { invoke } from "@/lib/desktop/core";
 import { open } from "@/lib/desktop/dialog";
 import { relocatePdfComments } from "@/lib/pdf-comment-relink";
@@ -33,6 +36,38 @@ import {
   commentProjectRoot,
   type InlineCommentsByFile,
 } from "./inline-comment-storage";
+
+function handleTabKey(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (!(event.target instanceof HTMLButtonElement)) return;
+  const tabs = Array.from(
+    event.currentTarget.querySelectorAll<HTMLButtonElement>(
+      'button[role="tab"]:enabled',
+    ),
+  );
+  const index = tabs.indexOf(event.target);
+  if (index < 0) return;
+  let next: number;
+  switch (event.key) {
+    case "Home":
+      next = 0;
+      break;
+    case "End":
+      next = tabs.length - 1;
+      break;
+    case "ArrowLeft":
+      next = (index + tabs.length - 1) % tabs.length;
+      break;
+    case "ArrowRight":
+      next = (index + 1) % tabs.length;
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  tabs[next].focus();
+  tabs[next].click();
+}
 
 type Result = {
   newPath: string;
@@ -324,48 +359,62 @@ export function CommentFileManager({
   return (
     <section aria-label="File comments" className="space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <Tabs
-          value={filter}
-          onValueChange={(value) => {
-            setFilter(value);
-            changeSelection([]);
-          }}
+        <ButtonGroup
+          role="tablist"
+          aria-label="File connection status"
+          className="inline-flex h-8 items-stretch"
+          onKeyDown={handleTabKey}
         >
-          <TabsList
-            aria-label="File connection status"
-            className="h-8 border border-border/70"
-          >
-            <TabsTrigger value="all" disabled={busy || disabled}>
-              All ({allEntries.length})
-            </TabsTrigger>
-            <TabsTrigger value="connected" disabled={busy || disabled}>
-              Connected (
-              {allEntries.filter((group) => !group.disconnected).length})
-            </TabsTrigger>
-            <Tooltip>
-              <TabsTrigger
-                value="disconnected"
-                disabled={busy || disabled}
-                className="gap-1.5"
-              >
-                Disconnected (
-                {allEntries.filter((group) => group.disconnected).length})
-                <TooltipTrigger asChild>
-                  <span className="inline-flex" aria-hidden="true">
-                    <CircleHelpIcon className="size-3.5 text-muted-foreground" />
-                  </span>
-                </TooltipTrigger>
-              </TabsTrigger>
-              <TooltipContent
-                id={`${checkboxId}-disconnected-help`}
-                className="max-w-64"
-              >
-                Comments whose file or selected text could not be recovered.
-                They are preserved until you reconnect or clear them.
-              </TooltipContent>
-            </Tooltip>
-          </TabsList>
-        </Tabs>
+          {[
+            { value: "all", label: "All", count: allEntries.length },
+            {
+              value: "connected",
+              label: "Connected",
+              count: allEntries.filter((group) => !group.disconnected).length,
+            },
+            {
+              value: "disconnected",
+              label: "Disconnected",
+              count: allEntries.filter((group) => group.disconnected).length,
+            },
+          ].map(({ value, label, count }) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={filter === value}
+              tabIndex={filter === value ? 0 : -1}
+              disabled={busy || disabled}
+              className={cn(
+                "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 font-medium text-sm transition-colors disabled:opacity-50",
+                buttonGroupItemClass(filter === value),
+              )}
+              onClick={() => {
+                if (filter === value) return;
+                setFilter(value);
+                changeSelection([]);
+              }}
+            >
+              {label} ({count})
+              {value === "disconnected" && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex" aria-hidden="true">
+                      <CircleHelpIcon className="size-3.5 text-muted-foreground" />
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent
+                    id={`${checkboxId}-disconnected-help`}
+                    className="max-w-64"
+                  >
+                    Comments whose file or selected text could not be recovered.
+                    They are preserved until you reconnect or clear them.
+                  </TooltipContent>
+                </Tooltip>
+              )}
+            </button>
+          ))}
+        </ButtonGroup>
         <span className="text-muted-foreground text-xs">
           {selected.length}/{entries.length} files selected
         </span>
@@ -487,41 +536,39 @@ export function CommentFileManager({
                 !busy &&
                 !disabled &&
                 selected.length > 0 ? (
-                  <Tabs
-                    value={author}
-                    onValueChange={(value) => {
-                      setAuthor(value);
-                      setAction("clear");
-                      setMessage(null);
-                    }}
+                  <ButtonGroup
+                    role="tablist"
+                    aria-label="Comments to clear"
+                    className="mr-2 inline-flex h-7 items-stretch"
+                    onKeyDown={handleTabKey}
                   >
-                    <TabsList
-                      aria-label="Comments to clear"
-                      className="mr-2 h-7"
-                    >
-                      <TabsTrigger
-                        value="all"
-                        className="px-2 text-xs"
+                    {(
+                      [
+                        ["all", "All"],
+                        ["agent", "Agent"],
+                        ["human", "Human"],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        role="tab"
+                        aria-selected={author === value}
+                        tabIndex={author === value ? 0 : -1}
                         disabled={busy || disabled}
+                        className={cn(
+                          "whitespace-nowrap rounded-md px-2 font-medium text-xs transition-colors disabled:opacity-50",
+                          buttonGroupItemClass(author === value),
+                        )}
+                        onClick={() => {
+                          setAuthor(value);
+                          setMessage(null);
+                        }}
                       >
-                        All ({authorCounts.all})
-                      </TabsTrigger>
-                      <TabsTrigger
-                        value="agent"
-                        className="px-2 text-xs"
-                        disabled={busy || disabled}
-                      >
-                        Agent ({authorCounts.agent})
-                      </TabsTrigger>
-                      <TabsTrigger
-                        value="human"
-                        className="px-2 text-xs"
-                        disabled={busy || disabled}
-                      >
-                        Human ({authorCounts.human})
-                      </TabsTrigger>
-                    </TabsList>
-                  </Tabs>
+                        {label} ({authorCounts[value]})
+                      </button>
+                    ))}
+                  </ButtonGroup>
                 ) : undefined,
               icon: Trash2Icon,
               destructive: true,

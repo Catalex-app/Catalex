@@ -1,4 +1,7 @@
-import { ButtonGroup } from "@/components/ui/button-group";
+import {
+  ButtonGroup,
+  buttonGroupItemClass,
+} from "@/components/ui/button-group";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { SettingsHelpTip } from "./settings-primitives";
@@ -92,23 +95,34 @@ export function SettingsRow({
 export function SettingsGroup({
   title,
   titleAction,
+  headerSlot,
+  bare,
   children,
 }: {
   title?: string;
   titleAction?: ReactNode;
+  headerSlot?: ReactNode;
+  bare?: boolean;
   children: ReactNode;
 }) {
   const normalizedTitle = title?.trim();
 
   return (
-    <div>
+    <div className="mt-4 first:mt-0">
       {normalizedTitle ? (
-        <div className="flex items-center justify-between border-border/45 border-b pt-3 pb-1 font-semibold text-foreground text-xs">
+        <div className="mb-1.5 flex items-center justify-between px-1 font-medium text-muted-foreground text-xs">
           <span>{normalizedTitle}</span>
           {titleAction}
         </div>
       ) : null}
-      <div>{children}</div>
+      {headerSlot && <div className="mb-2">{headerSlot}</div>}
+      {bare
+        ? children
+        : children && (
+            <div className="rounded-xl bg-background px-4 dark:bg-white/[0.045]">
+              {children}
+            </div>
+          )}
     </div>
   );
 }
@@ -125,7 +139,6 @@ export function SettingsTabBar<T extends string>({
   value,
   options,
   onChange,
-  wide,
 }: {
   id: string;
   panelId: string;
@@ -133,16 +146,15 @@ export function SettingsTabBar<T extends string>({
   value: T;
   options: readonly { value: T; label: ReactNode }[];
   onChange: (next: T) => void;
-  wide?: boolean;
 }) {
   return (
     <ButtonGroup
       role="tablist"
       aria-label={label}
-      className={cn(
-        "flex h-8 w-fit items-center",
-        wide ? "min-w-64" : "min-w-48",
-      )}
+      className="grid h-8 w-full items-center gap-0.5"
+      style={{
+        gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))`,
+      }}
     >
       {options.map((option, index) => (
         <button
@@ -154,11 +166,8 @@ export function SettingsTabBar<T extends string>({
           aria-selected={value === option.value}
           tabIndex={value === option.value ? 0 : -1}
           className={cn(
-            "flex h-6 flex-1 items-center justify-center whitespace-nowrap rounded-md font-medium text-xs transition-colors focus-visible:z-10",
-            wide ? "px-2" : "px-3",
-            value === option.value
-              ? "bg-background text-foreground shadow-sm"
-              : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+            "flex h-6 w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 font-medium text-xs transition-colors focus-visible:z-10",
+            buttonGroupItemClass(value === option.value),
           )}
           onClick={() => onChange(option.value)}
           onKeyDown={(event) => {

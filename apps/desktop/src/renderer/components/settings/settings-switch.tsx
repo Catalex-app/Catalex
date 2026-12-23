@@ -63,10 +63,11 @@ export function SettingsSwitch(props: SettingsSwitchProps) {
     <button
       type="button"
       role="switch"
+      data-settings-switch=""
       aria-checked={checked}
       aria-label={label}
       disabled={disabled}
-      className="flex h-8 items-center rounded-lg disabled:cursor-not-allowed disabled:opacity-45"
+      className="inline-flex items-center rounded-full disabled:cursor-not-allowed disabled:opacity-45"
       onClick={() => {
         if (!disabled) onCheckedChange(!checked);
       }}

@@ -191,6 +191,9 @@ it("keeps switch semantics without visible state text or a nested indicator butt
   const change = vi.fn();
   render(<SettingsSwitch checked label="Sync" onCheckedChange={change} />);
   const toggle = container.querySelector<HTMLButtonElement>('[role="switch"]')!;
+  expect(toggle.hasAttribute("data-settings-switch")).toBe(true);
+  expect(toggle.classList).toContain("rounded-full");
+  expect(toggle.classList).not.toContain("h-8");
   expect(toggle.getAttribute("aria-label")).toBe("Sync");
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(toggle.textContent).toBe("");
@@ -250,11 +253,45 @@ it.each([
 describe("SettingsListItem", () => {
   it("aligns fixed entries with the list and omits optional controls", () => {
     render(<SettingsListItem title="Files" icon={FolderIcon} fixed />);
-    expect(container.firstElementChild?.classList).toContain("pl-7");
+    expect(container.firstElementChild?.classList).not.toContain("pl-7");
     expect(container.firstElementChild?.classList).toContain(
       "text-muted-foreground",
     );
     expect(container.querySelector("button")).toBeNull();
+  });
+
+  it("keeps focus while saving without accepting drags or consuming arrows", () => {
+    const reorder = {
+      index: 1,
+      active: false,
+      target: false,
+      start: vi.fn(),
+      end: vi.fn(),
+      hover: vi.fn(),
+      drop: vi.fn(),
+      move: vi.fn(),
+    };
+    render(<SettingsListItem title="Files" reorder={reorder} />);
+    const grip = container.querySelector("button")!;
+    expect(grip.parentElement?.firstElementChild).toBe(grip);
+    grip.focus();
+    render(
+      <SettingsListItem
+        title="Files"
+        reorder={{ ...reorder, disabled: true }}
+      />,
+    );
+    expect(document.activeElement).toBe(grip);
+    expect(grip.draggable).toBe(false);
+    expect(grip.getAttribute("aria-disabled")).toBe("true");
+    expect(grip.classList).toContain("cursor-default");
+    expect(grip.classList).toContain("opacity-45");
+    grip.dispatchEvent(new Event("dragstart", { bubbles: true }));
+    expect(reorder.start).not.toHaveBeenCalled();
+    for (const key of ["ArrowUp", "ArrowDown"]) {
+      expect(press(grip, key).defaultPrevented).toBe(false);
+    }
+    expect(reorder.move).not.toHaveBeenCalled();
   });
 
   it("supports keyboard and drag reordering alongside a controlled switch", () => {
@@ -262,6 +299,7 @@ describe("SettingsListItem", () => {
       index: 2,
       active: true,
       target: true,
+      leave: vi.fn(),
       start: vi.fn(),
       end: vi.fn(),
       hover: vi.fn(),
@@ -273,6 +311,7 @@ describe("SettingsListItem", () => {
       <SettingsListItem
         title="Outline"
         subtitle="Workspace"
+        reorderPosition="end"
         meta="Built in"
         checked={false}
         switchLabel="Show outline"
@@ -283,6 +322,7 @@ describe("SettingsListItem", () => {
     const grip = container.querySelector<HTMLButtonElement>(
       '[aria-label="Move Outline"]',
     )!;
+    expect(grip.parentElement?.lastElementChild).toBe(grip);
     expect(grip.draggable).toBe(true);
     expect(grip.getAttribute("aria-keyshortcuts")).toBe("ArrowUp ArrowDown");
     expect(press(grip, "ArrowUp").defaultPrevented).toBe(true);
@@ -310,6 +350,14 @@ describe("SettingsListItem", () => {
     const toggle = container.querySelector<HTMLButtonElement>(
       '[aria-label="Show outline"]',
     )!;
+    grip.dispatchEvent(
+      new MouseEvent("dragleave", { bubbles: true, relatedTarget: toggle }),
+    );
+    expect(reorder.leave).not.toHaveBeenCalled();
+    grip.dispatchEvent(
+      new MouseEvent("dragleave", { bubbles: true, relatedTarget: container }),
+    );
+    expect(reorder.leave).toHaveBeenCalledOnce();
     toggle.click();
     expect(change).toHaveBeenCalledWith(true);
     render(

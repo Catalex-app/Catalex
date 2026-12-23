@@ -7,64 +7,28 @@ import {
   type LucideIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import type { ComponentProps, ReactNode, Ref } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Hint } from "@/components/ui/tooltip";
-import { guardInputKey } from "@/lib/keyboard-events";
 import { cn } from "@/lib/utils";
 import { SettingsSwitch } from "./settings-switch";
 
-type SettingsInputProps = Omit<ComponentProps<"input">, "size"> & {
-  mono?: boolean;
-  startActions?: ReactNode;
-  endActions?: ReactNode;
-  containerClassName?: string;
-  inputClassName?: string;
-  inputRef?: Ref<HTMLInputElement>;
-};
-
 export function SettingsInput({
-  mono = false,
-  startActions,
-  endActions,
-  containerClassName,
-  inputClassName,
-  inputRef,
   className,
-  onKeyDown,
+  containerClassName,
   ...props
-}: SettingsInputProps) {
+}: Omit<ComponentProps<typeof Input>, "size">) {
   return (
-    <div
+    <Input
+      {...props}
       data-settings-input=""
-      className={cn(
-        "flex h-8 min-w-0 max-w-full items-center rounded-lg border border-input bg-background shadow-xs transition-[color,border-color,box-shadow] dark:bg-input/30",
-        "focus-within:border-foreground has-[[aria-invalid=true]]:border-destructive",
-        startActions && "pl-1",
-        endActions && "pr-1",
+      containerClassName={cn(
+        "h-8 rounded-lg bg-background",
         containerClassName,
         className,
       )}
-    >
-      {startActions && (
-        <div className="flex shrink-0 items-center gap-0.5">{startActions}</div>
-      )}
-      <input
-        ref={inputRef}
-        className={cn(
-          "h-full w-full min-w-0 flex-1 bg-transparent text-foreground text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50",
-          mono ? "font-mono" : "font-sans",
-          startActions ? "pl-1.5" : "pl-2.5",
-          endActions ? "pr-1.5" : "pr-2.5",
-          inputClassName,
-        )}
-        {...props}
-        onKeyDown={(event) => guardInputKey(event, onKeyDown)}
-      />
-      {endActions && (
-        <div className="flex shrink-0 items-center gap-0.5">{endActions}</div>
-      )}
-    </div>
+    />
   );
 }
 
@@ -236,6 +200,8 @@ export function SettingsNotice({
 }
 
 type SettingsListReorder = {
+  disabled?: boolean;
+  leave?: () => void;
   index: number;
   active: boolean;
   target: boolean;
@@ -258,6 +224,7 @@ export function SettingsListItem({
   switchLabel = title,
   switchDisabled,
   reorder,
+  reorderPosition = "start",
 }: {
   title: string;
   icon?: LucideIcon;
@@ -270,48 +237,67 @@ export function SettingsListItem({
   switchLabel?: string;
   switchDisabled?: boolean;
   reorder?: SettingsListReorder;
+  reorderPosition?: "start" | "end";
 }) {
+  const grip = reorder && (
+    <button
+      type="button"
+      draggable={!reorder.disabled}
+      aria-disabled={reorder.disabled}
+      aria-label={`Move ${title}`}
+      title="Drag or use ↑ and ↓"
+      aria-keyshortcuts="ArrowUp ArrowDown"
+      className={cn(
+        "flex h-7 w-5 shrink-0 items-center rounded text-muted-foreground",
+        reorder.disabled
+          ? "cursor-default opacity-45"
+          : "cursor-grab hover:text-foreground active:cursor-grabbing",
+      )}
+      onDragStart={(event) => {
+        if (reorder.disabled) {
+          event.preventDefault();
+          return;
+        }
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", title);
+        reorder.start();
+      }}
+      onDragEnd={reorder.end}
+      onKeyDown={(event) => {
+        if (reorder.disabled) return;
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+        event.preventDefault();
+        reorder.move(reorder.index + (event.key === "ArrowUp" ? -1 : 1));
+      }}
+    >
+      <GripVerticalIcon className="size-4" />
+    </button>
+  );
+
   return (
     <div
       className={cn(
-        "flex min-h-9 items-center gap-2 border-border/45 border-t py-1 first:border-t-0",
-        fixed && "pl-7 text-muted-foreground",
+        "flex min-h-9 items-center gap-2 py-1",
+        fixed && "text-muted-foreground",
         reorder?.target && "rounded-md bg-muted",
       )}
       onDragOver={(event) => {
-        if (!reorder?.active) return;
+        if (!reorder?.active || reorder.disabled) return;
         event.preventDefault();
         reorder.hover();
       }}
+      onDragLeave={(event) => {
+        if (!reorder?.active || reorder.disabled) return;
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+          reorder.leave?.();
+      }}
       onDrop={(event) => {
-        if (!reorder?.active) return;
+        if (!reorder?.active || reorder.disabled) return;
         event.preventDefault();
         reorder.drop();
       }}
     >
-      {reorder && (
-        <button
-          type="button"
-          draggable
-          aria-label={`Move ${title}`}
-          title="Drag or use ↑ and ↓"
-          aria-keyshortcuts="ArrowUp ArrowDown"
-          className="flex h-7 w-5 shrink-0 cursor-grab items-center rounded text-muted-foreground hover:text-foreground active:cursor-grabbing"
-          onDragStart={(event) => {
-            event.dataTransfer.effectAllowed = "move";
-            event.dataTransfer.setData("text/plain", title);
-            reorder.start();
-          }}
-          onDragEnd={reorder.end}
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-            event.preventDefault();
-            reorder.move(reorder.index + (event.key === "ArrowUp" ? -1 : 1));
-          }}
-        >
-          <GripVerticalIcon className="size-4" />
-        </button>
-      )}
+      {reorderPosition === "start" && grip}
       {Icon && <Icon className="size-4 shrink-0 text-muted-foreground" />}
       <div className={cn("wrap-anywhere min-w-0 flex-1", subtitle && "py-1")}>
         <div className="text-sm">{title}</div>
@@ -330,6 +316,7 @@ export function SettingsListItem({
           onCheckedChange={(next) => onCheckedChange?.(next)}
         />
       )}
+      {reorderPosition === "end" && grip}
     </div>
   );
 }

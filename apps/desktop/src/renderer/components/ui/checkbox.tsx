@@ -14,6 +14,7 @@ export function CheckboxIndicator({
 }) {
   return (
     <span
+      data-slot="checkbox-indicator"
       aria-hidden="true"
       className={cn(
         "flex size-4 shrink-0 items-center justify-center rounded-sm border transition-colors",
@@ -43,6 +44,7 @@ export function Checkbox({
 }) {
   return (
     <span
+      data-slot="checkbox"
       className={cn(
         "relative flex size-4 shrink-0 items-center justify-center",
         className,
@@ -59,7 +61,7 @@ export function Checkbox({
       <CheckboxIndicator
         checked={props.checked}
         mixed={mixed}
-        className="pointer-events-none peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-ring peer-disabled:opacity-40"
+        className="pointer-events-none peer-disabled:opacity-40"
       />
     </span>
   );

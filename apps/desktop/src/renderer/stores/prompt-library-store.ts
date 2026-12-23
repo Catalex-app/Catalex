@@ -46,12 +46,15 @@ function load(mode: PromptMode) {
       toast.error(`Could not load prompts: ${String(error)}`);
     });
   pending.set(mode, task);
+  return task;
 }
 
 export function usePromptLibrary(mode: PromptMode) {
   const snapshot = usePromptCatalogStore((state) => state[mode]);
   const legacy = useSettingsStore((state) => state.promptLibrary);
-  useEffect(() => load(mode), [mode]);
+  useEffect(() => {
+    void load(mode);
+  }, [mode]);
   // Browser harnesses keep their existing in-memory settings adapter.
   return !window.catalex && mode === "author"
     ? resolvePromptCatalog(mode, legacy)
@@ -61,7 +64,7 @@ export function usePromptLibrary(mode: PromptMode) {
 export async function updatePromptLibrary(
   mode: PromptMode,
   change: PromptCatalogChange,
-) {
+): Promise<boolean> {
   try {
     if (window.catalex) {
       apply(
@@ -93,7 +96,14 @@ export async function updatePromptLibrary(
         prompts: changePromptCatalog(current.prompts, change),
       });
     }
+    return true;
   } catch (error) {
     toast.error(`Could not save prompts: ${String(error)}`);
+    if (window.catalex && "direction" in change) {
+      // The host may have persisted the move before the request failed.
+      pending.delete(mode);
+      await load(mode);
+    }
+    return false;
   }
 }

@@ -111,6 +111,7 @@ import {
   RefreshCwIcon,
   RotateCcwIcon,
   SearchIcon,
+  XIcon,
   SunIcon,
   BlocksIcon,
 } from "lucide-react";
@@ -236,9 +237,9 @@ function sectionGroups(
       title: "General",
       sections: [
         { id: "appearance", label: "Appearance", icon: SunIcon },
+        { id: "cat", label: "Cat", icon: CatIcon },
         { id: "agent", label: "Agent", icon: BotMessageSquareIcon },
         { id: "rendering", label: "Documents", icon: FileTextIcon },
-        { id: "cat", label: "Cat", icon: CatIcon },
       ],
     },
     {
@@ -503,7 +504,7 @@ function ShortcutRecorder({
         className={cn(
           "flex min-h-8 min-w-32 items-center justify-center gap-1 rounded-lg border px-2 transition-colors",
           isRecording
-            ? "border-ring bg-background ring-2 ring-ring/20"
+            ? "border-foreground bg-background"
             : "border-border/70 bg-background/70 hover:bg-background",
         )}
         data-shortcut-action={actionId}
@@ -753,8 +754,8 @@ export function AppZoomControl() {
               mono
               aria-label="App zoom level"
               inputMode="decimal"
-              className="w-[116px]"
-              inputClassName="px-1 text-center tabular-nums"
+              className="w-[116px] [&>div:last-child]:contents"
+              inputClassName="ml-auto field-sizing-content w-auto min-w-[2ch] max-w-[5ch] flex-none px-0 text-center tabular-nums"
               value={draft ?? String(Math.round(zoom * 100))}
               disabled={pending}
               onFocus={(event) => event.currentTarget.select()}
@@ -782,8 +783,11 @@ export function AppZoomControl() {
               }
               endActions={
                 <>
-                  <span aria-hidden="true" className="-ml-1 font-mono text-sm">
-                    %
+                  <span
+                    aria-hidden="true"
+                    className="mr-auto font-mono text-sm"
+                  >
+                    {draft?.trimEnd().endsWith("%") ? null : "%"}
                   </span>
                   <SettingsInputAction
                     iconOnly
@@ -878,6 +882,9 @@ export function SettingsWindow() {
         ? section
         : "appearance";
   });
+  const [pendingStorageProject, setPendingStorageProject] = useState(() =>
+    new URLSearchParams(window.location.search).get("project"),
+  );
   const activeExtension = getBuiltinExtensionBySettingsSection(activeSection);
   const customId = parseCustomExtensionSectionId(activeSection);
   const custom = activeCustom.find((e) => e.id === customId);
@@ -921,6 +928,15 @@ export function SettingsWindow() {
     setAgentProvider(provider);
   };
   useEffect(() => {
+    const storageProject = listen<string>(
+      "settings-storage-project",
+      ({ payload }) => {
+        setPendingStorageProject(payload);
+        setActiveSection("storage");
+        setSearchQuery("");
+        setPendingScrollRowId(null);
+      },
+    );
     const unlisten = listen<string>("settings-navigate", ({ payload }) => {
       const section =
         payload === "storage" ||
@@ -952,11 +968,13 @@ export function SettingsWindow() {
     if (new URLSearchParams(window.location.search).get("section") === "agent")
       setPendingScrollRowId("agent-provider-tabs");
     return () => {
+      void storageProject.then((stop) => stop());
       void unlisten.then((stop) => stop());
     };
   }, []);
   const [version, setVersion] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const { theme, setTheme } = useAppTheme();
   const modeThemes = useSettingsStore((s) => s.modeThemes);
   const defaultAutoCompile = useSettingsStore((s) => s.defaultAutoCompile);
@@ -1253,9 +1271,6 @@ export function SettingsWindow() {
   const setCatCustomText = useSettingsStore((s) => s.setCatCustomText);
   const catSelectedCcfddlDeadline = useSettingsStore(
     (s) => s.catSelectedCcfddlDeadline,
-  );
-  const setCatSelectedCcfddlDeadline = useSettingsStore(
-    (s) => s.setCatSelectedCcfddlDeadline,
   );
   const catDisplayTimezone = useSettingsStore((s) => s.catDisplayTimezone);
   const setCatDisplayTimezone = useSettingsStore(
@@ -1571,7 +1586,7 @@ export function SettingsWindow() {
       {
         id: "rendering-markdown-load-typora-themes",
         section: "rendering",
-        label: "Load Typora Themes",
+        label: "Load Typora themes",
         valueLabel: markdownLoadTyporaThemes ? "On" : "Off",
         searchText: [
           "Load Typora Themes",
@@ -1843,7 +1858,7 @@ export function SettingsWindow() {
       {
         id: "agent-global-instructions",
         section: "agent",
-        label: "Global Instructions",
+        label: "Global instructions",
         valueLabel: globalAgentPrompt.trim() ? "Set" : "Empty",
         searchText: ["Global Instructions", "System Prompt", "Agent Prompt"],
       },
@@ -1962,7 +1977,7 @@ export function SettingsWindow() {
       {
         id: "about-update-channel",
         section: "about",
-        label: "Update Channel",
+        label: "Update channel",
         valueLabel: "GitHub Releases",
         searchText: ["Update Channel", "GitHub Releases"],
       },
@@ -2029,7 +2044,7 @@ export function SettingsWindow() {
         settings.splice(6, 0, {
           id: "cat-custom-text",
           section: "cat",
-          label: "Custom Text",
+          label: "Custom text",
           valueLabel: catCustomText,
           searchText: ["Custom Text", catCustomText],
         });
@@ -2304,8 +2319,23 @@ export function SettingsWindow() {
     if (setting.id.startsWith("agent-pi-")) selectAgentProvider("pi");
     if (setting.id.startsWith("agent-antigravity-"))
       selectAgentProvider("antigravity");
+    if (
+      setting.id === "agent-custom-models" &&
+      ((agentProvider !== "claude" && agentProvider !== "codex") ||
+        !enabledProviders[agentProvider])
+    ) {
+      selectAgentProvider(
+        !enabledProviders.codex && enabledProviders.claude ? "claude" : "codex",
+      );
+    }
     setActiveSection(setting.section);
-    setPendingScrollRowId(setting.scrollRowId ?? setting.id);
+    setPendingScrollRowId(
+      setting.id === "agent-custom-models" &&
+        !enabledProviders.codex &&
+        !enabledProviders.claude
+        ? "agent-provider-tabs"
+        : (setting.scrollRowId ?? setting.id),
+    );
   };
 
   return (
@@ -2318,20 +2348,35 @@ export function SettingsWindow() {
             aria-hidden="true"
           />
           <div className="px-3 pb-2">
-            <label
-              data-settings-input=""
-              className="flex h-8 w-full items-center gap-2 rounded-lg border border-border/70 bg-background px-2.5 text-muted-foreground transition-colors focus-within:border-foreground"
-            >
-              <SearchIcon className="size-3.5 shrink-0" />
-              <input
-                type="search"
-                aria-label="Search settings"
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Search settings"
-                className="min-w-0 flex-1 bg-transparent text-foreground text-sm outline-none placeholder:text-muted-foreground"
-              />
-            </label>
+            <SettingsInput
+              inputRef={searchInputRef}
+              type="search"
+              aria-label="Search settings"
+              placeholder="Search settings"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              inputClassName="[&::-webkit-search-cancel-button]:appearance-none"
+              startActions={
+                <SearchIcon
+                  aria-hidden="true"
+                  className="ml-1.5 size-3.5 text-muted-foreground"
+                />
+              }
+              endActions={
+                searchQuery && (
+                  <SettingsInputAction
+                    iconOnly
+                    aria-label="Clear search"
+                    onClick={() => {
+                      setSearchQuery("");
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    <XIcon />
+                  </SettingsInputAction>
+                )
+              }
+            />
           </div>
           <div className="app-scrollbar min-h-0 flex-1 overflow-y-auto pb-2">
             <nav className="space-y-3 px-3">
@@ -2408,9 +2453,9 @@ export function SettingsWindow() {
           <div className="min-h-0 flex-1 pr-2">
             <div
               ref={contentScrollRef}
-              className="app-scrollbar h-full min-h-0 overflow-auto rounded-panel border border-border/70 bg-muted/30"
+              className="app-scrollbar h-full min-h-0 overflow-auto rounded-panel border border-border/70 bg-muted/45 dark:bg-muted/25"
             >
-              <div className="mx-auto w-full max-w-4xl px-5 pt-1 pb-3">
+              <div className="mx-auto w-full max-w-4xl px-4 py-3.5">
                 {activeSection === "appearance" && (
                   <section>
                     <div>
@@ -2526,7 +2571,7 @@ export function SettingsWindow() {
 
                 {activeSection === "cat" && (
                   <section>
-                    <div>
+                    <SettingsGroup>
                       <SettingsRow id="cat-display" title="Display">
                         <SettingsDropdown
                           value={catDisplayMode}
@@ -2597,7 +2642,7 @@ export function SettingsWindow() {
                       <SettingsRow id="cat-preview" title="Preview">
                         <span className="ml-auto truncate">{catPreview}</span>
                       </SettingsRow>
-                    </div>
+                    </SettingsGroup>
                   </section>
                 )}
 
@@ -2608,15 +2653,15 @@ export function SettingsWindow() {
                         aria-label="Agent configuration"
                         data-settings-row-id="agent-provider-tabs"
                       >
-                        <SettingsGroup title="Agent configuration">
-                          <div className="flex justify-start pt-3 pb-4">
+                        <SettingsGroup
+                          title="Agent configuration"
+                          headerSlot={
                             <SettingsTabBar
                               label="Agent provider"
                               id="agent"
                               panelId="agent-provider-panel"
                               value={agentProvider}
                               onChange={selectAgentProvider}
-                              wide
                               options={PROVIDER_ORDER.map((provider) => ({
                                 value: provider,
                                 label: (
@@ -2641,7 +2686,8 @@ export function SettingsWindow() {
                                 ),
                               }))}
                             />
-                          </div>
+                          }
+                        >
                           <div
                             role="tabpanel"
                             id="agent-provider-panel"
@@ -2731,18 +2777,16 @@ export function SettingsWindow() {
                                 </>
                               )}
                               {agentProvider === "codex" && (
-                                <>
-                                  <SettingsRow
-                                    id="agent-codex-reasoning"
-                                    title="Reasoning"
-                                  >
-                                    <SettingsDropdown
-                                      value={defaultCodexReasoningEffort}
-                                      options={codexReasoningOptions}
-                                      onChange={setDefaultCodexReasoningEffort}
-                                    />
-                                  </SettingsRow>
-                                </>
+                                <SettingsRow
+                                  id="agent-codex-reasoning"
+                                  title="Reasoning"
+                                >
+                                  <SettingsDropdown
+                                    value={defaultCodexReasoningEffort}
+                                    options={codexReasoningOptions}
+                                    onChange={setDefaultCodexReasoningEffort}
+                                  />
+                                </SettingsRow>
                               )}
                               {agentProvider === "pi" && (
                                 <>
@@ -2837,7 +2881,7 @@ export function SettingsWindow() {
                                   data-settings-row-id="agent-custom-models"
                                   className="grid grid-cols-[minmax(6rem,0.36fr)_minmax(0,1fr)] gap-x-4 border-border/45 border-t"
                                 >
-                                  <div className="pt-3 text-muted-foreground text-sm">
+                                  <div className="pt-3 text-foreground text-sm">
                                     Legacy models
                                   </div>
                                   <CustomModelSettings
@@ -2854,56 +2898,55 @@ export function SettingsWindow() {
                         </SettingsGroup>
                       </section>
                       {hasEnabledAgent && (
-                        <div>
-                          <SettingsGroup title="Approval mode">
-                            <SettingsRow
-                              id="agent-default-mode"
-                              title="Default"
-                            >
-                              <SettingsDropdown
-                                ariaLabel="Default approval mode"
-                                value={defaultAgentExecutionMode}
-                                options={AGENT_MODE_OPTIONS}
-                                onChange={(mode) => {
-                                  setDefaultAgentExecutionMode(mode);
-                                  broadcastSettingsChanged();
-                                }}
-                              />
-                            </SettingsRow>
-                          </SettingsGroup>
-                        </div>
+                        <SettingsGroup title="Approval mode">
+                          <SettingsRow id="agent-default-mode" title="Default">
+                            <SettingsDropdown
+                              ariaLabel="Default approval mode"
+                              value={defaultAgentExecutionMode}
+                              options={AGENT_MODE_OPTIONS}
+                              onChange={(mode) => {
+                                setDefaultAgentExecutionMode(mode);
+                                broadcastSettingsChanged();
+                              }}
+                            />
+                          </SettingsRow>
+                        </SettingsGroup>
                       )}
-                      <SettingsGroup title="Prompts">
-                        <div className="pt-3 pb-4">
+                      <SettingsGroup
+                        title="Prompts"
+                        bare
+                        headerSlot={
                           <SettingsTabBar
                             label="Instructions role"
                             id="agent-instructions"
                             panelId="agent-instructions-panel"
                             value={appInstructionsRole}
                             onChange={setAppInstructionsRole}
-                            wide
                             options={PROJECT_ROLE_TABS}
                           />
-                        </div>
+                        }
+                      >
                         <div
                           role="tabpanel"
                           id="agent-instructions-panel"
                           aria-labelledby={`agent-instructions-tab-${appInstructionsRole}`}
                         >
-                          <div
-                            data-settings-row-id="agent-app-instructions"
-                            className="scroll-mt-4"
-                            hidden={!hasEnabledAgent}
-                          >
-                            <SettingsGroup
-                              title="App instructions"
-                              titleAction={
-                                <div className="flex flex-1 items-center gap-1.5 pl-1.5">
-                                  <SettingsHelpTip
-                                    label="About app instructions"
-                                    content="Sent by the app to every chat. Not editable."
-                                  />
-                                  <div className="ml-auto flex items-center gap-2">
+                          {hasEnabledAgent ? (
+                            <>
+                              <div
+                                data-settings-row-id="agent-app-instructions"
+                                className="scroll-mt-4"
+                              >
+                                <SettingsGroup>
+                                  <SettingsRow
+                                    title="App instructions"
+                                    titleAction={
+                                      <SettingsHelpTip
+                                        label="About app instructions"
+                                        content="Sent by the app to every chat. Not editable."
+                                      />
+                                    }
+                                  >
                                     <SettingsAction
                                       aria-expanded={appInstructionsOpen}
                                       aria-label={`${appInstructionsOpen ? "Hide" : "Show"} app instructions`}
@@ -2913,112 +2956,115 @@ export function SettingsWindow() {
                                     >
                                       {appInstructionsOpen ? "Hide" : "Show"}
                                     </SettingsAction>
+                                  </SettingsRow>
+                                  {appInstructionsOpen ? (
+                                    <div className="border-border/45 border-t pt-2.5 pb-3">
+                                      <Textarea
+                                        data-settings-instructions=""
+                                        aria-label="App instructions"
+                                        className="max-h-96 min-h-36 resize-y border-border/45 bg-transparent font-mono text-xs shadow-none focus:border-border/45 dark:bg-transparent"
+                                        readOnly
+                                        value={
+                                          appInstructions?.provider ===
+                                            agentProvider &&
+                                          appInstructions.role ===
+                                            appInstructionsRole
+                                            ? appInstructions.text
+                                            : ""
+                                        }
+                                      />
+                                    </div>
+                                  ) : null}
+                                </SettingsGroup>
+                              </div>
+                              <SettingsGroup
+                                title="Global instructions"
+                                titleAction={
+                                  <div className="flex flex-1 items-center gap-1.5 pl-1.5">
+                                    <SettingsHelpTip
+                                      label="About global instructions"
+                                      content={
+                                        reviewerInstructions
+                                          ? "Used in Duet review requests."
+                                          : "Added after the app instructions."
+                                      }
+                                    />
+                                    <div className="ml-auto flex items-center gap-2">
+                                      {globalPromptDraft !== null ? (
+                                        <>
+                                          <SettingsUtility
+                                            onClick={() =>
+                                              setGlobalPromptDraft(
+                                                reviewerInstructions
+                                                  ? DEFAULT_REVIEWER_AGENT_PROMPT
+                                                  : DEFAULT_AGENT_MD,
+                                              )
+                                            }
+                                          >
+                                            Reset
+                                          </SettingsUtility>
+                                          <SettingsAction
+                                            variant="default"
+                                            aria-label="Save global instructions"
+                                            onClick={saveGlobalAgentPrompt}
+                                          >
+                                            Save
+                                          </SettingsAction>
+                                        </>
+                                      ) : (
+                                        <SettingsAction
+                                          aria-label="Edit global instructions"
+                                          onClick={() => {
+                                            setGlobalPromptDraft(
+                                              globalAgentPrompt,
+                                            );
+                                            globalPromptInput.current?.focus();
+                                          }}
+                                        >
+                                          Edit
+                                        </SettingsAction>
+                                      )}
+                                    </div>
                                   </div>
-                                </div>
-                              }
-                            >
-                              {appInstructionsOpen ? (
-                                <div className="pt-2">
+                                }
+                              >
+                                <div
+                                  data-settings-row-id="agent-global-instructions"
+                                  className="scroll-mt-4 py-3"
+                                >
                                   <Textarea
-                                    aria-label="App instructions"
-                                    className="max-h-96 min-h-36 resize-y border-border/45 bg-transparent font-mono text-xs shadow-none focus-visible:border-border/45 focus-visible:shadow-none! dark:bg-transparent"
-                                    readOnly
+                                    ref={globalPromptInput}
+                                    data-settings-instructions=""
+                                    aria-label="Global agent instructions"
+                                    className={cn(
+                                      "max-h-96 min-h-36 resize-y font-mono text-xs shadow-none",
+                                      globalPromptDraft === null
+                                        ? "border-border/45 bg-transparent focus:border-border/45 dark:bg-transparent"
+                                        : "bg-background",
+                                    )}
+                                    readOnly={globalPromptDraft === null}
                                     value={
-                                      appInstructions?.provider ===
-                                        agentProvider &&
-                                      appInstructions.role ===
-                                        appInstructionsRole
-                                        ? appInstructions.text
-                                        : ""
+                                      globalPromptDraft ?? globalAgentPrompt
                                     }
+                                    onChange={(event) => {
+                                      if (globalPromptDraft !== null)
+                                        setGlobalPromptDraft(
+                                          event.target.value,
+                                        );
+                                    }}
                                   />
                                 </div>
-                              ) : null}
+                              </SettingsGroup>
+                            </>
+                          ) : (
+                            <SettingsGroup>
+                              <p
+                                role="status"
+                                className="py-5 text-muted-foreground text-sm"
+                              >
+                                No agent is enabled.
+                              </p>
                             </SettingsGroup>
-                          </div>
-                          <SettingsGroup
-                            title={
-                              hasEnabledAgent
-                                ? "Global instructions"
-                                : undefined
-                            }
-                            titleAction={
-                              <div className="flex flex-1 items-center gap-1.5 pl-1.5">
-                                <SettingsHelpTip
-                                  label="About global instructions"
-                                  content={
-                                    reviewerInstructions
-                                      ? "Used in Duet review requests."
-                                      : "Added after the app instructions."
-                                  }
-                                />
-                                <div className="ml-auto flex items-center gap-2">
-                                  {globalPromptDraft !== null ? (
-                                    <>
-                                      <SettingsUtility
-                                        onClick={() =>
-                                          setGlobalPromptDraft(
-                                            reviewerInstructions
-                                              ? DEFAULT_REVIEWER_AGENT_PROMPT
-                                              : DEFAULT_AGENT_MD,
-                                          )
-                                        }
-                                      >
-                                        Reset
-                                      </SettingsUtility>
-                                      <SettingsAction
-                                        variant="default"
-                                        aria-label="Save global instructions"
-                                        onClick={saveGlobalAgentPrompt}
-                                      >
-                                        Save
-                                      </SettingsAction>
-                                    </>
-                                  ) : (
-                                    <SettingsAction
-                                      aria-label="Edit global instructions"
-                                      onClick={() => {
-                                        setGlobalPromptDraft(globalAgentPrompt);
-                                        globalPromptInput.current?.focus();
-                                      }}
-                                    >
-                                      Edit
-                                    </SettingsAction>
-                                  )}
-                                </div>
-                              </div>
-                            }
-                          >
-                            <div
-                              data-settings-row-id="agent-global-instructions"
-                              className="scroll-mt-4 pt-2"
-                              hidden={!hasEnabledAgent}
-                            >
-                              <Textarea
-                                ref={globalPromptInput}
-                                aria-label="Global agent instructions"
-                                className={cn(
-                                  "max-h-96 min-h-36 resize-y font-mono text-xs shadow-none",
-                                  globalPromptDraft === null
-                                    ? "border-border/45 bg-transparent focus-visible:border-border/45 focus-visible:shadow-none! dark:bg-transparent"
-                                    : "bg-background focus:border-foreground focus-visible:border-foreground",
-                                )}
-                                readOnly={globalPromptDraft === null}
-                                value={globalPromptDraft ?? globalAgentPrompt}
-                                onChange={(event) => {
-                                  if (globalPromptDraft !== null)
-                                    setGlobalPromptDraft(event.target.value);
-                                }}
-                              />
-                            </div>
-                          </SettingsGroup>
-                          {!hasEnabledAgent && (
-                            <p
-                              role="status"
-                              className="border-border/45 border-t py-6 text-muted-foreground text-sm"
-                            >
-                              No agent is enabled.
-                            </p>
                           )}
                           <PromptLibrarySettings
                             key={appInstructionsRole}
@@ -3032,7 +3078,7 @@ export function SettingsWindow() {
 
                 {activeSection === "keyboard" && (
                   <section>
-                    <div className="flex items-start justify-between gap-4 border-border/45 border-b py-3">
+                    <div className="flex items-start justify-between gap-4 px-1 pb-1">
                       <div>
                         <h2 className="font-semibold text-sm">
                           Keyboard shortcuts
@@ -3316,10 +3362,17 @@ export function SettingsWindow() {
                     extension={custom}
                   />
                 )}
-                {activeSection === "storage" && <StorageSettings />}
+                {activeSection === "storage" && (
+                  <StorageSettings
+                    requestedProject={pendingStorageProject}
+                    onRequestedProjectHandled={() =>
+                      setPendingStorageProject(null)
+                    }
+                  />
+                )}
                 {activeSection === "about" && (
-                  <section className="space-y-4">
-                    <div>
+                  <section>
+                    <SettingsGroup>
                       <SettingsRow
                         id="about-version"
                         title="Version"
@@ -3364,10 +3417,10 @@ export function SettingsWindow() {
                           }}
                         />
                       </SettingsRow>
-                    </div>
+                    </SettingsGroup>
                     <div
                       data-settings-row-id="about-updates"
-                      className="scroll-mt-4"
+                      className="mt-4 scroll-mt-4"
                     >
                       <SettingsGroup
                         title="Updates"

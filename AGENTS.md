@@ -16,6 +16,13 @@ See [Contributing](CONTRIBUTING.md), [the repository map](docs/development/archi
 - Try to reuse the existing UI components and designs, unless the user explicitly ask for a new one. And when implementing new components, try to make the styling align with the existing UI. If you find it necessary to create new components, ask user for confirmation. This is mainly for the convenience of app maintainance, and give a coherent visual.
 - For the backend, prefer simple and robust rules, and don't overengineer. However, do pay attention to the possible edge cases, to ensure robustness.
 
+### UI Primitives & Focus Contract
+
+- Reuse the shared controls in `apps/desktop/src/renderer/components/ui/`. Use `Button`, `ButtonGroup` (including `role="tablist"`), `Input` (optional `startActions`, `endActions`, and `mono`, wrapped by `SettingsInput` in Settings), `Textarea`, `Select`, `Checkbox`, `Dialog`, `Popover`, `DropdownMenu`, `ContextMenu`, `Hint` (from `tooltip.tsx`), `Badge`, `Kbd`, `Progress`, and `SearchablePicker`.
+- Show one focus stroke. Bordered inputs and textareas use only `border-foreground` on click, typing, and Tab. Keep the system Highlight outline in forced colors.
+- Let `focus.css` draw the keyboard-only inset outline (`outline-offset: -3px`) on ghost buttons, ButtonGroup buttons, tabs, SelectTrigger, and menu triggers. Keep pointer clicks quiet. Pickers and switches use a single dedicated stroke that fits within the surrounding layout.
+- Never add legacy focus utilities (`ring-[3px]`, `ring-ring`, `outline-ring`, `border-ring`). Lower the ceiling in `scripts/test-hygiene.mjs` as existing uses are removed.
+
 ## Branding
 
 - Root `branding.json` defines productName, namespace, appId, and profileDirectory. Change the display name independently of stable technical identifiers. Namespace changes require updating static package/crate names, resources, and integration checks. Preserve historical release notes and real repository/worktree names.

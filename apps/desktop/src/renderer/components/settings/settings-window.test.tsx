@@ -1,3 +1,4 @@
+import { DEFAULT_PROMPT_LIBRARY } from "../../../prompt-library";
 import { invoke } from "@/lib/desktop/core";
 import { getCurrentWebview } from "@/lib/desktop/webview";
 import { open as openFolder } from "@/lib/desktop/dialog";
@@ -238,6 +239,20 @@ describe("SettingsWindow", () => {
       '[aria-label="Reset app zoom"]',
     )!;
     expect(level.classList).toContain("font-mono");
+    expect(level.classList).toContain("field-sizing-content");
+    expect(level.nextElementSibling?.textContent).toBe("%");
+    await act(async () => {
+      level.focus();
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(level, "137%");
+      level.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(level.nextElementSibling?.textContent).toBe("");
+    await act(async () => level.blur());
+    expect(level.value).toBe("137");
+    await act(async () => reset.click());
     expect(reset.disabled).toBe(true);
     await act(async () => zoomIn.click());
     expect(level.value).toBe("110");
@@ -255,6 +270,29 @@ describe("SettingsWindow", () => {
     expect(rows[2].querySelector('[role="alert"]')).toBeNull();
     await act(async () => reset.click());
     expect(level.value).toBe("100");
+  });
+
+  it("clears the Settings search and restores navigation", () => {
+    const input = container.querySelector<HTMLInputElement>(
+      '[data-settings-input] > input[type="search"][aria-label="Search settings"]',
+    )!;
+    const clear = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Clear search"]',
+      );
+    const navigation = container.querySelector("nav")!;
+    const initial = navigation.textContent;
+    expect(clear()).toBeNull();
+    search("classic");
+    expect(navigation.textContent).not.toBe(initial);
+    act(() => {
+      clear()!.focus();
+      clear()!.click();
+    });
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("");
+    expect(clear()).toBeNull();
+    expect(navigation.textContent).toBe(initial);
   });
 
   it("finds theme assignments by an available theme name", () => {
@@ -353,6 +391,172 @@ describe("SettingsWindow", () => {
     }
   });
 
+  it("stops pulsing the same storage placeholders on failure and retries on refresh", async () => {
+    const host = vi.mocked(invoke);
+    let attempts = 0;
+    host.mockImplementation(async (command) => {
+      if (command !== "desktop:storage:list") return;
+      if (++attempts === 1) throw new Error("No inventory");
+      return { projects: [], totalBytes: 42 };
+    });
+    try {
+      clickButton("Storage");
+      const storage = container.querySelector(
+        '[aria-label="Storage settings"]',
+      )!;
+      const placeholders = Array.from(
+        storage.querySelectorAll(
+          '[aria-label="Storage composition"] .animate-pulse, [data-active] .animate-pulse',
+        ),
+      );
+      expect(placeholders).toHaveLength(5);
+      const staticClasses = placeholders.map((element) =>
+        element.className.replace("animate-pulse", "").trim(),
+      );
+      await act(async () => {});
+      const total = storage.querySelector('[aria-label="Storage composition"]')!
+        .previousElementSibling!;
+      expect(total.textContent).toContain("Unavailable");
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(attempts).toBe(1);
+      expect(storage.querySelector(".animate-pulse")).toBeNull();
+      for (const [index, element] of placeholders.entries()) {
+        expect(storage.contains(element)).toBe(true);
+        expect(element.className).toBe(staticClasses[index]);
+      }
+      await act(async () =>
+        storage
+          .querySelector<HTMLButtonElement>('[aria-label="Refresh storage"]')!
+          .click(),
+      );
+      expect(storage.textContent).toContain("42 B");
+      expect(total.textContent).not.toContain("Unavailable");
+    } finally {
+      host.mockReset();
+    }
+  });
+
+  it("opens the requested storage project from another section without replaying the URL", async () => {
+    const host = vi.mocked(invoke);
+    host.mockImplementation(async (command) =>
+      command === "desktop:storage:list"
+        ? {
+            projects: ["original", "requested"].map((id) => ({
+              id,
+              name: id,
+              paths: [`/${id}`],
+              totalBytes: 0,
+              historyBytes: 0,
+              historyLimitBytes: 1024,
+              cacheBytes: 0,
+              agentBytes: 0,
+              otherBytes: 0,
+            })),
+            totalBytes: 0,
+          }
+        : undefined,
+    );
+    const expanded = (id: string) =>
+      container
+        .querySelector(`[aria-label="Storage details for ${id}"]`)
+        ?.getAttribute("aria-expanded");
+    try {
+      window.history.replaceState(
+        null,
+        "",
+        "/?section=storage&project=original",
+      );
+      await act(async () => root.render(<SettingsWindow key="storage" />));
+      expect(expanded("original")).toBe("true");
+      clickButton("Appearance");
+      const send = (event: string, payload: string) => {
+        const handler = vi
+          .mocked(listen)
+          .mock.calls.slice()
+          .reverse()
+          .find(([name]) => name === event)![1];
+        handler({ event, payload, id: 1 });
+      };
+      await act(async () => {
+        send("settings-storage-project", "requested");
+        send("settings-navigate", "storage");
+      });
+      expect(expanded("original")).toBe("false");
+      expect(expanded("requested")).toBe("true");
+      expect(
+        vi.mocked(Element.prototype.scrollIntoView).mock.contexts,
+      ).toContain(
+        container.querySelector('[data-testid="stored-project-requested"]'),
+      );
+      clickButton("Appearance");
+      await act(async () => clickButton("Storage"));
+      expect(expanded("original")).toBe("false");
+      expect(expanded("requested")).toBe("false");
+    } finally {
+      host.mockReset();
+    }
+  });
+
+  function drag(target: Element, type: string) {
+    return act(async () => {
+      target.dispatchEvent(
+        Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+          dataTransfer: { setData: vi.fn() },
+        }),
+      );
+    });
+  }
+
+  it("blocks overlapping prompt moves, stops at a failed swap and reloads the saved order", async () => {
+    const host = vi.mocked(invoke);
+    const [a, b, c, d] = DEFAULT_PROMPT_LIBRARY;
+    let fail!: (error: Error) => void;
+    const secondWrite = new Promise((_, reject) => {
+      fail = reject;
+    });
+    let writes = 0;
+    const grips = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          "[data-library-prompt-id] button[draggable]",
+        ),
+      );
+    await act(async () => clickButton("Agent"));
+    const [first, second, third, fourth] = grips();
+    vi.stubGlobal("catalex", { listen: () => () => {} });
+    host.mockImplementation(async (command) => {
+      if (command === "desktop:prompts:update") {
+        if (++writes === 1)
+          return { mode: "author", revision: 1, prompts: [b, a, c, d] };
+        return secondWrite;
+      }
+      if (command === "desktop:prompts:read")
+        return { mode: "author", revision: 2, prompts: [b, a, d, c] };
+    });
+    try {
+      await drag(first, "dragstart");
+      await drag(fourth, "dragover");
+      await drag(fourth, "drop");
+      expect(writes).toBe(2);
+      expect(first.draggable).toBe(false);
+      expect(first.getAttribute("aria-disabled")).toBe("true");
+      act(() => {
+        second.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+        );
+      });
+      await act(async () => fail(new Error("Save failed")));
+      expect(writes).toBe(2);
+      expect(grips()).toEqual([second, first, fourth, third]);
+      expect(first.draggable).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      host.mockReset();
+    }
+  });
+
   it("moves prompts across several rows and keeps the same grip for keyboard moves", async () => {
     const { promptLibrary } = useSettingsStore.getState();
     try {
@@ -364,18 +568,11 @@ describe("SettingsWindow", () => {
           ),
         );
       const [first, second, third] = grips();
-      const drag = (target: Element, type: string) =>
-        act(async () => {
-          target.dispatchEvent(
-            Object.assign(
-              new Event(type, { bubbles: true, cancelable: true }),
-              {
-                dataTransfer: { setData: vi.fn() },
-              },
-            ),
-          );
-        });
       await drag(first, "dragstart");
+      await drag(third, "dragover");
+      expect(third.parentElement?.classList).toContain("bg-muted");
+      await drag(third, "dragleave");
+      expect(third.parentElement?.classList).not.toContain("bg-muted");
       await drag(third, "dragover");
       await drag(third, "drop");
       expect(grips()[0]).toBe(second);
@@ -967,6 +1164,9 @@ describe("SettingsWindow", () => {
       '[data-shortcut-action="save-file"]',
     )!;
     act(() => recorder.click());
+    expect(recorder.getAttribute("aria-pressed")).toBe("true");
+    expect(recorder.classList).toContain("border-foreground");
+    expect(recorder.className).not.toMatch(/ring-/);
     act(() => {
       recorder.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -1082,7 +1282,7 @@ describe("SettingsWindow", () => {
       ],
     );
     expect(groups).toEqual([
-      ["General", "Appearance", "Agent", "Documents", "Cat"],
+      ["General", "Appearance", "Cat", "Agent", "Documents"],
       ["System", "Hotkeys", "Storage", "About"],
       ["Extensions", "Manage", "Zotero", "Spell Check"],
     ]);
@@ -1106,6 +1306,106 @@ describe("SettingsWindow", () => {
         (button) => button.textContent,
       ),
     ).toContain(section);
+  });
+
+  it.each([
+    ["pi", true, true, "codex"],
+    ["antigravity", false, true, "claude"],
+    ["pi", false, false, "codex"],
+  ] as const)("opens Legacy models from %s with Codex %s and Claude %s", async (provider, codex, claude, expected) => {
+    const { enabledProviders } = useSettingsStore.getState();
+    try {
+      window.history.replaceState(
+        null,
+        "",
+        `/?section=agent&provider=${provider}`,
+      );
+      await act(async () => {
+        useSettingsStore.setState({
+          enabledProviders: { ...enabledProviders, codex, claude, pi: true },
+        });
+        root.render(<SettingsWindow key="legacy" />);
+      });
+      expect(
+        container.querySelector('[data-settings-row-id="agent-custom-models"]'),
+      ).toBeNull();
+      vi.mocked(Element.prototype.scrollIntoView).mockClear();
+      search("custom models");
+      await act(async () => clickButton("Legacy models"));
+      await act(async () => {
+        await new Promise(requestAnimationFrame);
+      });
+      expect(
+        container
+          .querySelector(`#agent-tab-${expected}`)
+          ?.getAttribute("aria-selected"),
+      ).toBe("true");
+      const row = container.querySelector(
+        '[data-settings-row-id="agent-custom-models"]',
+      )!;
+      expect(row.firstElementChild?.classList).toContain("text-foreground");
+      expect(
+        vi.mocked(Element.prototype.scrollIntoView).mock.contexts,
+      ).toContain(
+        codex || claude
+          ? row
+          : container.querySelector(
+              '[data-settings-row-id="agent-provider-tabs"]',
+            ),
+      );
+    } finally {
+      act(() => useSettingsStore.setState({ enabledProviders }));
+    }
+  });
+
+  it("uses sentence case for matching settings while keeping the original search terms", () => {
+    const { catDisplayMode, catStaticDisplay } = useSettingsStore.getState();
+    try {
+      act(() =>
+        useSettingsStore.setState({
+          catDisplayMode: "static",
+          catStaticDisplay: "custom",
+        }),
+      );
+      for (const [term, label] of [
+        ["Custom Text", "Custom text"],
+        ["Global Instructions", "Global instructions"],
+        ["Update Channel", "Update channel"],
+        ["Load Typora Themes", "Load Typora themes"],
+      ]) {
+        search(term);
+        expect(
+          Array.from(
+            container.querySelectorAll("nav button > span:first-child"),
+            (node) => node.textContent,
+          ),
+        ).toContain(label);
+      }
+    } finally {
+      act(() =>
+        useSettingsStore.setState({ catDisplayMode, catStaticDisplay }),
+      );
+    }
+  });
+
+  it("uses the keyboard outline without a shadow ring on both read-only instructions", async () => {
+    await act(async () => clickButton("Agent"));
+    vi.mocked(invoke).mockResolvedValueOnce("App instructions");
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Show app instructions"]',
+        )!
+        .click(),
+    );
+    const fields = container.querySelectorAll(
+      "textarea[readonly][data-settings-instructions]",
+    );
+    expect(fields).toHaveLength(2);
+    for (const field of fields) {
+      expect(field.classList).toContain("focus:border-border/45");
+      expect(field.classList).not.toContain("focus-visible:ring-[3px]");
+    }
   });
 
   it("opens the Antigravity provider and scrolls to its controls from search", async () => {

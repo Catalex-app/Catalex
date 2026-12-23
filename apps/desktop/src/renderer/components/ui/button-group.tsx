@@ -27,6 +27,12 @@ type ButtonGroupSelection<Value extends string> = {
   }[];
 };
 
+export function buttonGroupItemClass(selected: boolean) {
+  return selected
+    ? "bg-background text-foreground shadow-sm"
+    : "text-muted-foreground hover:bg-background/70 hover:text-foreground";
+}
+
 /**
  * A selection can switch between segments and a menu. The responsive layout
  * uses the nearest size container, switching to segments at 460px.
@@ -66,10 +72,8 @@ function ButtonGroup<Value extends string>({
                 aria-pressed={selected}
                 onClick={() => selection.onValueChange(option.value)}
                 className={cn(
-                  "flex h-6 items-center justify-center gap-1 rounded-md px-2 font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  selected
-                    ? "bg-background text-foreground shadow-sm"
-                    : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
+                  "flex h-6 items-center justify-center gap-1 rounded-md px-2 font-medium tabular-nums transition-colors",
+                  buttonGroupItemClass(selected),
                 )}
               >
                 {option.shortLabel ?? option.icon ?? option.label}
@@ -105,7 +109,7 @@ function ButtonGroup<Value extends string>({
             ? `${selection.compactLabel}: ${selectedLabel}`
             : selection.compactLabel
         }
-        className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 font-medium text-foreground text-xs tabular-nums shadow-sm transition-colors hover:bg-background/90 focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/70 bg-background px-2 font-medium text-foreground text-xs tabular-nums shadow-sm transition-colors hover:bg-background/90"
       >
         {selected?.icon}
         {(!selected?.icon ||

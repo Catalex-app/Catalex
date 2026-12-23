@@ -186,7 +186,19 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
     .getByRole("button", { name: "Edit global instructions", exact: true })
     .click();
   await expect(instructions).toHaveJSProperty("readOnly", false);
-  // Keyboard focus uses the app's shared inset line, without the old 3px halo.
+  const expectEditableFocus = async () => {
+    await expect(instructions).toBeFocused();
+    await expect(instructions).toHaveCSS("outline-style", "none");
+    const foreground = await instructions.evaluate(
+      (el) => getComputedStyle(el).color,
+    );
+    await expect(instructions).toHaveCSS("border-color", foreground);
+    expect(
+      await instructions.evaluate((el) =>
+        getComputedStyle(el).getPropertyValue("--tw-ring-shadow").trim(),
+      ),
+    ).toBe("0 0 #0000");
+  };
   await page.keyboard.press("Shift+Tab");
   const saveButton = page.getByRole("button", {
     name: "Save global instructions",
@@ -194,14 +206,7 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
   });
   await expect(saveButton).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(instructions).toBeFocused();
-  await expect(instructions).toHaveCSS("outline-style", "solid");
-  await expect(instructions).toHaveCSS("outline-offset", "-3px");
-  expect(
-    await instructions.evaluate((el) =>
-      getComputedStyle(el).getPropertyValue("--tw-ring-shadow").trim(),
-    ),
-  ).toBe("0 0 #0000");
+  await expectEditableFocus();
   await instructions.fill("Unsaved instructions in the first window.");
   expect(await saved()).toBeUndefined();
   await expect(other.getByLabel("Global agent instructions")).toHaveValue(
@@ -276,7 +281,7 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
     .click();
   await page.keyboard.press("Tab");
   await page.keyboard.press("Shift+Tab");
-  await expect(instructions).toHaveCSS("outline-style", "solid");
+  await expectEditableFocus();
   await saveEvidence(
     page,
     test.info().outputPath("global-instructions-edit-dark.png"),
@@ -461,7 +466,7 @@ test("Settings search jumps to each Prompts row", async ({ page }) => {
   const search = page.getByRole("searchbox", { name: "Search settings" });
   for (const [label, id] of [
     ["App instructions", "agent-app-instructions"],
-    ["Global Instructions", "agent-global-instructions"],
+    ["Global instructions", "agent-global-instructions"],
     ["Prompt Library", "agent-prompt-library"],
   ]) {
     await search.fill(label);

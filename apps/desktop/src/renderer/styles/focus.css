@@ -5,8 +5,7 @@
   [role="button"],
   [role="tab"],
   [data-slot="button"],
-  [data-slot="input"],
-  [data-slot="textarea"]:not([readonly]),
+  [data-settings-instructions][readonly],
   [data-slot="select-trigger"],
   [data-slot="dropdown-menu-trigger"],
   [data-slot="popover-trigger"]
@@ -19,19 +18,42 @@
 
 /* Radix restores focus on dismissal. Chromium can carry :focus-visible from
    the menu to its trigger even when the dismissal came from a pointer. */
-:root[data-input-modality="pointer"] [data-settings-input]:has(input:focus-visible),
 :root[data-input-modality="pointer"] :is(
   button,
   [role="button"],
   [role="tab"],
   [data-slot="button"],
-  [data-slot="input"],
-  [data-slot="textarea"]:not([readonly]),
+  [data-settings-instructions][readonly],
   [data-slot="select-trigger"],
   [data-slot="dropdown-menu-trigger"],
   [data-slot="popover-trigger"]
 ):focus-visible {
   outline: none;
+}
+
+/* Bordered fields use their own foreground border for every input modality. */
+:root :is([data-slot="input"], [data-slot="textarea"]:where(:not([readonly]))):focus,
+[data-slot="input-group"] > input:focus-visible {
+  --tw-ring-shadow: 0 0 #0000;
+  --tw-ring-offset-shadow: 0 0 #0000;
+  outline: none;
+}
+
+:root:not([data-input-modality="pointer"]) [data-slot="checkbox"]:has(> input:focus-visible) > [data-slot="checkbox-indicator"] {
+  outline: 1.5px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+/* Active recorders already darken their border. */
+@media (forced-colors: none) {
+  :root [data-shortcut-action][aria-pressed="true"]:focus-visible {
+    outline: none;
+    outline-offset: 0;
+  }
+}
+
+:root:not([data-input-modality="pointer"]) button[data-settings-switch]:focus-visible {
+  outline-offset: 2px;
 }
 
 /* The Guided status badge also draws its ring on plain :focus. */
@@ -55,8 +77,7 @@
     [role="button"],
     [role="tab"],
     [data-slot="button"],
-    [data-slot="input"],
-    [data-slot="textarea"]:not([readonly]),
+    [data-settings-instructions][readonly],
     [data-slot="select-trigger"],
     [data-slot="dropdown-menu-trigger"],
     [data-slot="popover-trigger"]
@@ -67,14 +88,12 @@
 
 /* Draw focus on the full file tab or answer row. Separate controls keep
    their own keyboard outline. */
-[data-settings-input] > input:focus-visible,
 :root :is(.editor-file-tab .editor-file-tab-activate, [data-question-option], [data-assessment-field] :is(input, textarea)):focus-visible {
   outline: none;
 }
 
 :root:not([data-input-modality="pointer"]) :is(
   .editor-file-tab:has(.editor-file-tab-activate:focus-visible),
-  [data-settings-input]:has(input:focus-visible),
   [data-scale-track]:has(> input:focus-visible),
   [data-question-option-row]:has(> [data-question-option]:focus-visible)
 ) {
@@ -83,12 +102,14 @@
 }
 
 @media (forced-colors: active) {
+  :root :is([data-slot="input"], [data-slot="textarea"]):focus-visible,
+  :root [data-slot="input-group"]:has(input:focus-visible),
   :root:not([data-input-modality="pointer"]) :is(
     .editor-file-tab:has(.editor-file-tab-activate:focus-visible),
-    [data-settings-input]:has(input:focus-visible),
     [data-scale-track]:has(> input:focus-visible),
     [data-question-option-row]:has(> [data-question-option]:focus-visible)
   ) {
-    outline-color: Highlight;
+    outline: 1.5px solid Highlight;
+    outline-offset: -3px;
   }
 }

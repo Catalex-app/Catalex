@@ -24,20 +24,25 @@ export function SpellingSettings() {
 
   return (
     <section aria-label="Spell Check settings">
-      <SettingsRow id="spelling-language" title="Spelling language">
-        <SettingsDropdown
-          ariaLabel="Spelling language"
-          value={spellingLanguage}
-          options={SPELLING_LANGUAGES}
-          onChange={(value) => {
-            useSettingsStore
-              .getState()
-              .setSpellingLanguage(normalizeSpellingLanguage(value));
-            broadcastSettingsChanged();
-          }}
-        />
-      </SettingsRow>
-      <div data-settings-row-id="personal-dictionary" className="scroll-mt-4">
+      <SettingsGroup>
+        <SettingsRow id="spelling-language" title="Spelling language">
+          <SettingsDropdown
+            ariaLabel="Spelling language"
+            value={spellingLanguage}
+            options={SPELLING_LANGUAGES}
+            onChange={(value) => {
+              useSettingsStore
+                .getState()
+                .setSpellingLanguage(normalizeSpellingLanguage(value));
+              broadcastSettingsChanged();
+            }}
+          />
+        </SettingsRow>
+      </SettingsGroup>
+      <div
+        data-settings-row-id="personal-dictionary"
+        className="mt-4 scroll-mt-4"
+      >
         <SettingsGroup title="Personal dictionary">
           {sortedSpellingWords.length ? (
             <ul aria-label="Added words" className="divide-y divide-border/45">

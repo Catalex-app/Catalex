@@ -86,6 +86,9 @@ it("selects each appearance using the same mini-window geometry and labeled icon
   ] as const) {
     select(mode);
     const label = radio(mode).closest("label")!;
+    const frame = label.querySelector(".picker-frame");
+    expect(radio(mode).nextElementSibling).toBe(frame);
+    expect(frame?.querySelector(".picker-art")).toBeTruthy();
     expect(label.textContent?.toLowerCase()).toBe(mode);
     expect(label.querySelector(`.lucide-${icon}`)?.classList).toContain(
       "size-3",
@@ -152,35 +155,68 @@ describe("SolarizeSlider", () => {
     }
   });
 
-  it("previews on hover and focus, restoring the latest saved value on leave, blur or unmount", () => {
-    renderPicker<SolarModeLevel>(2, (value, onChange) => (
-      <SolarizeSlider value={value} onChange={onChange} />
-    ));
-    function checkPreview(level: number) {
-      expect(applySolarModeLevel).toHaveBeenLastCalledWith(level);
-      expect(broadcastSolarModePreview).toHaveBeenLastCalledWith(level);
-    }
-    const hover = (event: string) =>
+  it("shows a ghost thumb on hover without changing the window or broadcasting", () => {
+    const initialMode = document.documentElement.dataset.solarMode;
+    const onChange = vi.fn();
+    act(() => root.render(<SolarizeSlider value={2} onChange={onChange} />));
+    const hover = (level: number, event: "mouseover" | "mouseout") =>
       act(() => {
-        radio(4)
+        radio(level)
           .closest("label")!
           .dispatchEvent(new MouseEvent(event, { bubbles: true }));
       });
-    hover("mouseover");
-    checkPreview(4);
+
+    hover(2, "mouseover");
+    expect(container.querySelector("[data-solar-hover-preview]")).toBeNull();
+    hover(4, "mouseover");
+    expect(
+      container.querySelector('[data-solar-hover-preview="4"] svg'),
+    ).toBeTruthy();
     expect(radio(2).checked).toBe(true);
-    hover("mouseout");
-    checkPreview(2);
+    expect(document.documentElement.dataset.solarMode).toBe(initialMode);
+    hover(4, "mouseout");
+    expect(container.querySelector("[data-solar-hover-preview]")).toBeNull();
     act(() => radio(0).focus());
-    checkPreview(0);
-    act(() => radio(0).blur());
-    checkPreview(2);
-    select(3);
-    hover("mouseover");
-    checkPreview(4);
-    act(() => root.render(null));
-    checkPreview(3);
+    expect(document.documentElement.dataset.solarMode).toBe(initialMode);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(applySolarModeLevel).not.toHaveBeenCalled();
+    expect(broadcastSolarModePreview).not.toHaveBeenCalled();
   });
+
+  it("applies the clicked stop immediately and clears its ghost", () => {
+    const changed = vi.fn();
+    renderPicker<SolarModeLevel>(1, (value, onChange) => (
+      <SolarizeSlider
+        value={value}
+        onChange={(level) => {
+          changed(level);
+          onChange(level);
+        }}
+      />
+    ));
+    act(() => {
+      radio(3)
+        .closest("label")!
+        .dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    select(3);
+    expect(changed).toHaveBeenCalledExactlyOnceWith(3);
+    expect(container.querySelector("[data-solar-hover-preview]")).toBeNull();
+  });
+});
+
+it("places the five scheme pills above the LaTeX preview", () => {
+  renderPicker<EditorColorScheme>("default", (value, onChange) => (
+    <EditorColorSchemePicker value={value} onChange={onChange} />
+  ));
+  const pills = container.querySelector('[role="radiogroup"]')!;
+  expect(pills.closest(".scheme-picker")).toBeTruthy();
+  expect(
+    pills.querySelectorAll('input[type="radio"] + .scheme-pill'),
+  ).toHaveLength(5);
+  expect(pills.nextElementSibling).toBe(
+    container.querySelector("[data-latex-preview]"),
+  );
 });
 
 it.each([

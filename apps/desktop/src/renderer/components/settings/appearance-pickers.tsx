@@ -10,12 +10,10 @@ import {
 } from "@/components/workspace/editor/editor-appearance";
 import { MonitorIcon, MoonIcon, SunIcon, type LucideIcon } from "lucide-react";
 import {
-  useEffect,
-  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
-  useRef,
+  useState,
   type CSSProperties,
 } from "react";
 import { cn } from "@/lib/utils";
@@ -27,10 +25,6 @@ import {
   EDITOR_COLOR_SCHEME_OPTIONS,
   SOLAR_MODE_OPTIONS,
 } from "./settings-dropdown";
-import {
-  applySolarModeLevel,
-  broadcastSolarModePreview,
-} from "./solar-mode-effect";
 import "./appearance-pickers.css";
 
 export type ThemeOption = "system" | "light" | "dark";
@@ -191,17 +185,17 @@ export function AppearancePicker({
 }) {
   const name = useId();
   return (
-    <div className="visual-picker w-full min-w-0">
+    <div className="w-full min-w-0">
       <div
         role="radiogroup"
         aria-label="Appearance"
-        className="grid grid-cols-3 gap-3"
+        className="grid grid-cols-3 gap-2"
         data-appearance-picker="framed"
       >
         {THEME_OPTIONS.map(({ value: mode, label, icon: Icon }) => (
           <label
             key={mode}
-            className="picker-option relative flex min-w-0 cursor-pointer flex-col items-center gap-2 text-xs"
+            className="picker-option relative flex min-w-0 cursor-pointer flex-col items-center gap-1.5 text-xs"
           >
             <input
               className="peer sr-only"
@@ -213,11 +207,13 @@ export function AppearancePicker({
             />
             <span
               aria-hidden="true"
-              className="picker-art relative isolate w-full overflow-hidden rounded-xl bg-background"
+              className="picker-frame w-full rounded-[14px] border-2 border-transparent p-[2px] transition-colors"
             >
-              <AppearanceCatCard mode={mode} />
+              <span className="picker-art relative isolate block w-full overflow-hidden rounded-[10px] bg-background">
+                <AppearanceCatCard mode={mode} />
+              </span>
             </span>
-            <span className="picker-label rounded-sm px-1 text-muted-foreground peer-checked:font-medium peer-checked:text-foreground">
+            <span className="px-1 text-muted-foreground peer-checked:font-medium peer-checked:text-foreground">
               <span className="inline-flex items-center gap-1">
                 <Icon
                   className="size-3 shrink-0"
@@ -346,34 +342,17 @@ function SolarThumbSun({ level }: { level: SolarModeLevel }) {
   );
 }
 
-function previewSolarMode(level: SolarModeLevel) {
-  applySolarModeLevel(level);
-  broadcastSolarModePreview(level);
-}
-
 export function SolarizeSlider({
   value,
   onChange,
+  className,
 }: {
+  className?: string;
   value: SolarModeLevel;
   onChange: (level: SolarModeLevel) => void;
 }) {
   const name = useId();
-  const previewing = useRef(false);
-  const preview = (level: SolarModeLevel) => {
-    previewing.current = true;
-    previewSolarMode(level);
-  };
-  const restore = () => {
-    if (!previewing.current) return;
-    previewing.current = false;
-    previewSolarMode(value);
-  };
-
-  // Switching tabs can remove a hovered stop before mouseleave fires.
-  const restoreOnUnmount = useEffectEvent(restore);
-  useEffect(() => () => restoreOnUnmount(), []);
-
+  const [hoveredLevel, setHoveredLevel] = useState<SolarModeLevel | null>(null);
   const cfg = solarThumbConfig[value];
   const stopPos = (index: number) =>
     `calc(12px + (100% - 24px) * ${index} / 4)`;
@@ -382,9 +361,12 @@ export function SolarizeSlider({
     <div
       role="radiogroup"
       aria-label="Solarize"
-      onMouseLeave={restore}
+      onMouseLeave={() => setHoveredLevel(null)}
       data-solar-picker=""
-      className="solar-slider relative h-8 w-[184px] select-none rounded-lg border border-border/70 bg-muted/55 p-[3px] dark:bg-black/30"
+      className={cn(
+        "solar-slider relative h-8 w-[184px] select-none rounded-lg border border-border/70 bg-muted/55 p-[3px] transition-[border-color] dark:bg-black/30",
+        className,
+      )}
     >
       <div className="relative h-full w-full">
         <span
@@ -411,6 +393,19 @@ export function SolarizeSlider({
           />
         ))}
 
+        {hoveredLevel !== null && hoveredLevel !== value && (
+          <span
+            aria-hidden="true"
+            data-solar-hover-preview={hoveredLevel}
+            className="pointer-events-none absolute top-1/2 z-[15] flex size-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-[6px] bg-background/55 ring-1 ring-border/70 transition-[left,opacity] duration-150 ease-out motion-reduce:transition-none dark:bg-white/[0.08] dark:ring-white/15"
+            style={{ left: stopPos(hoveredLevel) }}
+          >
+            <span className="opacity-45">
+              <SolarThumbSun level={hoveredLevel} />
+            </span>
+          </span>
+        )}
+
         <span
           aria-hidden="true"
           data-solar-thumb=""
@@ -426,7 +421,7 @@ export function SolarizeSlider({
             <label
               key={level}
               title={label}
-              onMouseEnter={() => preview(level)}
+              onMouseEnter={() => setHoveredLevel(level)}
               className="flex h-full cursor-pointer items-center justify-center"
             >
               <input
@@ -435,8 +430,6 @@ export function SolarizeSlider({
                 name={name}
                 value={level}
                 aria-label={label}
-                onFocus={() => preview(level)}
-                onBlur={restore}
                 checked={value === level}
                 onChange={() => onChange(level)}
               />
@@ -502,7 +495,46 @@ export function EditorColorSchemePicker({
     schemes.find(({ scheme }) => value === scheme) ?? schemes[0];
 
   return (
-    <div className="visual-picker w-full min-w-0">
+    <div className="scheme-picker w-full min-w-0">
+      <div
+        role="radiogroup"
+        aria-label="Editor color scheme"
+        className="scheme-pill-grid mb-2 grid grid-cols-5 gap-1.5"
+      >
+        {schemes.map(({ scheme, label, palette: swatch }) => (
+          <label
+            key={scheme}
+            className="scheme-pill-option relative flex min-w-0 cursor-pointer"
+          >
+            <input
+              className="peer sr-only"
+              type="radio"
+              name={name}
+              value={scheme}
+              checked={value === scheme}
+              onChange={() => onChange(scheme)}
+            />
+            <span className="scheme-pill flex h-7 w-full min-w-0 items-center justify-center gap-1.5 rounded-lg border border-border/65 bg-background/75 px-1.5 text-muted-foreground text-xs transition-[color,background-color] hover:border-foreground/25 hover:text-foreground peer-checked:border-foreground/80 peer-checked:bg-background peer-checked:font-medium peer-checked:text-foreground peer-checked:shadow-xs dark:bg-white/[0.03] dark:peer-checked:border-foreground/75 dark:peer-checked:bg-white/[0.09]">
+              <span
+                aria-hidden="true"
+                className="flex shrink-0 items-center gap-[1.5px]"
+              >
+                {(["keyword", "macro", "string"] as const).map((token) => (
+                  <span
+                    key={token}
+                    className={cn(
+                      "h-[10px] w-[2.5px] rounded-[1px] bg-current",
+                      swatch[token],
+                    )}
+                  />
+                ))}
+              </span>
+              <span className="truncate">{label}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+
       <div
         data-latex-preview={value}
         className="rounded-xl border border-border/70 bg-white px-3 py-2.5 font-mono text-[12px] leading-[1.6] dark:bg-[#111113]"
@@ -537,45 +569,6 @@ export function EditorColorSchemePicker({
             <span className={palette.comment}>{"  % norm"}</span>
           </span>
         </div>
-      </div>
-
-      <div
-        role="radiogroup"
-        aria-label="Editor color scheme"
-        className="scheme-pill-grid mt-2.5 grid grid-cols-5 gap-1.5"
-      >
-        {schemes.map(({ scheme, label, palette: swatch }) => (
-          <label
-            key={scheme}
-            className="scheme-pill-option relative flex min-w-0 cursor-pointer"
-          >
-            <input
-              className="peer sr-only"
-              type="radio"
-              name={name}
-              value={scheme}
-              checked={value === scheme}
-              onChange={() => onChange(scheme)}
-            />
-            <span className="scheme-pill flex h-7 w-full min-w-0 items-center justify-center gap-1.5 rounded-lg border border-border/65 bg-background/75 px-1.5 text-muted-foreground text-xs transition-colors hover:border-foreground/25 hover:text-foreground peer-checked:border-foreground/80 peer-checked:bg-background peer-checked:font-medium peer-checked:text-foreground peer-checked:shadow-xs dark:bg-white/[0.03] dark:peer-checked:border-foreground/75 dark:peer-checked:bg-white/[0.09]">
-              <span
-                aria-hidden="true"
-                className="flex shrink-0 items-center gap-[1.5px]"
-              >
-                {(["keyword", "macro", "string"] as const).map((token) => (
-                  <span
-                    key={token}
-                    className={cn(
-                      "h-[10px] w-[2.5px] rounded-[1px] bg-current",
-                      swatch[token],
-                    )}
-                  />
-                ))}
-              </span>
-              <span className="truncate">{label}</span>
-            </span>
-          </label>
-        ))}
       </div>
     </div>
   );

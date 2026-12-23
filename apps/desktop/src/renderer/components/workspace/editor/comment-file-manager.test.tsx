@@ -71,6 +71,93 @@ it("renders the supplied snapshot without separately loading disconnected groups
   }
 });
 
+it("moves focus and selection together within each comment tablist", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const render = (disabled: boolean) =>
+    act(async () =>
+      root.render(
+        <CommentFileManager
+          root="/manager-tabs"
+          files={{}}
+          groups={{
+            "gone.tex": [
+              { id: "gone", from: 0, to: 1, line: 1, text: "Feedback" },
+            ],
+          }}
+          disabled={disabled}
+        />,
+      ),
+    );
+  const tabs = (label: string) =>
+    Array.from(
+      host.querySelectorAll<HTMLButtonElement>(
+        `[role="tablist"][aria-label="${label}"] [role="tab"]`,
+      ),
+    );
+  const move = async (
+    buttons: HTMLButtonElement[],
+    key: string,
+    index: number,
+  ) => {
+    await act(async () => {
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(buttons[index]);
+    expect(buttons.filter((button) => button.tabIndex === 0)).toEqual([
+      buttons[index],
+    ]);
+    expect(
+      buttons.filter(
+        (button) => button.getAttribute("aria-selected") === "true",
+      ),
+    ).toEqual([buttons[index]]);
+  };
+  try {
+    await render(false);
+    const filters = tabs("File connection status");
+    expect(filters.map((tab) => tab.textContent)).toEqual([
+      "All (1)",
+      "Connected (0)",
+      "Disconnected (1)",
+    ]);
+    filters[0].focus();
+    await move(filters, "ArrowLeft", 2);
+    await move(filters, "ArrowRight", 0);
+    await move(filters, "End", 2);
+    await act(async () =>
+      host
+        .querySelector<HTMLInputElement>(
+          '[aria-label="Select disconnected file gone.tex"]',
+        )!
+        .click(),
+    );
+    const authors = tabs("Comments to clear");
+    expect(authors.map((tab) => tab.textContent)).toEqual([
+      "All (1)",
+      "Agent (0)",
+      "Human (1)",
+    ]);
+    authors[0].focus();
+    await move(authors, "ArrowRight", 1);
+    await move(authors, "End", 2);
+    await move(authors, "Home", 0);
+    filters[2].focus();
+    await move(filters, "End", 2);
+    expect(tabs("Comments to clear")).toHaveLength(3);
+    await move(filters, "Home", 0);
+    expect(tabs("Comments to clear")).toHaveLength(0);
+    await render(true);
+    expect(filters.every((button) => button.disabled)).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
 it.each([
   false,
   true,

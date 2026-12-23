@@ -84,20 +84,24 @@ for (const theme of ["modern", "classic"]) {
         `test-results/focus-buttons-${theme}-${appearance}.png`,
       );
 
-      // Pointer focus colors the existing input border without a wide halo.
       const input = page.getByRole("textbox", { name: "Project name" });
+      const expectSingleBorder = async () => {
+        await expect(input).toBeFocused();
+        await expect(input).toHaveCSS("outline-style", "none");
+        await expect(input).toHaveCSS(
+          "border-color",
+          await input.evaluate((el) => getComputedStyle(el).color),
+        );
+        expect(
+          await input.evaluate((el) =>
+            getComputedStyle(el).getPropertyValue("--tw-ring-shadow").trim(),
+          ),
+        ).toBe("0 0 #0000");
+      };
       await input.click();
-      await expect(input).toBeFocused();
-      await expect(input).toHaveCSS("outline-style", "none");
-      await expect(input).toHaveCSS(
-        "border-color",
-        await input.evaluate((el) => getComputedStyle(el).color),
-      );
-      expect(
-        await input.evaluate((el) =>
-          getComputedStyle(el).getPropertyValue("--tw-ring-shadow").trim(),
-        ),
-      ).toBe("0 0 #0000");
+      await expectSingleBorder();
+      await input.press("a");
+      await expectSingleBorder();
       await saveEvidence(
         page,
         `test-results/focus-input-pointer-${theme}-${appearance}.png`,
@@ -105,14 +109,9 @@ for (const theme of ["modern", "classic"]) {
       await page.keyboard.press("Shift+Tab");
       await expect(select).toBeFocused();
       await expect(select).toHaveCSS("outline-style", "solid");
-      const keyboardOutlineWidth = await select.evaluate(
-        (el) => getComputedStyle(el).outlineWidth,
-      );
+      await expect(select).toHaveCSS("outline-offset", "-3px");
       await page.keyboard.press("Tab");
-      await expect(input).toBeFocused();
-      await expect(input).toHaveCSS("outline-style", "solid");
-      await expect(input).toHaveCSS("outline-width", keyboardOutlineWidth);
-      await expect(input).toHaveCSS("outline-offset", "-3px");
+      await expectSingleBorder();
       await saveEvidence(
         page,
         `test-results/focus-input-keyboard-${theme}-${appearance}.png`,

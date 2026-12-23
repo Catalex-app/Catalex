@@ -80,9 +80,6 @@ import {
   PencilIcon,
   UploadIcon,
   RefreshCwIcon,
-  SunIcon,
-  MoonIcon,
-  MonitorIcon,
   PaletteIcon,
   ChevronRightIcon,
   ChevronDownIcon,
@@ -134,8 +131,11 @@ import {
 } from "@/components/ui/popover";
 import { PopupHeader, PopupSeparator } from "@/components/ui/popup-surface";
 import {
+  SolarizeSlider,
+  THEME_OPTIONS,
+} from "@/components/settings/appearance-pickers";
+import {
   SettingsDropdown,
-  SolarizeDropdown,
   EDITOR_COLOR_SCHEME_OPTIONS,
   UI_THEME_OPTIONS,
   setWorkspaceModeTheme,
@@ -215,10 +215,8 @@ export function SidebarUtilityControls({
     updateStatus.state === "ready" ||
     (updateStatus.state === "downloading" && !updateStatus.quiet);
   const { theme, setTheme } = useAppTheme();
-  const ThemeIcon =
-    theme === "system" ? MonitorIcon : theme === "dark" ? MoonIcon : SunIcon;
-  const themeLabel =
-    theme === "system" ? "Auto" : theme === "dark" ? "Dark" : "Light";
+  const { icon: ThemeIcon, label: themeLabel } =
+    THEME_OPTIONS.find((option) => option.value === theme) ?? THEME_OPTIONS[1];
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const modeTheme = useSettingsStore((state) =>
     mode ? state.modeThemes[mode] : undefined,
@@ -305,7 +303,7 @@ export function SidebarUtilityControls({
           collisionPadding={8}
           sideOffset={8}
           aria-label="Appearance"
-          className="w-64 p-1"
+          className="w-[272px] p-1"
         >
           <PopupHeader>
             <PaletteIcon className="size-3.5 text-muted-foreground" />
@@ -313,18 +311,14 @@ export function SidebarUtilityControls({
           </PopupHeader>
           <div className="px-2 pt-1 pb-2">
             <ButtonGroup aria-label="Theme" className="grid grid-cols-3 gap-1">
-              {[
-                { value: "light", label: "Light", Icon: SunIcon },
-                { value: "dark", label: "Dark", Icon: MoonIcon },
-                { value: "system", label: "Auto", Icon: MonitorIcon },
-              ].map(({ value, label, Icon }) => (
+              {THEME_OPTIONS.map(({ value, label, icon: Icon }) => (
                 <Button
                   key={value}
                   type="button"
                   variant="ghost"
                   size="sm"
                   className={cn(
-                    "h-7 gap-1.5 px-2 text-xs focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring",
+                    "h-7 gap-1.5 px-2 text-xs focus-visible:z-10",
                     theme === value
                       ? "bg-background text-foreground shadow-sm hover:bg-background"
                       : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
@@ -340,11 +334,12 @@ export function SidebarUtilityControls({
           </div>
           <PopupSeparator />
           <div className="px-2 py-1">
-            <div className="flex h-8 items-center justify-between gap-4 text-xs">
+            <div className="flex h-9 items-center justify-between gap-4 text-xs">
               <span>Solarize</span>
-              <SolarizeDropdown
+              <SolarizeSlider
+                className="w-[156px]"
                 value={solarModeLevel}
-                onValueChange={(level) => {
+                onChange={(level) => {
                   setSolarModeLevel(level);
                   broadcastSettingsChanged();
                 }}

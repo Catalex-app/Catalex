@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 
 // Ratchet for e2e/**/*.spec.ts. Lower this when removing sleeps. Never raise it.
 const maxTimeouts = 75;
+// Outside ui/ and settings/, lower this as legacy focus utilities are removed.
+const maxLegacyFocusMatches = 51;
 const maxCoreCases = 40;
 const maxReleaseCases = 120;
 const groups = ["core", "specialist", "localCanary", "support"];
@@ -99,20 +101,52 @@ function hasRawScreenshot(source) {
   return false;
 }
 
-function* browserSpecs(directory) {
+function* sourceFiles(directory, pattern) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     if (entry.name === "node_modules") continue;
     const file = path.join(directory, entry.name);
-    if (entry.isDirectory()) yield* browserSpecs(file);
-    else if (entry.isFile() && entry.name.endsWith(".spec.ts")) yield file;
+    if (entry.isDirectory()) yield* sourceFiles(file, pattern);
+    else if (entry.isFile() && pattern.test(entry.name)) yield file;
   }
+}
+
+export function checkFocusHygiene(
+  rendererDir,
+  ceiling = maxLegacyFocusMatches,
+) {
+  const errors = [];
+  let legacyMatches = 0;
+  const components = path.join(rendererDir, "components");
+  for (const file of sourceFiles(components, /\.(?:tsx?|css)$/)) {
+    if (path.basename(file).includes(".test.")) continue;
+    const relative = path.relative(components, file);
+    const strict = /^(ui|settings)[\\/]/.test(relative);
+    const pattern = strict
+      ? /ring-\[3px\]|ring-ring|outline-ring|border-ring/g
+      : /ring-\[3px\]|focus[^\s"']*?(?:ring-ring|outline-ring|border-ring)|outline-ring/g;
+    for (const [token] of readFileSync(file, "utf8").matchAll(pattern)) {
+      if (strict) {
+        errors.push(
+          `${path.relative(rendererDir, file)}: legacy focus utility ${token}`,
+        );
+      } else {
+        legacyMatches++;
+      }
+    }
+  }
+  if (legacyMatches > ceiling) {
+    errors.push(
+      `Legacy focus utilities: ${legacyMatches} (ceiling ${ceiling}). Use the shared focus styles.`,
+    );
+  }
+  return errors;
 }
 
 export function checkHygiene(e2e, ceiling = maxTimeouts) {
   const errors = [];
   checkManifest(path.join(e2e, "electron"), errors);
   let timeouts = 0;
-  for (const file of browserSpecs(e2e)) {
+  for (const file of sourceFiles(e2e, /\.spec\.ts$/)) {
     const source = readFileSync(file, "utf8");
     if (hasRawScreenshot(source)) {
       errors.push(
@@ -134,11 +168,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const errors = [
     ...checkHygiene(path.join(desktop, "e2e")),
     ...checkBrowserLimits(desktop),
+    ...checkFocusHygiene(path.join(desktop, "src", "renderer")),
   ];
   if (errors.length) {
     console.error(errors.join("\n"));
     process.exitCode = 1;
   } else {
-    console.log("Electron manifest and browser test hygiene passed.");
+    console.log("Electron manifest, browser tests, and focus hygiene passed.");
   }
 }

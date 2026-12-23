@@ -603,9 +603,10 @@ export function ExtensionsManage({
           );
         })}
       </SettingsGroup>
-      <div data-settings-row-id="sidebar-order">
-        <SettingsGroup title="Sidebar order">
-          <div className="flex justify-start pt-3 pb-3">
+      <div data-settings-row-id="sidebar-order" className="mt-4 scroll-mt-4">
+        <SettingsGroup
+          title="Sidebar order"
+          headerSlot={
             <SettingsTabBar
               id="sidebar-order"
               panelId="sidebar-order-panel"
@@ -617,62 +618,71 @@ export function ExtensionsManage({
                 setRole(next);
               }}
             />
-          </div>
+          }
+        >
           <div
             id="sidebar-order-panel"
             role="tabpanel"
             aria-labelledby={`sidebar-order-tab-${role}`}
             className="text-sm"
           >
-            <SettingsGroup title="Workspace">
+            <div className="pt-2.5 pb-1 font-medium text-[11px] text-muted-foreground/75">
+              Workspace
+            </div>
+            <div className="divide-y divide-border/45">
+              {CORE_SIDEBAR_ORDER[role].map((key) => {
+                const { title, Icon } = CORE_SIDEBAR_SECTIONS[key];
+                return (
+                  <div key={key} data-sidebar-order-core={key}>
+                    <SettingsListItem fixed title={title} icon={Icon} />
+                  </div>
+                );
+              })}
+            </div>
+            <div className="border-border/60 border-t pt-2.5 pb-1 font-medium text-[11px] text-muted-foreground/75">
+              Extensions
+            </div>
+            {!ordered.length ? (
+              <SettingsEmptyState>
+                No sidebar extensions enabled.
+              </SettingsEmptyState>
+            ) : (
               <div className="divide-y divide-border/45">
-                {CORE_SIDEBAR_ORDER[role].map((key) => {
-                  const { title, Icon } = CORE_SIDEBAR_SECTIONS[key];
-                  return (
-                    <div key={key} data-sidebar-order-core={key}>
-                      <SettingsListItem fixed title={title} icon={Icon} />
-                    </div>
-                  );
-                })}
+                {ordered.map(({ key, title, Icon }, index) => (
+                  <SettingsListItem
+                    key={key}
+                    title={title}
+                    icon={Icon}
+                    reorderPosition="end"
+                    reorder={
+                      sortable
+                        ? {
+                            index,
+                            disabled: pending,
+                            active: source >= 0,
+                            target: drag?.over === key && source !== index,
+                            start: () => setDrag({ key }),
+                            hover: () => {
+                              if (drag && drag.over !== key)
+                                setDrag({ ...drag, over: key });
+                            },
+                            leave: () => {
+                              if (drag?.over === key)
+                                setDrag({ key: drag.key });
+                            },
+                            end: () => setDrag(null),
+                            drop: () => {
+                              setDrag(null);
+                              move(source, index);
+                            },
+                            move: (to) => move(index, to),
+                          }
+                        : undefined
+                    }
+                  />
+                ))}
               </div>
-            </SettingsGroup>
-            <SettingsGroup title="Extensions">
-              {!ordered.length && (
-                <SettingsEmptyState>
-                  No sidebar extensions enabled.
-                </SettingsEmptyState>
-              )}
-              {ordered.map(({ key, title, Icon }, index) => (
-                <SettingsListItem
-                  key={key}
-                  title={title}
-                  icon={Icon}
-                  fixed={!sortable}
-                  reorder={
-                    sortable
-                      ? {
-                          index,
-                          active: source >= 0 && !pending,
-                          target: drag?.over === key && source !== index,
-                          start: () => {
-                            if (!pending) setDrag({ key });
-                          },
-                          hover: () => {
-                            if (drag && drag.over !== key)
-                              setDrag({ ...drag, over: key });
-                          },
-                          end: () => setDrag(null),
-                          drop: () => {
-                            setDrag(null);
-                            move(source, index);
-                          },
-                          move: (to) => move(index, to),
-                        }
-                      : undefined
-                  }
-                />
-              ))}
-            </SettingsGroup>
+            )}
           </div>
         </SettingsGroup>
       </div>

@@ -1,5 +1,11 @@
 import { PRODUCT_NAME } from "../../../branding";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import {
   HISTORY_CLEAR_DESCRIPTION,
   HISTORY_CLEAR_WARNING,
@@ -92,9 +98,17 @@ const ACTIONS: Record<
   },
 };
 
-export function StorageSettings() {
+export function StorageSettings({
+  requestedProject,
+  onRequestedProjectHandled,
+}: {
+  requestedProject: string | null;
+  onRequestedProjectHandled: () => void;
+}) {
   const [inventory, setInventory] = useState<StorageInventory | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const calculating = loading && !inventory;
+  const unavailable = !loading && !inventory;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const recentProjects = useProjectStore((state) => state.recentProjects);
@@ -125,29 +139,33 @@ export function StorageSettings() {
       onBlur: () => setFocusedCategory(null),
     };
   }
-  const [expanded, setExpanded] = useState<string | null>(() =>
-    new URLSearchParams(window.location.search).get("project"),
-  );
-  // A project opened from elsewhere is shown expanded and scrolled into view.
-  const [focusProject, setFocusProject] = useState(expanded);
+  const [expanded, setExpanded] = useState(requestedProject);
+  const expandedRow = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const stop = listen<string>("settings-storage-project", ({ payload }) => {
-      setFilter("All");
-      setQuery("");
-      setExpanded(payload);
-      setFocusProject(payload);
-    });
-    return () => void stop.then((unlisten) => unlisten());
-  }, []);
+    if (!requestedProject) return;
+    setFilter("All");
+    setQuery("");
+    setExpanded(requestedProject);
+  }, [requestedProject]);
   useEffect(() => {
-    if (!focusProject || !inventory) return;
-    document
-      .querySelector(
-        `[data-testid="stored-project-${CSS.escape(focusProject)}"]`,
-      )
-      ?.scrollIntoView({ block: "nearest" });
-    setFocusProject(null);
-  }, [focusProject, inventory]);
+    if (
+      !requestedProject ||
+      !inventory ||
+      expanded !== requestedProject ||
+      filter !== "All" ||
+      query
+    )
+      return;
+    expandedRow.current?.scrollIntoView({ block: "nearest" });
+    onRequestedProjectHandled();
+  }, [
+    requestedProject,
+    inventory,
+    expanded,
+    filter,
+    query,
+    onRequestedProjectHandled,
+  ]);
   const [confirmation, setConfirmation] = useState<{
     project?: StoredProject;
     action: StorageAction | "browser";
@@ -171,14 +189,16 @@ export function StorageSettings() {
       if (request === generation.current) setLoading(false);
     }
   }, [recentProjects]);
+  const refreshIfAvailable = useEffectEvent(() => {
+    if (!unavailable) void refresh();
+  });
   useEffect(() => {
     void refresh();
-    const onFocus = () => void refresh();
-    window.addEventListener("focus", onFocus);
-    const stop = listen("project-ownership-changed", onFocus);
+    window.addEventListener("focus", refreshIfAvailable);
+    const stop = listen("project-ownership-changed", refreshIfAvailable);
     return () => {
       generation.current++;
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", refreshIfAvailable);
       void stop.then((unlisten) => unlisten());
     };
   }, [refresh]);
@@ -255,7 +275,7 @@ export function StorageSettings() {
   return (
     <section aria-label="Storage settings">
       <SettingsGroup
-        title="Storage usage"
+        title="App storage"
         titleAction={
           <div className="flex items-center gap-0.5">
             <SettingsIconAction
@@ -278,7 +298,7 @@ export function StorageSettings() {
           </div>
         }
       >
-        <div className="pt-3 pb-1">
+        <div className="py-3">
           <div className="flex h-6 items-center justify-between">
             <span className="text-muted-foreground text-xs">Total used</span>
             {inventory ? (
@@ -287,7 +307,7 @@ export function StorageSettings() {
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-muted-foreground text-xs">
-                {error && !loading ? (
+                {unavailable ? (
                   "Unavailable"
                 ) : (
                   <>
@@ -324,7 +344,12 @@ export function StorageSettings() {
                   ),
               )
             ) : (
-              <span className="h-full w-full animate-pulse rounded-full bg-foreground/12" />
+              <span
+                className={cn(
+                  "h-full w-full rounded-full bg-foreground/12",
+                  calculating && "animate-pulse",
+                )}
+              />
             )}
           </div>
           <div className="divide-y divide-border/45">
@@ -373,7 +398,10 @@ export function StorageSettings() {
                   ) : (
                     <span
                       aria-hidden="true"
-                      className="h-3.5 w-14 animate-pulse rounded bg-muted"
+                      className={cn(
+                        "h-3.5 w-14 rounded bg-muted",
+                        calculating && "animate-pulse",
+                      )}
                     />
                   )}
                 </SettingsRow>
@@ -382,295 +410,301 @@ export function StorageSettings() {
           </div>
         </div>
       </SettingsGroup>
-      <SettingsGroup
-        title="Stored projects"
-        titleAction={
-          <div className="flex h-7 items-center gap-1">
-            {searchOpen && (
-              <SettingsInput
-                inputRef={searchInput}
-                aria-label="Find stored projects"
-                placeholder="Name or path…"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    closeSearch();
-                  }
-                }}
-                className="motion-safe:fade-in motion-safe:slide-in-from-right-2 h-7 w-44 max-w-[40vw] motion-safe:animate-in"
-                inputClassName="font-normal text-xs"
-              />
-            )}
-            <SettingsIconAction
-              ref={searchTrigger}
-              title={
-                searchOpen ? "Close project search" : "Search stored projects"
-              }
-              aria-expanded={searchOpen}
-              onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
-            >
-              {searchOpen ? <XIcon /> : <SearchIcon />}
-            </SettingsIconAction>
-          </div>
-        }
-      >
-        <div
-          data-settings-row-id="storage-projects"
-          className="flex justify-start py-2.5"
-        >
-          <ButtonGroup
-            aria-label="Filter stored projects"
-            className="w-fit"
-            selection={{
-              compactLabel: "Filter",
-              value: filter,
-              onValueChange: setFilter,
-              options: ["All", "Active", "Inactive", "Unavailable"].map(
-                (value) => ({ label: value, value }),
-              ),
-            }}
-          />
-        </div>
-        {notice && (
-          <SettingsNotice tone="success">
-            <span role="status">{notice}</span>
-          </SettingsNotice>
-        )}
-        {error && !confirmation && (
-          <SettingsNotice tone="error">
-            <span role="alert">{error}</span>
-          </SettingsNotice>
-        )}
-        {!inventory && (!error || loading) && (
-          <div aria-hidden="true">
-            {[0, 1, 2].map((index) => (
-              <div
-                key={index}
-                className="flex h-[58px] items-center gap-2 border-border/45 border-t"
-              >
-                <div className="min-w-0 flex-1 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <span className="h-3.5 w-36 animate-pulse rounded bg-muted" />
-                    <span className="h-4 w-12 animate-pulse rounded bg-muted/80" />
-                  </div>
-                  <span className="block h-3 w-44 max-w-full animate-pulse rounded bg-muted/75" />
-                </div>
-                <span className="h-3.5 w-14 animate-pulse rounded bg-muted" />
-                <span className="size-7 animate-pulse rounded-md bg-muted/70" />
-                <span className="size-7 animate-pulse rounded-md bg-muted/70" />
-              </div>
-            ))}
-          </div>
-        )}
-        {inventory && projects.length === 0 && (
-          <SettingsEmptyState>
-            {query || filter !== "All"
-              ? "No matching projects."
-              : "No stored projects yet."}
-          </SettingsEmptyState>
-        )}
-        {projects.map((project) => {
-          const isExpanded = expanded === project.id;
-          const disabled = busy || project.isOpen;
-          const budgetOptions = [
-            ...new Set(
-              [100, 250, 500, 1024]
-                .map((size) => size * 1024 ** 2)
-                .concat(project.historyLimitBytes),
-            ),
-          ].sort((a, b) => a - b);
-          return (
-            <div key={project.id} data-testid={`stored-project-${project.id}`}>
-              <div className="flex h-[58px] items-center gap-1.5 border-border/45 border-t">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-sm">
-                    <span
-                      className="truncate font-normal text-foreground"
-                      title={project.name}
-                    >
-                      {project.name}
-                    </span>
-                    <Badge variant="outline" className={BADGE_CLASS}>
-                      {project.role === "reviewer" ? "Reviewer" : "Author"}
-                    </Badge>
-                    {project.isOpen ? (
-                      <Badge
-                        variant="secondary"
-                        className="h-[18px] shrink-0 bg-muted px-1.5 font-normal text-[11px] text-foreground/80"
-                      >
-                        Open
-                      </Badge>
-                    ) : !project.sourceAvailable ? (
-                      <Badge variant="outline" className={BADGE_CLASS}>
-                        Folder unavailable
-                      </Badge>
-                    ) : project.duplicate ? (
-                      <Hint content="An earlier project for this folder and role is the one that opens.">
-                        <Badge variant="outline" className={BADGE_CLASS}>
-                          Duplicate
-                        </Badge>
-                      </Hint>
-                    ) : null}
-                  </div>
-                  <Hint content={project.paths[0]}>
-                    <div className="mt-0.5 truncate font-mono text-muted-foreground text-xs">
-                      {project.paths[0] ?? "Source folder unknown"}
-                    </div>
-                  </Hint>
-                </div>
-                <Button
-                  variant="ghost"
-                  className="h-7 shrink-0 gap-1.5 rounded-md px-1.5 font-normal"
-                  aria-label={`Storage details for ${project.name}`}
-                  aria-expanded={isExpanded}
-                  aria-controls={`storage-details-${project.id}`}
-                  onClick={() => setExpanded(isExpanded ? null : project.id)}
-                >
-                  <span className="min-w-[8.5ch] whitespace-nowrap text-right font-mono text-xs tabular-nums">
-                    {formatStorageBytes(project.totalBytes)}
-                  </span>
-                  <ChevronDownIcon
-                    className={`size-3.5 transition-transform ${isExpanded ? "rotate-180" : ""}`}
-                  />
-                </Button>
-                <SettingsIconAction
-                  title="Show stored files"
-                  onClick={() =>
-                    void invoke("desktop:storage:reveal", {
-                      projectId: project.id,
-                    }).catch((cause) => setError(String(cause)))
-                  }
-                >
-                  <FolderOpenIcon />
-                </SettingsIconAction>
-                <SettingsIconAction
-                  title="Remove stored data"
-                  aria-label="Remove stored data…"
-                  className="hover:text-destructive"
-                  disabled={disabled}
-                  onClick={() => {
-                    setError(null);
-                    setConfirmation({ project, action: "all" });
-                  }}
-                >
-                  <Trash2Icon />
-                </SettingsIconAction>
-              </div>
-              {isExpanded && (
-                <div
-                  id={`storage-details-${project.id}`}
-                  className="border-border/35 border-t pb-2 pl-2.5"
-                >
-                  <SettingsRow
-                    title="History budget"
-                    className="pb-1.5"
-                    help="The budget applies to this project's history. The latest 50 checkpoints and labeled versions are retained, so usage can exceed it."
-                    status={
-                      <span className="whitespace-nowrap font-mono tabular-nums">
-                        {formatStorageBytes(project.historyBytes)} used
-                      </span>
+      <div data-settings-row-id="storage-projects" className="mt-4 scroll-mt-4">
+        <SettingsGroup
+          title="Stored projects"
+          titleAction={
+            <div className="flex h-7 items-center gap-1">
+              {searchOpen && (
+                <SettingsInput
+                  inputRef={searchInput}
+                  aria-label="Find stored projects"
+                  placeholder="Name or path…"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      closeSearch();
                     }
-                    secondary={
-                      !disabled &&
-                      project.historyBytes > 0 && (
-                        <SettingsUtility
-                          className="px-1.5"
-                          aria-label="Clear history"
-                          onClick={() => {
-                            setError(null);
-                            setConfirmation({ project, action: "history" });
-                          }}
+                  }}
+                  className="motion-safe:fade-in motion-safe:slide-in-from-right-2 h-7 w-44 max-w-[40vw] motion-safe:animate-in"
+                  inputClassName="font-normal text-xs"
+                />
+              )}
+              <SettingsIconAction
+                ref={searchTrigger}
+                title={
+                  searchOpen ? "Close project search" : "Search stored projects"
+                }
+                aria-expanded={searchOpen}
+                onClick={() =>
+                  searchOpen ? closeSearch() : setSearchOpen(true)
+                }
+              >
+                {searchOpen ? <XIcon /> : <SearchIcon />}
+              </SettingsIconAction>
+            </div>
+          }
+          headerSlot={
+            <ButtonGroup
+              aria-label="Filter stored projects"
+              className="grid w-full grid-cols-4 gap-0.5"
+              selection={{
+                compactLabel: "Filter",
+                value: filter,
+                onValueChange: setFilter,
+                options: ["All", "Active", "Inactive", "Unavailable"].map(
+                  (value) => ({ label: value, value }),
+                ),
+              }}
+            />
+          }
+        >
+          {notice && (
+            <SettingsNotice tone="success">
+              <span role="status">{notice}</span>
+            </SettingsNotice>
+          )}
+          {error && !confirmation && (
+            <SettingsNotice tone="error">
+              <span role="alert">{error}</span>
+            </SettingsNotice>
+          )}
+          {calculating && (
+            <div aria-hidden="true">
+              {[0, 1, 2].map((index) => (
+                <div
+                  key={index}
+                  className="flex h-[58px] items-center gap-2 border-border/45 border-t first:border-t-0"
+                >
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <span className="h-3.5 w-36 animate-pulse rounded bg-muted" />
+                      <span className="h-4 w-12 animate-pulse rounded bg-muted/80" />
+                    </div>
+                    <span className="block h-3 w-44 max-w-full animate-pulse rounded bg-muted/75" />
+                  </div>
+                  <span className="h-3.5 w-14 animate-pulse rounded bg-muted" />
+                  <span className="size-7 animate-pulse rounded-md bg-muted/70" />
+                  <span className="size-7 animate-pulse rounded-md bg-muted/70" />
+                </div>
+              ))}
+            </div>
+          )}
+          {inventory && projects.length === 0 && (
+            <SettingsEmptyState>
+              {query || filter !== "All"
+                ? "No matching projects."
+                : "No stored projects yet."}
+            </SettingsEmptyState>
+          )}
+          {projects.map((project) => {
+            const isExpanded = expanded === project.id;
+            const disabled = busy || project.isOpen;
+            const budgetOptions = [
+              ...new Set(
+                [100, 250, 500, 1024]
+                  .map((size) => size * 1024 ** 2)
+                  .concat(project.historyLimitBytes),
+              ),
+            ].sort((a, b) => a - b);
+            return (
+              <div
+                key={project.id}
+                ref={isExpanded ? expandedRow : null}
+                data-testid={`stored-project-${project.id}`}
+                className="border-border/45 border-t first:border-t-0"
+              >
+                <div className="flex h-[58px] items-center gap-1.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 text-sm">
+                      <span
+                        className="truncate font-normal text-foreground"
+                        title={project.name}
+                      >
+                        {project.name}
+                      </span>
+                      <Badge variant="outline" className={BADGE_CLASS}>
+                        {project.role === "reviewer" ? "Reviewer" : "Author"}
+                      </Badge>
+                      {project.isOpen ? (
+                        <Badge
+                          variant="secondary"
+                          className="h-[18px] shrink-0 bg-muted px-1.5 font-normal text-[11px] text-foreground/80"
                         >
-                          Clear
-                        </SettingsUtility>
-                      )
+                          Open
+                        </Badge>
+                      ) : !project.sourceAvailable ? (
+                        <Badge variant="outline" className={BADGE_CLASS}>
+                          Folder unavailable
+                        </Badge>
+                      ) : project.duplicate ? (
+                        <Hint content="An earlier project for this folder and role is the one that opens.">
+                          <Badge variant="outline" className={BADGE_CLASS}>
+                            Duplicate
+                          </Badge>
+                        </Hint>
+                      ) : null}
+                    </div>
+                    <Hint content={project.paths[0]}>
+                      <div className="mt-0.5 truncate font-mono text-muted-foreground text-xs">
+                        {project.paths[0] ?? "Source folder unknown"}
+                      </div>
+                    </Hint>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    className="h-7 shrink-0 gap-1.5 rounded-md px-1.5 font-normal"
+                    aria-label={`Storage details for ${project.name}`}
+                    aria-expanded={isExpanded}
+                    aria-controls={`storage-details-${project.id}`}
+                    onClick={() => setExpanded(isExpanded ? null : project.id)}
+                  >
+                    <span className="min-w-[8.5ch] whitespace-nowrap text-right font-mono text-xs tabular-nums">
+                      {formatStorageBytes(project.totalBytes)}
+                    </span>
+                    <ChevronDownIcon
+                      className={`size-3.5 transition-transform ${isExpanded ? "rotate-180" : ""}`}
+                    />
+                  </Button>
+                  <SettingsIconAction
+                    title="Show stored files"
+                    onClick={() =>
+                      void invoke("desktop:storage:reveal", {
+                        projectId: project.id,
+                      }).catch((cause) => setError(String(cause)))
                     }
                   >
-                    <SettingsDropdown
-                      technical
-                      ariaLabel={`History budget for ${project.name}`}
-                      options={budgetOptions.map((bytes) => ({
-                        value: String(bytes),
-                        label: formatStorageBytes(bytes),
-                      }))}
-                      value={String(project.historyLimitBytes)}
-                      disabled={disabled}
-                      onChange={(value) =>
-                        void action(
-                          "desktop:storage:limit",
-                          { projectId: project.id, bytes: Number(value) },
-                          "History budget saved. Cleanup runs on the next snapshot.",
+                    <FolderOpenIcon />
+                  </SettingsIconAction>
+                  <SettingsIconAction
+                    title="Remove stored data"
+                    aria-label="Remove stored data…"
+                    className="hover:text-destructive"
+                    disabled={disabled}
+                    onClick={() => {
+                      setError(null);
+                      setConfirmation({ project, action: "all" });
+                    }}
+                  >
+                    <Trash2Icon />
+                  </SettingsIconAction>
+                </div>
+                {isExpanded && (
+                  <div
+                    id={`storage-details-${project.id}`}
+                    className="border-border/35 border-t pb-2 pl-2.5"
+                  >
+                    <SettingsRow
+                      title="History budget"
+                      className="pb-1.5"
+                      help="The budget applies to this project's history. The latest 50 checkpoints and labeled versions are retained, so usage can exceed it."
+                      status={
+                        <span className="whitespace-nowrap font-mono tabular-nums">
+                          {formatStorageBytes(project.historyBytes)} used
+                        </span>
+                      }
+                      secondary={
+                        !disabled &&
+                        project.historyBytes > 0 && (
+                          <SettingsUtility
+                            className="px-1.5"
+                            aria-label="Clear history"
+                            onClick={() => {
+                              setError(null);
+                              setConfirmation({ project, action: "history" });
+                            }}
+                          >
+                            Clear
+                          </SettingsUtility>
                         )
                       }
-                    />
-                  </SettingsRow>
-                  <div className="pb-3">
-                    <Progress
-                      aria-label={`History storage for ${project.name}`}
-                      value={Math.min(
-                        100,
-                        Math.max(
-                          0,
-                          (project.historyBytes /
-                            Math.max(1, project.historyLimitBytes)) *
-                            100,
-                        ),
-                      )}
-                      aria-valuetext={`${formatStorageBytes(project.historyBytes)} used of ${formatStorageBytes(project.historyLimitBytes)} budget`}
-                      className="h-1.5 bg-muted [&_[data-slot=progress-indicator]]:bg-[#5b8def] dark:[&_[data-slot=progress-indicator]]:bg-[#60a5fa]"
-                    />
-                    {project.historyBytes > project.historyLimitBytes && (
-                      <p className="pt-1 text-right text-muted-foreground text-xs">
-                        {formatStorageBytes(
-                          project.historyBytes - project.historyLimitBytes,
-                        )}{" "}
-                        over budget
-                      </p>
-                    )}
-                  </div>
-
-                  {(
-                    [
-                      ["agent", "Agent data", project.agentBytes],
-                      ["cache", "Cache", project.cacheBytes],
-                    ] as const
-                  ).map(([key, label, bytes]) => (
-                    <SettingsRow
-                      title={label}
-                      key={key}
-                      contentClassName="gap-1.5"
                     >
-                      {bytes > 0 && (
-                        <SettingsUtility
-                          className="px-1.5"
-                          aria-label={ACTIONS[key].label}
-                          disabled={disabled}
-                          onClick={() => {
-                            setError(null);
-                            setConfirmation({ project, action: key });
-                          }}
-                        >
-                          Clear
-                        </SettingsUtility>
+                      <SettingsDropdown
+                        technical
+                        ariaLabel={`History budget for ${project.name}`}
+                        options={budgetOptions.map((bytes) => ({
+                          value: String(bytes),
+                          label: formatStorageBytes(bytes),
+                        }))}
+                        value={String(project.historyLimitBytes)}
+                        disabled={disabled}
+                        onChange={(value) =>
+                          void action(
+                            "desktop:storage:limit",
+                            { projectId: project.id, bytes: Number(value) },
+                            "History budget saved. Cleanup runs on the next snapshot.",
+                          )
+                        }
+                      />
+                    </SettingsRow>
+                    <div className="pb-3">
+                      <Progress
+                        aria-label={`History storage for ${project.name}`}
+                        value={Math.min(
+                          100,
+                          Math.max(
+                            0,
+                            (project.historyBytes /
+                              Math.max(1, project.historyLimitBytes)) *
+                              100,
+                          ),
+                        )}
+                        aria-valuetext={`${formatStorageBytes(project.historyBytes)} used of ${formatStorageBytes(project.historyLimitBytes)} budget`}
+                        className="h-1.5 bg-muted [&_[data-slot=progress-indicator]]:bg-[#5b8def] dark:[&_[data-slot=progress-indicator]]:bg-[#60a5fa]"
+                      />
+                      {project.historyBytes > project.historyLimitBytes && (
+                        <p className="pt-1 text-right text-muted-foreground text-xs">
+                          {formatStorageBytes(
+                            project.historyBytes - project.historyLimitBytes,
+                          )}{" "}
+                          over budget
+                        </p>
                       )}
+                    </div>
+
+                    {(
+                      [
+                        ["agent", "Agent data", project.agentBytes],
+                        ["cache", "Cache", project.cacheBytes],
+                      ] as const
+                    ).map(([key, label, bytes]) => (
+                      <SettingsRow
+                        title={label}
+                        key={key}
+                        contentClassName="gap-1.5"
+                      >
+                        {bytes > 0 && (
+                          <SettingsUtility
+                            className="px-1.5"
+                            aria-label={ACTIONS[key].label}
+                            disabled={disabled}
+                            onClick={() => {
+                              setError(null);
+                              setConfirmation({ project, action: key });
+                            }}
+                          >
+                            Clear
+                          </SettingsUtility>
+                        )}
+                        <span className={SIZE_CLASS}>
+                          {formatStorageBytes(bytes)}
+                        </span>
+                      </SettingsRow>
+                    ))}
+                    <SettingsRow title="Other project data">
                       <span className={SIZE_CLASS}>
-                        {formatStorageBytes(bytes)}
+                        {formatStorageBytes(project.otherBytes)}
                       </span>
                     </SettingsRow>
-                  ))}
-                  <SettingsRow title="Other project data">
-                    <span className={SIZE_CLASS}>
-                      {formatStorageBytes(project.otherBytes)}
-                    </span>
-                  </SettingsRow>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </SettingsGroup>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </SettingsGroup>
+      </div>
       <Dialog
         open={!!confirmation}
         onOpenChange={(open) => {

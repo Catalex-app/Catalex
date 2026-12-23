@@ -16,7 +16,11 @@ import manifest from "../apps/desktop/e2e/electron/manifest.json" with {
   type: "json",
 };
 import desktop from "../apps/desktop/package.json" with { type: "json" };
-import { checkBrowserLimits, checkHygiene } from "./test-hygiene.mjs";
+import {
+  checkBrowserLimits,
+  checkFocusHygiene,
+  checkHygiene,
+} from "./test-hygiene.mjs";
 
 function fixture(t, overrides = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "catalex-hygiene-"));
@@ -108,6 +112,66 @@ test("standalone path captures must use saveEvidence, buffer checks may use scre
     writeFileSync(spec, code);
     assert.match(checkHygiene(dir).join(), /page.spec.ts.*saveEvidence/);
   }
+});
+
+test("UI and Settings reject every legacy focus token even below the ceiling", (t) => {
+  const dir = fixture(t);
+  for (const area of ["ui", "settings"]) {
+    const folder = path.join(dir, "components", area, "nested");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      path.join(folder, "input.tsx"),
+      '"focus:ring-[3px] peer-focus-visible:ring-ring/50 focus-within:border-ring"',
+    );
+    writeFileSync(
+      path.join(folder, "trigger.css"),
+      ".button { @apply outline-ring }",
+    );
+    writeFileSync(
+      path.join(folder, "input.test.tsx"),
+      '"focus-visible:ring-ring"',
+    );
+  }
+  const errors = checkFocusHygiene(dir);
+  assert.equal(errors.length, 8);
+  for (const area of ["ui", "settings"]) {
+    for (const token of [
+      "ring-[3px]",
+      "ring-ring",
+      "border-ring",
+      "outline-ring",
+    ]) {
+      const file = token === "outline-ring" ? "trigger.css" : "input.tsx";
+      assert.ok(
+        errors.some(
+          (error) =>
+            error.includes(path.join(area, "nested", file)) &&
+            error.includes(token),
+        ),
+      );
+    }
+  }
+});
+
+test("the focus ceiling counts occurrences outside shared controls and ignores tests", (t) => {
+  const dir = fixture(t);
+  const folder = path.join(dir, "components", "workspace");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    path.join(folder, "styles.ts"),
+    '"focus-visible:ring-ring/50 focus-within:border-ring peer-focus-visible:outline-ring"',
+  );
+  writeFileSync(
+    path.join(folder, "row.tsx"),
+    '"ring-[3px] focus:border-foreground hover:bg-muted"',
+  );
+  writeFileSync(path.join(folder, "row.css"), ".row { @apply outline-ring }");
+  writeFileSync(
+    path.join(folder, "styles.test.ts"),
+    '"focus-visible:ring-ring"',
+  );
+  assert.deepEqual(checkFocusHygiene(dir, 5), []);
+  assert.match(checkFocusHygiene(dir, 4).join(), /5 .*ceiling 4/);
 });
 
 test("the sleep ceiling covers all occurrences across specs", (t) => {

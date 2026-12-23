@@ -4,7 +4,7 @@ import {
   updatePromptLibrary,
 } from "@/stores/prompt-library-store";
 import type { PromptMode } from "../../../prompt-library";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type LucideIcon,
   PencilIcon,
@@ -57,13 +57,29 @@ export function PromptLibrarySettings({ mode }: { mode: PromptMode }) {
     void updatePromptLibrary(mode, { id: prompt.id, enabled: prompt.enabled });
   const remove = useSettingsStore((state) => state.deleteLibraryPrompt);
   const [drag, setDrag] = useState<{ id: string; over?: string } | null>(null);
+  const movingRef = useRef(false);
+  const [moving, setMoving] = useState(false);
   async function move(from: number, to: number) {
-    if (from < 0 || to < 0 || to >= prompts.length || from === to) return;
+    if (
+      movingRef.current ||
+      from < 0 ||
+      to < 0 ||
+      to >= prompts.length ||
+      from === to
+    )
+      return;
     const id = prompts[from].id;
     // The catalog persists one adjacent move at a time.
     const direction = to < from ? -1 : 1;
-    for (let index = from; index !== to; index += direction) {
-      await updatePromptLibrary(mode, { id, direction });
+    movingRef.current = true;
+    setMoving(true);
+    try {
+      for (let index = from; index !== to; index += direction) {
+        if (!(await updatePromptLibrary(mode, { id, direction }))) break;
+      }
+    } finally {
+      movingRef.current = false;
+      setMoving(false);
     }
   }
   const [draft, setDraft] = useState<LibraryPrompt | null>(null);
@@ -114,7 +130,10 @@ export function PromptLibrarySettings({ mode }: { mode: PromptMode }) {
   );
 
   return (
-    <div data-settings-row-id="agent-prompt-library" className="scroll-mt-4">
+    <div
+      data-settings-row-id="agent-prompt-library"
+      className="mt-4 scroll-mt-4"
+    >
       <SettingsGroup
         title="Prompt library"
         titleAction={
@@ -170,12 +189,16 @@ export function PromptLibrarySettings({ mode }: { mode: PromptMode }) {
                 }}
                 reorder={{
                   index,
+                  disabled: moving,
                   active: !!drag,
                   target: drag?.over === prompt.id && drag.id !== prompt.id,
                   start: () => setDrag({ id: prompt.id }),
                   hover: () => {
                     if (drag && drag.over !== prompt.id)
                       setDrag({ ...drag, over: prompt.id });
+                  },
+                  leave: () => {
+                    if (drag?.over === prompt.id) setDrag({ id: drag.id });
                   },
                   end: () => setDrag(null),
                   drop: () => {

@@ -1,3 +1,21 @@
+const textInputTypes = new Set([
+  "text",
+  "search",
+  "url",
+  "tel",
+  "email",
+  "password",
+  "number",
+]);
+
+function isTextField(target: EventTarget | null) {
+  return (
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLElement && target.isContentEditable) ||
+    (target instanceof HTMLInputElement && textInputTypes.has(target.type))
+  );
+}
+
 /** Track input intent without changing focus ownership or tab order. */
 export function installFocusModality() {
   const root = document.documentElement;
@@ -6,6 +24,13 @@ export function installFocusModality() {
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing)
+      return;
+    // Editing a pointer-focused field isn't keyboard navigation.
+    if (
+      event.key !== "Tab" &&
+      event.key !== "Escape" &&
+      isTextField(event.target)
+    )
       return;
     root.dataset.inputModality = "keyboard";
   };

@@ -80,7 +80,7 @@ function DialogContent({
             {showCloseButton && (
               <DialogPrimitive.Close
                 data-slot="dialog-close"
-                className="absolute top-4 right-4 flex size-8 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground transition-colors hover:text-foreground focus:outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none dark:bg-muted [&_svg]:pointer-events-none [&_svg]:shrink-0"
+                className="absolute top-4 right-4 flex size-8 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground transition-colors hover:text-foreground disabled:pointer-events-none dark:bg-muted [&_svg]:pointer-events-none [&_svg]:shrink-0"
               >
                 <XIcon className="size-4" />
                 <span className="sr-only">Close</span>
@@ -134,7 +134,7 @@ function DialogIconHeader({
                 type="button"
                 aria-label="Close"
                 disabled={closeDisabled}
-                className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 dark:bg-muted"
+                className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50 dark:bg-muted"
               >
                 <XIcon className="size-4" />
               </button>
