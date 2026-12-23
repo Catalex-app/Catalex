@@ -7,25 +7,27 @@ import {
 } from "@/lib/history-confirmation";
 import {
   ChevronDownIcon,
-  CircleHelpIcon,
+  LoaderCircleIcon,
   FolderOpenIcon,
   RefreshCwIcon,
   SearchIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import {
-  Hint,
-  Tooltip,
-  TooltipTrigger,
-  TooltipContent,
-} from "@/components/ui/tooltip";
+import { Hint } from "@/components/ui/tooltip";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { useProjectStore } from "@/stores/project-store";
 import { Progress } from "@/components/ui/progress";
-import { Input } from "@/components/ui/input";
+import { SettingsDropdown } from "./settings-dropdown";
+import {
+  SettingsEmptyState,
+  SettingsIconAction,
+  SettingsInput,
+  SettingsNotice,
+  SettingsUtility,
+} from "./settings-primitives";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -35,12 +37,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-} from "@/components/ui/select";
 import { invoke } from "@/lib/desktop/core";
 import { listen } from "@/lib/desktop/event";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
@@ -56,7 +52,10 @@ export function formatStorageBytes(bytes: number) {
   if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
   return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
 }
-const CLEAR_BUTTON_CLASS = "h-6 rounded-lg px-2 font-mono text-[11px]";
+const SIZE_CLASS =
+  "min-w-[6.5ch] whitespace-nowrap text-right font-mono text-xs tabular-nums text-foreground/90";
+const BADGE_CLASS =
+  "h-[18px] shrink-0 border-border/75 bg-background/70 px-1.5 font-normal text-[11px] leading-none text-muted-foreground";
 
 const ACTIONS: Record<
   StorageAction | "browser",
@@ -115,10 +114,17 @@ export function StorageSettings() {
   const [hoveredCategory, setHoveredCategory] = useState<string | null>(null);
   const [focusedCategory, setFocusedCategory] = useState<string | null>(null);
   const activeCategory = hoveredCategory ?? focusedCategory;
-  const categoryColor = (part: { label: string; color: string }) =>
-    activeCategory && activeCategory !== part.label
-      ? "color-mix(in oklab, var(--muted-foreground) 40%, var(--background))"
-      : part.color;
+  function categoryEvents(label: string) {
+    return {
+      onPointerEnter: () => setHoveredCategory(label),
+      onPointerLeave: () => setHoveredCategory(null),
+      onFocus: () => {
+        setHoveredCategory(null);
+        setFocusedCategory(label);
+      },
+      onBlur: () => setFocusedCategory(null),
+    };
+  }
   const [expanded, setExpanded] = useState<string | null>(() =>
     new URLSearchParams(window.location.search).get("project"),
   );
@@ -220,185 +226,169 @@ export function StorageSettings() {
             .includes(query.toLowerCase())
         );
       }) ?? [];
-  const composition = inventory
-    ? [
-        {
-          label: "Stored projects",
-          bytes: inventory.projects.reduce(
-            (sum, project) => sum + project.totalBytes,
-            0,
-          ),
-          color: "oklch(0.74 0.16 16)",
-        },
-        {
-          label: "Shared app data",
-          bytes: inventory.sharedBytes,
-          color: "oklch(0.74 0.16 39)",
-        },
-        {
-          label: "Settings and local data",
-          bytes: inventory.profileBytes,
-          color: "oklch(0.74 0.16 62)",
-        },
-        {
-          label: "Browser cache",
-          bytes: inventory.browserCacheBytes,
-          color: "oklch(0.74 0.16 85)",
-        },
-      ]
-    : [];
-  let cumulativeBytes = 0;
-  const donutStops = composition.map((part) => {
-    const start = cumulativeBytes;
-    cumulativeBytes += part.bytes;
-    const total = inventory?.totalBytes || 1;
-    return `${categoryColor(part)} ${(start / total) * 100}% ${(cumulativeBytes / total) * 100}%`;
-  });
+  const composition = [
+    {
+      label: "Stored projects",
+      bytes:
+        inventory?.projects.reduce(
+          (sum, project) => sum + project.totalBytes,
+          0,
+        ) ?? 0,
+      color: "bg-[#5b8def] dark:bg-[#60a5fa]",
+    },
+    {
+      label: "Shared app data",
+      bytes: inventory?.sharedBytes ?? 0,
+      color: "bg-[#34a889] dark:bg-[#34d399]",
+    },
+    {
+      label: "Settings and local data",
+      bytes: inventory?.profileBytes ?? 0,
+      color: "bg-[#a78bfa] dark:bg-[#c4b5fd]",
+    },
+    {
+      label: "Browser cache",
+      bytes: inventory?.browserCacheBytes ?? 0,
+      color: "bg-[#d99b43] dark:bg-[#fbbf24]",
+    },
+  ];
   return (
     <section aria-label="Storage settings">
       <SettingsGroup
         title="Storage usage"
         titleAction={
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Show storage folder"
-            onClick={() =>
-              void invoke("desktop:storage:reveal").catch((cause) =>
-                setError(String(cause)),
-              )
-            }
-          >
-            <FolderOpenIcon className="size-3.5" />
-          </Button>
+          <div className="flex items-center gap-0.5">
+            <SettingsIconAction
+              title="Refresh storage"
+              disabled={loading || busy}
+              onClick={() => void refresh()}
+            >
+              <RefreshCwIcon className={cn(loading && "animate-spin")} />
+            </SettingsIconAction>
+            <SettingsIconAction
+              title="Show storage folder"
+              onClick={() =>
+                void invoke("desktop:storage:reveal").catch((cause) =>
+                  setError(String(cause)),
+                )
+              }
+            >
+              <FolderOpenIcon />
+            </SettingsIconAction>
+          </div>
         }
       >
-        <figure
-          aria-label="Storage composition"
-          className="flex items-center gap-6 py-4"
-        >
-          <div
-            className="relative size-28 shrink-0"
-            onPointerMove={(event) => {
-              const bounds = event.currentTarget.getBoundingClientRect();
-              const x = event.clientX - bounds.left - bounds.width / 2;
-              const y = event.clientY - bounds.top - bounds.height / 2;
-              const radius = Math.hypot(x, y);
-              const outerRadius = bounds.width / 2;
-              if (
-                !inventory?.totalBytes ||
-                radius > outerRadius ||
-                radius < outerRadius - 16
-              ) {
-                setHoveredCategory(null);
-                return;
-              }
-              // Conic gradients start at twelve o'clock and advance clockwise.
-              const fraction =
-                ((Math.atan2(y, x) + Math.PI / 2 + Math.PI * 2) %
-                  (Math.PI * 2)) /
-                (Math.PI * 2);
-              let end = 0;
-              const part = composition.find((category) => {
-                end += category.bytes / inventory.totalBytes;
-                return fraction < end;
-              });
-              setHoveredCategory(part?.label ?? null);
-            }}
-            onPointerLeave={() => setHoveredCategory(null)}
-          >
-            <div
-              role="img"
-              aria-label={`Storage composition: ${composition.map((part) => `${part.label} ${formatStorageBytes(part.bytes)}`).join(", ")}`}
-              data-testid="storage-composition-donut"
-              className="size-28 shrink-0 rounded-full bg-muted"
-              style={{
-                background:
-                  inventory && inventory.totalBytes > 0
-                    ? `conic-gradient(${donutStops.join(", ")})`
-                    : undefined,
-                maskImage:
-                  "radial-gradient(farthest-side, transparent calc(100% - 16px), black calc(100% - 15px))",
-              }}
-            />
-            <div className="absolute inset-4 flex flex-col items-center justify-center gap-1">
-              <span className="text-center font-medium text-xs tabular-nums">
-                <span className="sr-only">Total storage used: </span>
-                {inventory
-                  ? formatStorageBytes(inventory.totalBytes)
-                  : "Calculating…"}
+        <div className="pt-3 pb-1">
+          <div className="flex h-6 items-center justify-between">
+            <span className="text-muted-foreground text-xs">Total used</span>
+            {inventory ? (
+              <span className="font-medium font-mono text-foreground text-sm tabular-nums">
+                {formatStorageBytes(inventory.totalBytes)}
               </span>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-6 rounded-full"
-                aria-label="Refresh storage"
-                disabled={loading || busy}
-                onClick={() => void refresh()}
-              >
-                <RefreshCwIcon
-                  className={loading ? "size-3 animate-spin" : "size-3"}
-                />
-              </Button>
-            </div>
-          </div>
-          <figcaption className="grid min-w-0 flex-1 sm:max-w-sm">
-            {composition.map((part) => (
-              <div
-                key={part.label}
-                className="flex items-center gap-2 rounded-md px-1 py-1 text-xs data-[active=true]:bg-accent"
-                data-active={activeCategory === part.label}
-                onPointerEnter={() => setHoveredCategory(part.label)}
-                onPointerLeave={() => setHoveredCategory(null)}
-                onFocusCapture={() => setFocusedCategory(part.label)}
-                onBlurCapture={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget))
-                    setFocusedCategory(null);
-                }}
-              >
-                <Button
-                  variant="ghost"
-                  className="h-6 min-w-0 flex-1 justify-start gap-2 p-0 font-normal text-xs hover:bg-transparent dark:hover:bg-transparent"
-                  aria-label={`${part.label} ${formatStorageBytes(part.bytes)}`}
-                  data-active={activeCategory === part.label}
-                >
-                  <span
-                    aria-hidden="true"
-                    className="size-2.5 shrink-0 rounded-full"
-                    style={{ background: categoryColor(part) }}
-                  />
-                  <span className="text-muted-foreground">{part.label}</span>
-                </Button>
-                {part.label === "Browser cache" && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className={CLEAR_BUTTON_CLASS}
-                    aria-label="Clear browser cache"
-                    disabled={busy || loading || !inventory}
-                    onClick={() => {
-                      setError(null);
-                      setConfirmation({ action: "browser" });
-                    }}
-                  >
-                    Clear
-                  </Button>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-muted-foreground text-xs">
+                {error && !loading ? (
+                  "Unavailable"
+                ) : (
+                  <>
+                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                    Calculating…
+                  </>
                 )}
-                <span className="shrink-0 pl-2 tabular-nums">
-                  {formatStorageBytes(part.bytes)}
-                </span>
+              </span>
+            )}
+          </div>
+          <div
+            role="group"
+            aria-label="Storage composition"
+            className="mt-2.5 mb-3 flex h-2.5 w-full gap-[2px] overflow-hidden rounded-full bg-muted/80"
+          >
+            {inventory ? (
+              composition.map(
+                ({ label, bytes, color }) =>
+                  bytes > 0 && (
+                    <button
+                      key={label}
+                      type="button"
+                      aria-label={`${label}: ${formatStorageBytes(bytes)}`}
+                      {...categoryEvents(label)}
+                      className={cn(
+                        "h-full min-w-[4px] transition-opacity duration-150",
+                        color,
+                        activeCategory &&
+                          activeCategory !== label &&
+                          "opacity-30",
+                      )}
+                      style={{ flexGrow: bytes }}
+                    />
+                  ),
+              )
+            ) : (
+              <span className="h-full w-full animate-pulse rounded-full bg-foreground/12" />
+            )}
+          </div>
+          <div className="divide-y divide-border/45">
+            {composition.map(({ label, bytes, color }) => (
+              <div
+                key={label}
+                role="group"
+                aria-label={label}
+                tabIndex={inventory ? 0 : undefined}
+                {...(inventory && categoryEvents(label))}
+                data-active={activeCategory === label}
+                className="-mx-1.5 rounded-md px-1.5 transition-colors data-[active=true]:bg-accent/80"
+              >
+                <SettingsRow
+                  title={label}
+                  className="py-1.5"
+                  contentClassName="h-7 gap-1.5"
+                  icon={
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "size-2 shrink-0 rounded-full",
+                        color,
+                        !inventory && "opacity-35",
+                      )}
+                    />
+                  }
+                >
+                  {label === "Browser cache" && bytes > 0 && (
+                    <SettingsUtility
+                      className="px-1.5"
+                      aria-label="Clear browser cache"
+                      disabled={busy || loading}
+                      onClick={() => {
+                        setError(null);
+                        setConfirmation({ action: "browser" });
+                      }}
+                    >
+                      Clear
+                    </SettingsUtility>
+                  )}
+                  {inventory ? (
+                    <span className={SIZE_CLASS}>
+                      {formatStorageBytes(bytes)}
+                    </span>
+                  ) : (
+                    <span
+                      aria-hidden="true"
+                      className="h-3.5 w-14 animate-pulse rounded bg-muted"
+                    />
+                  )}
+                </SettingsRow>
               </div>
             ))}
-          </figcaption>
-        </figure>
+          </div>
+        </div>
       </SettingsGroup>
       <SettingsGroup
         title="Stored projects"
         titleAction={
           <div className="flex h-7 items-center gap-1">
             {searchOpen && (
-              <Input
-                ref={searchInput}
+              <SettingsInput
+                inputRef={searchInput}
                 aria-label="Find stored projects"
                 placeholder="Name or path…"
                 value={query}
@@ -409,70 +399,77 @@ export function StorageSettings() {
                     closeSearch();
                   }
                 }}
-                className="h-7 w-44 max-w-[40vw] rounded-lg font-normal text-xs shadow-none focus-visible:border-foreground/40 focus-visible:ring-0"
+                className="motion-safe:fade-in motion-safe:slide-in-from-right-2 h-7 w-44 max-w-[40vw] motion-safe:animate-in"
+                inputClassName="font-normal text-xs"
               />
             )}
-            <Button
+            <SettingsIconAction
               ref={searchTrigger}
-              variant="ghost"
-              size="icon-xs"
-              aria-label={
+              title={
                 searchOpen ? "Close project search" : "Search stored projects"
               }
               aria-expanded={searchOpen}
               onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
             >
-              {searchOpen ? (
-                <XIcon className="size-3.5" />
-              ) : (
-                <SearchIcon className="size-3.5" />
-              )}
-            </Button>
+              {searchOpen ? <XIcon /> : <SearchIcon />}
+            </SettingsIconAction>
           </div>
         }
       >
         <div
           data-settings-row-id="storage-projects"
-          className="flex justify-start py-3"
+          className="flex justify-start py-2.5"
         >
           <ButtonGroup
             aria-label="Filter stored projects"
-            className="flex h-8 w-80 max-w-full items-center"
-          >
-            {["All", "Active", "Inactive", "Unavailable"].map((option) => (
-              <button
-                key={option}
-                type="button"
-                aria-pressed={filter === option}
-                className={cn(
-                  "flex h-6 flex-1 items-center justify-center rounded-md font-medium text-xs transition-colors focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring",
-                  filter === option
-                    ? "bg-background text-foreground shadow-sm"
-                    : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                )}
-                onClick={() => setFilter(option)}
-              >
-                {option}
-              </button>
-            ))}
-          </ButtonGroup>
+            className="w-fit"
+            selection={{
+              compactLabel: "Filter",
+              value: filter,
+              onValueChange: setFilter,
+              options: ["All", "Active", "Inactive", "Unavailable"].map(
+                (value) => ({ label: value, value }),
+              ),
+            }}
+          />
         </div>
         {notice && (
-          <p role="status" className="py-2 text-sm">
-            {notice}
-          </p>
+          <SettingsNotice tone="success">
+            <span role="status">{notice}</span>
+          </SettingsNotice>
         )}
         {error && !confirmation && (
-          <p role="alert" className="py-2 text-destructive text-sm">
-            {error}
-          </p>
+          <SettingsNotice tone="error">
+            <span role="alert">{error}</span>
+          </SettingsNotice>
         )}
-        {!loading && inventory && projects.length === 0 && (
-          <p className="py-6 text-center text-muted-foreground text-sm">
+        {!inventory && (!error || loading) && (
+          <div aria-hidden="true">
+            {[0, 1, 2].map((index) => (
+              <div
+                key={index}
+                className="flex h-[58px] items-center gap-2 border-border/45 border-t"
+              >
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <span className="h-3.5 w-36 animate-pulse rounded bg-muted" />
+                    <span className="h-4 w-12 animate-pulse rounded bg-muted/80" />
+                  </div>
+                  <span className="block h-3 w-44 max-w-full animate-pulse rounded bg-muted/75" />
+                </div>
+                <span className="h-3.5 w-14 animate-pulse rounded bg-muted" />
+                <span className="size-7 animate-pulse rounded-md bg-muted/70" />
+                <span className="size-7 animate-pulse rounded-md bg-muted/70" />
+              </div>
+            ))}
+          </div>
+        )}
+        {inventory && projects.length === 0 && (
+          <SettingsEmptyState>
             {query || filter !== "All"
               ? "No matching projects."
               : "No stored projects yet."}
-          </p>
+          </SettingsEmptyState>
         )}
         {projects.map((project) => {
           const isExpanded = expanded === project.id;
@@ -485,158 +482,129 @@ export function StorageSettings() {
             ),
           ].sort((a, b) => a - b);
           return (
-            <div
-              key={project.id}
-              className="border-border/45 border-t"
-              data-testid={`stored-project-${project.id}`}
-            >
-              <div className="flex items-center gap-2 py-2">
-                <div className="min-w-0 flex-1 px-1 py-1">
-                  <div className="flex flex-wrap items-center gap-2 text-sm">
-                    <span className="truncate font-medium">{project.name}</span>
-                    <Badge variant="outline">
+            <div key={project.id} data-testid={`stored-project-${project.id}`}>
+              <div className="flex h-[58px] items-center gap-1.5 border-border/45 border-t">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-sm">
+                    <span
+                      className="truncate font-normal text-foreground"
+                      title={project.name}
+                    >
+                      {project.name}
+                    </span>
+                    <Badge variant="outline" className={BADGE_CLASS}>
                       {project.role === "reviewer" ? "Reviewer" : "Author"}
                     </Badge>
                     {project.isOpen ? (
-                      <Badge variant="secondary">Open</Badge>
+                      <Badge
+                        variant="secondary"
+                        className="h-[18px] shrink-0 bg-muted px-1.5 font-normal text-[11px] text-foreground/80"
+                      >
+                        Open
+                      </Badge>
                     ) : !project.sourceAvailable ? (
-                      <Badge variant="outline">Folder unavailable</Badge>
+                      <Badge variant="outline" className={BADGE_CLASS}>
+                        Folder unavailable
+                      </Badge>
                     ) : project.duplicate ? (
                       <Hint content="An earlier project for this folder and role is the one that opens.">
-                        <Badge variant="outline">Duplicate</Badge>
+                        <Badge variant="outline" className={BADGE_CLASS}>
+                          Duplicate
+                        </Badge>
                       </Hint>
                     ) : null}
                   </div>
                   <Hint content={project.paths[0]}>
-                    <div className="mt-1 truncate text-muted-foreground text-xs">
+                    <div className="mt-0.5 truncate font-mono text-muted-foreground text-xs">
                       {project.paths[0] ?? "Source folder unknown"}
                     </div>
                   </Hint>
                 </div>
                 <Button
                   variant="ghost"
-                  className="h-8 shrink-0 gap-2 rounded-lg px-1 font-normal"
+                  className="h-7 shrink-0 gap-1.5 rounded-md px-1.5 font-normal"
                   aria-label={`Storage details for ${project.name}`}
                   aria-expanded={isExpanded}
                   aria-controls={`storage-details-${project.id}`}
                   onClick={() => setExpanded(isExpanded ? null : project.id)}
                 >
-                  <span className="w-[8ch] shrink-0 text-right font-mono text-xs tabular-nums">
+                  <span className="min-w-[8.5ch] whitespace-nowrap text-right font-mono text-xs tabular-nums">
                     {formatStorageBytes(project.totalBytes)}
                   </span>
                   <ChevronDownIcon
                     className={`size-3.5 transition-transform ${isExpanded ? "rotate-180" : ""}`}
                   />
                 </Button>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="outline"
-                      size="icon-xs"
-                      aria-label="Show stored files"
-                      onClick={() =>
-                        void invoke("desktop:storage:reveal", {
-                          projectId: project.id,
-                        }).catch((cause) => setError(String(cause)))
-                      }
-                    >
-                      <FolderOpenIcon className="size-3.5" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Show stored files</TooltipContent>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="outline"
-                      size="icon-xs"
-                      aria-label="Remove stored data…"
-                      className="text-destructive hover:text-destructive"
-                      disabled={disabled}
-                      onClick={() => {
-                        setError(null);
-                        setConfirmation({ project, action: "all" });
-                      }}
-                    >
-                      <Trash2Icon className="size-3.5" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>Remove stored data</TooltipContent>
-                </Tooltip>
+                <SettingsIconAction
+                  title="Show stored files"
+                  onClick={() =>
+                    void invoke("desktop:storage:reveal", {
+                      projectId: project.id,
+                    }).catch((cause) => setError(String(cause)))
+                  }
+                >
+                  <FolderOpenIcon />
+                </SettingsIconAction>
+                <SettingsIconAction
+                  title="Remove stored data"
+                  aria-label="Remove stored data…"
+                  className="hover:text-destructive"
+                  disabled={disabled}
+                  onClick={() => {
+                    setError(null);
+                    setConfirmation({ project, action: "all" });
+                  }}
+                >
+                  <Trash2Icon />
+                </SettingsIconAction>
               </div>
               {isExpanded && (
-                <div id={`storage-details-${project.id}`} className="pb-3 pl-2">
+                <div
+                  id={`storage-details-${project.id}`}
+                  className="border-border/35 border-t pb-2 pl-2.5"
+                >
                   <SettingsRow
                     title="History budget"
-                    contentClassName="flex-wrap gap-2"
-                    titleAction={
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={`About history budget for ${project.name}`}
-                            className="size-5 rounded-full text-muted-foreground"
-                          >
-                            <CircleHelpIcon className="size-3.5" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent className="max-w-64 text-xs">
-                          The budget applies to this project's history. The
-                          latest 50 checkpoints and labeled versions are
-                          retained, so usage can exceed it.
-                        </TooltipContent>
-                      </Tooltip>
+                    className="pb-1.5"
+                    help="The budget applies to this project's history. The latest 50 checkpoints and labeled versions are retained, so usage can exceed it."
+                    status={
+                      <span className="whitespace-nowrap font-mono tabular-nums">
+                        {formatStorageBytes(project.historyBytes)} used
+                      </span>
+                    }
+                    secondary={
+                      !disabled &&
+                      project.historyBytes > 0 && (
+                        <SettingsUtility
+                          className="px-1.5"
+                          aria-label="Clear history"
+                          onClick={() => {
+                            setError(null);
+                            setConfirmation({ project, action: "history" });
+                          }}
+                        >
+                          Clear
+                        </SettingsUtility>
+                      )
                     }
                   >
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className={CLEAR_BUTTON_CLASS}
-                      aria-label="Clear history"
-                      disabled={disabled || project.historyBytes === 0}
-                      onClick={() => {
-                        setError(null);
-                        setConfirmation({ project, action: "history" });
-                      }}
-                    >
-                      Clear
-                    </Button>
-                    <span className="whitespace-nowrap text-xs">
-                      {formatStorageBytes(project.historyBytes)} used
-                    </span>
-                    <span aria-hidden="true" className="text-muted-foreground">
-                      /
-                    </span>
-                    <Select
+                    <SettingsDropdown
+                      technical
+                      ariaLabel={`History budget for ${project.name}`}
+                      options={budgetOptions.map((bytes) => ({
+                        value: String(bytes),
+                        label: formatStorageBytes(bytes),
+                      }))}
                       value={String(project.historyLimitBytes)}
                       disabled={disabled}
-                      onValueChange={(value) =>
+                      onChange={(value) =>
                         void action(
                           "desktop:storage:limit",
                           { projectId: project.id, bytes: Number(value) },
                           "History budget saved. Cleanup runs on the next snapshot.",
                         )
                       }
-                    >
-                      <SelectTrigger
-                        aria-label={`History budget for ${project.name}`}
-                        className="h-8 w-auto rounded-lg border-transparent bg-transparent px-2 font-mono shadow-none"
-                      >
-                        {formatStorageBytes(project.historyLimitBytes)}
-                      </SelectTrigger>
-                      <SelectContent
-                        position="popper"
-                        align="end"
-                        className="rounded-xl"
-                      >
-                        {budgetOptions.map((bytes) => (
-                          <SelectItem key={bytes} value={String(bytes)}>
-                            {formatStorageBytes(bytes)}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    />
                   </SettingsRow>
                   <div className="pb-3">
                     <Progress
@@ -651,7 +619,7 @@ export function StorageSettings() {
                         ),
                       )}
                       aria-valuetext={`${formatStorageBytes(project.historyBytes)} used of ${formatStorageBytes(project.historyLimitBytes)} budget`}
-                      className="h-1.5 bg-muted [&_[data-slot=progress-indicator]]:bg-orange-400 [&_[data-slot=progress-indicator]]:transition-none"
+                      className="h-1.5 bg-muted [&_[data-slot=progress-indicator]]:bg-[#5b8def] dark:[&_[data-slot=progress-indicator]]:bg-[#60a5fa]"
                     />
                     {project.historyBytes > project.historyLimitBytes && (
                       <p className="pt-1 text-right text-muted-foreground text-xs">
@@ -672,26 +640,30 @@ export function StorageSettings() {
                     <SettingsRow
                       title={label}
                       key={key}
-                      contentClassName="gap-2"
+                      contentClassName="gap-1.5"
                     >
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className={CLEAR_BUTTON_CLASS}
-                        aria-label={ACTIONS[key].label}
-                        disabled={disabled || bytes === 0}
-                        onClick={() => {
-                          setError(null);
-                          setConfirmation({ project, action: key });
-                        }}
-                      >
-                        Clear
-                      </Button>
-                      <span>{formatStorageBytes(bytes)}</span>
+                      {bytes > 0 && (
+                        <SettingsUtility
+                          className="px-1.5"
+                          aria-label={ACTIONS[key].label}
+                          disabled={disabled}
+                          onClick={() => {
+                            setError(null);
+                            setConfirmation({ project, action: key });
+                          }}
+                        >
+                          Clear
+                        </SettingsUtility>
+                      )}
+                      <span className={SIZE_CLASS}>
+                        {formatStorageBytes(bytes)}
+                      </span>
                     </SettingsRow>
                   ))}
                   <SettingsRow title="Other project data">
-                    {formatStorageBytes(project.otherBytes)}
+                    <span className={SIZE_CLASS}>
+                      {formatStorageBytes(project.otherBytes)}
+                    </span>
                   </SettingsRow>
                 </div>
               )}
@@ -729,7 +701,7 @@ export function StorageSettings() {
                   <>
                     <span className="flex flex-wrap items-center gap-2 font-medium text-foreground">
                       {confirmation.project?.name ??
-                        "All " + PRODUCT_NAME + " windows"}
+                        `All ${PRODUCT_NAME} windows`}
                       {confirmation.project && (
                         <Badge variant="outline">
                           {confirmation.project.role === "reviewer"

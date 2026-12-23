@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { ExternalLinkIcon, RefreshCwIcon, XIcon } from "lucide-react";
 import {
-  CircleHelpIcon,
-  ExternalLinkIcon,
-  RefreshCwIcon,
-  XIcon,
-} from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Hint } from "@/components/ui/tooltip";
+  SettingsInput,
+  SettingsAction,
+  SettingsUtility,
+  SettingsStatus,
+  SettingsNotice,
+  SettingsIconAction,
+} from "./settings-primitives";
 import { ZoteroApiKeyDialog } from "@/components/workspace/zotero-panel";
 import { open as openExternal } from "@/lib/desktop/shell";
 import { cn } from "@/lib/utils";
@@ -18,28 +18,6 @@ import { SettingsGroup, SettingsRow } from "./settings-layout";
 import { SettingsSwitch } from "./settings-switch";
 
 const DEFAULT_LOCAL_PORT = 23119;
-
-function SettingsHelpTip({
-  label,
-  content,
-}: {
-  label: string;
-  content: string;
-}) {
-  return (
-    <Hint content={content}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        className="size-5 rounded-full text-muted-foreground"
-        aria-label={label}
-      >
-        <CircleHelpIcon className="size-3.5" />
-      </Button>
-    </Hint>
-  );
-}
 
 export function ZoteroSettings() {
   const status = useZoteroStore((s) => s.status);
@@ -111,34 +89,16 @@ export function ZoteroSettings() {
           <SettingsRow
             id="zotero-status"
             title="Status"
-            contentClassName="flex-wrap gap-3 font-sans"
+            description={settingsHint}
+            status={
+              <SettingsStatus
+                tone={isLoadingStatus ? "busy" : connected ? "good" : "warning"}
+              >
+                {overviewLabel}
+              </SettingsStatus>
+            }
           >
-            <div className="flex min-w-0 flex-col items-end">
-              <div className="flex items-center gap-2 text-sm">
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "size-2 shrink-0 rounded-full",
-                    connected
-                      ? "bg-emerald-600 dark:bg-emerald-400"
-                      : "bg-amber-500 dark:bg-amber-400",
-                  )}
-                />
-                <span className="truncate text-foreground">
-                  {overviewLabel}
-                </span>
-              </div>
-              {settingsHint && (
-                <span className="text-muted-foreground text-xs">
-                  {settingsHint}
-                </span>
-              )}
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 gap-1.5 px-2.5 text-xs"
+            <SettingsAction
               disabled={isLoadingStatus}
               onClick={() => void refreshStatus()}
             >
@@ -146,19 +106,14 @@ export function ZoteroSettings() {
                 className={cn("size-3", isLoadingStatus && "animate-spin")}
               />
               <span>Refresh</span>
-            </Button>
+            </SettingsAction>
           </SettingsRow>
         </SettingsGroup>
         <SettingsGroup title="Local (Zotero Desktop)">
           <SettingsRow
             id="zotero-local-api"
             title="Local API"
-            titleAction={
-              <SettingsHelpTip
-                label="About Local API"
-                content="Enable in Zotero → Settings → Advanced."
-              />
-            }
+            help="Enable in Zotero → Settings → Advanced."
           >
             <SettingsSwitch
               checked={localEnabled}
@@ -172,101 +127,89 @@ export function ZoteroSettings() {
           <SettingsRow
             id="zotero-local-port"
             title="Local port"
-            contentClassName="flex-wrap gap-2 font-sans"
-          >
-            <div className="flex flex-col items-end gap-1">
-              <div className="flex items-center gap-2">
-                {localPort !== DEFAULT_LOCAL_PORT && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-7 px-2 text-muted-foreground text-xs hover:text-foreground"
-                    onClick={handleResetPort}
-                  >
-                    Reset
-                  </Button>
-                )}
-                <span className="font-mono text-muted-foreground text-xs">
-                  http://127.0.0.1:
-                </span>
-                <Input
-                  type="text"
-                  inputMode="numeric"
-                  aria-label="Zotero local port"
-                  aria-invalid={Boolean(portError)}
-                  value={portDraft}
-                  onChange={(event) => {
-                    skipBlurCommitRef.current = false;
-                    setPortDraft(event.target.value);
-                    if (portError) setPortError(null);
-                  }}
-                  onFocus={() => {
-                    skipBlurCommitRef.current = false;
-                  }}
-                  onBlur={() => {
-                    if (skipBlurCommitRef.current) {
-                      skipBlurCommitRef.current = false;
-                      return;
-                    }
-                    commitPortDraft();
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      skipBlurCommitRef.current =
-                        document.activeElement === event.currentTarget;
-                      commitPortDraft(event.currentTarget.value);
-                      event.currentTarget.blur();
-                    } else if (event.key === "Escape") {
-                      skipBlurCommitRef.current =
-                        document.activeElement === event.currentTarget;
-                      setPortDraft(String(localPort));
-                      setPortError(null);
-                      event.currentTarget.blur();
-                    }
-                  }}
-                  className="h-8 w-20 bg-background text-right font-mono text-xs"
-                />
-              </div>
-              {portError && (
-                <p role="alert" className="text-destructive text-xs">
+            secondary={
+              <SettingsUtility
+                disabled={
+                  localPort === DEFAULT_LOCAL_PORT &&
+                  portDraft === String(DEFAULT_LOCAL_PORT)
+                }
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={handleResetPort}
+              >
+                Reset
+              </SettingsUtility>
+            }
+            message={
+              portError && (
+                <p
+                  id="zotero-port-error"
+                  role="alert"
+                  className="text-destructive"
+                >
                   {portError}
                 </p>
-              )}
+              )
+            }
+          >
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono text-muted-foreground text-xs">
+                http://127.0.0.1:
+              </span>
+              <SettingsInput
+                mono
+                aria-describedby={portError ? "zotero-port-error" : undefined}
+                type="text"
+                inputMode="numeric"
+                aria-label="Zotero local port"
+                aria-invalid={Boolean(portError)}
+                value={portDraft}
+                onChange={(event) => {
+                  skipBlurCommitRef.current = false;
+                  setPortDraft(event.target.value);
+                  if (portError) setPortError(null);
+                }}
+                onFocus={() => {
+                  skipBlurCommitRef.current = false;
+                }}
+                onBlur={() => {
+                  if (skipBlurCommitRef.current) {
+                    skipBlurCommitRef.current = false;
+                    return;
+                  }
+                  commitPortDraft();
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    skipBlurCommitRef.current =
+                      document.activeElement === event.currentTarget;
+                    commitPortDraft(event.currentTarget.value);
+                    event.currentTarget.blur();
+                  } else if (event.key === "Escape") {
+                    skipBlurCommitRef.current =
+                      document.activeElement === event.currentTarget;
+                    setPortDraft(String(localPort));
+                    setPortError(null);
+                    event.currentTarget.blur();
+                  }
+                }}
+                className="w-24"
+              />
             </div>
           </SettingsRow>
 
           <SettingsRow
             id="zotero-bbt"
             title="Better BibTeX"
-            contentClassName="flex items-center gap-2.5 font-sans"
-            titleAction={
-              <SettingsHelpTip
-                label="About Better BibTeX"
-                content="Optional Zotero plugin for pinned citekeys."
-              />
-            }
+            help="Optional Zotero plugin for pinned citekeys."
           >
             {localEnabled &&
               bbtEnabled &&
               (status?.bbtAvailable ? (
-                <span className="inline-flex items-center gap-1.5 text-muted-foreground text-xs">
-                  <span
-                    aria-hidden="true"
-                    className="size-2 rounded-full bg-emerald-600 dark:bg-emerald-400"
-                  />
-                  <span>Detected</span>
-                </span>
+                <SettingsStatus>Detected</SettingsStatus>
               ) : status?.localAvailable ? (
                 <>
-                  <span className="text-muted-foreground text-xs">
-                    Not detected
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-7 gap-1.5 px-2.5 text-xs"
+                  <SettingsStatus tone="muted">Not detected</SettingsStatus>
+                  <SettingsAction
                     onClick={() =>
                       void openExternal(
                         "https://retorque.re/zotero-better-bibtex/",
@@ -275,7 +218,7 @@ export function ZoteroSettings() {
                   >
                     <ExternalLinkIcon className="size-3" />
                     Install
-                  </Button>
+                  </SettingsAction>
                 </>
               ) : null)}
             <SettingsSwitch
@@ -312,25 +255,16 @@ export function ZoteroSettings() {
                   : "Configured"
                 : "Not configured"}
             </span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 px-2.5 text-xs"
-              onClick={() => setApiKeyOpen(true)}
-            >
+            <SettingsAction onClick={() => setApiKeyOpen(true)}>
               {status?.webConfigured ? "Update…" : "Configure…"}
-            </Button>
+            </SettingsAction>
             {status?.webConfigured && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7 px-2 text-muted-foreground text-xs hover:text-destructive"
+              <SettingsUtility
+                className="hover:text-destructive"
                 onClick={() => void clearWebApiKey()}
               >
                 Clear
-              </Button>
+              </SettingsUtility>
             )}
           </SettingsRow>
         </SettingsGroup>
@@ -353,20 +287,19 @@ export function ZoteroSettings() {
       </div>
 
       {error && (
-        <div
-          role="alert"
-          className="mt-3 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-destructive text-xs"
+        <SettingsNotice
+          tone="error"
+          callout
+          action={
+            <SettingsIconAction title="Dismiss error" onClick={clearError}>
+              <XIcon />
+            </SettingsIconAction>
+          }
         >
-          <span className="min-w-0 flex-1 break-words">{error}</span>
-          <button
-            type="button"
-            aria-label="Dismiss error"
-            onClick={clearError}
-            className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-destructive/15"
-          >
-            <XIcon className="size-3.5" />
-          </button>
-        </div>
+          <span role="alert" className="wrap-anywhere">
+            {error}
+          </span>
+        </SettingsNotice>
       )}
 
       <ZoteroApiKeyDialog open={apiKeyOpen} onOpenChange={setApiKeyOpen} />

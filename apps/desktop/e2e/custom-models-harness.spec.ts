@@ -6,7 +6,7 @@ test("adds custom models, validates input, persists and selects them", async ({
 }) => {
   await page.setViewportSize({ width: 720, height: 620 });
   await page.goto("/?debug=claude-models&section=agent&provider=claude");
-  await page.getByRole("button", { name: "Add New", exact: true }).click();
+  await page.getByRole("button", { name: "Add new", exact: true }).click();
   await expect(page.getByLabel("Model ID", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Verify", exact: true }).click();
   await expect(page.getByRole("alert")).toHaveText("Enter a model ID.");
@@ -18,18 +18,18 @@ test("adds custom models, validates input, persists and selects them", async ({
   await expect(
     page.locator("#custom-model-configuration").getByRole("status"),
   ).toContainText("Added claude-opus-4-6");
-  await page.getByRole("button", { name: "Add New", exact: true }).click();
+  await page.getByRole("button", { name: "Add new", exact: true }).click();
   await page.getByLabel("Model ID", { exact: true }).fill("claude-opus-4-6");
   await expect(page.getByRole("alert")).toContainText("already available");
   await page.getByLabel("Model ID", { exact: true }).fill("");
   await page.getByRole("tab", { name: "Codex", exact: true }).click();
-  await page.getByRole("button", { name: "Add New", exact: true }).click();
+  await page.getByRole("button", { name: "Add new", exact: true }).click();
   await page.getByLabel("Model ID", { exact: true }).fill("discard-this-model");
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Remove discard-this-model" }),
   ).toHaveCount(0);
-  await page.getByRole("button", { name: "Add New", exact: true }).click();
+  await page.getByRole("button", { name: "Add new", exact: true }).click();
   await expect(page.getByLabel("Model ID", { exact: true })).toHaveValue("");
   await page.getByLabel("Model ID", { exact: true }).fill("gpt-custom-test");
   await expect(
@@ -105,7 +105,7 @@ test("adds custom models, validates input, persists and selects them", async ({
   await page
     .getByRole("button", { name: "Manage legacy models", exact: true })
     .click();
-  await page.getByRole("button", { name: "Add New", exact: true }).click();
+  await page.getByRole("button", { name: "Add new", exact: true }).click();
   await expect(page.getByLabel("Model ID", { exact: true })).toBeVisible();
   await page
     .getByRole("button", { name: "Remove gpt-custom-test", exact: true })
@@ -145,7 +145,7 @@ test("syncs model settings between windows and navigates an already-open Setting
       payload: "claude",
     });
   });
-  await page.getByRole("button", { name: "Add New", exact: true }).click();
+  await page.getByRole("button", { name: "Add new", exact: true }).click();
   await expect(page.getByLabel("Model ID", { exact: true })).toBeVisible();
   const chat = await context.newPage();
   await chat.goto("/?debug=claude-models");
@@ -301,7 +301,7 @@ test("verification gates saving and discards stale results", async ({
 }) => {
   await page.setViewportSize({ width: 720, height: 680 });
   await page.goto("/?debug=claude-models&section=agent&provider=codex");
-  await page.getByRole("button", { name: "Add New", exact: true }).click();
+  await page.getByRole("button", { name: "Add new", exact: true }).click();
   const input = page.getByLabel("Model ID", { exact: true });
   const verify = page.getByRole("button", { name: "Verify", exact: true });
   const save = page.getByRole("button", { name: "Save", exact: true });

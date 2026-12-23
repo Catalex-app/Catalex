@@ -314,7 +314,7 @@ export function SettingsListItem({
       )}
       {Icon && <Icon className="size-4 shrink-0 text-muted-foreground" />}
       <div className={cn("wrap-anywhere min-w-0 flex-1", subtitle && "py-1")}>
-        {title}
+        <div className="text-sm">{title}</div>
         {subtitle && (
           <div className="text-muted-foreground text-xs">{subtitle}</div>
         )}

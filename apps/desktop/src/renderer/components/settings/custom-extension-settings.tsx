@@ -1,8 +1,14 @@
 import { toast } from "sonner";
-import { RefreshCwIcon } from "lucide-react";
+import { RefreshCwIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import {
+  SettingsAction,
+  SettingsUtility,
+  SettingsInput,
+  SettingsInputAction,
+  SettingsNotice,
+  SettingsStatus,
+} from "./settings-primitives";
 import type {
   ExtensionManifest,
   ExtensionSettings,
@@ -83,7 +89,7 @@ function SettingControl({
       void save(n);
     } else if (field.type === "string") void save(draft);
   }
-  function edit(text: string) {
+  function edit(text: string | null) {
     setDraft(text);
     setError("");
   }
@@ -91,10 +97,15 @@ function SettingControl({
     <SettingsRow
       id={`field-${key}`}
       title={label}
-      contentClassName={
-        field.type === "number"
-          ? "flex-col items-end gap-1"
-          : "flex-col items-end gap-1 font-sans"
+      className="[&>div:first-child]:flex-1"
+      description={field.description}
+      status={field.type === "secret" && (saved ? "Saved" : "Not saved")}
+      message={
+        error && (
+          <span role="alert" className="wrap-anywhere text-destructive">
+            {error}
+          </span>
+        )
       }
     >
       {field.type === "boolean" ? (
@@ -117,45 +128,60 @@ function SettingControl({
           onChange={(next) => void save(next)}
         />
       ) : field.type === "secret" ? (
-        <div className="flex w-full max-w-xs items-center gap-1 font-sans">
-          {saved && (
-            <span className="text-muted-foreground text-xs">Saved</span>
-          )}
-          <Input
-            className="h-8 min-w-0 rounded-lg text-xs"
-            type="password"
-            autoComplete="new-password"
-            aria-label={label}
-            value={draft ?? ""}
-            disabled={busy}
-            onChange={(e) => edit(e.target.value)}
-          />
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={busy || !draft}
-            onClick={() => void save(draft)}
-          >
-            Save
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={busy || !saved}
-            onClick={() => void save(null)}
-          >
-            Clear
-          </Button>
-        </div>
+        <SettingsInput
+          mono
+          className="w-56"
+          type="password"
+          autoComplete="new-password"
+          aria-label={label}
+          aria-invalid={!!error}
+          placeholder={saved ? "••••••••" : "Enter key"}
+          value={draft ?? ""}
+          disabled={busy}
+          onChange={(e) => edit(e.target.value || null)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && draft) {
+              e.preventDefault();
+              void save(draft);
+            } else if (e.key === "Escape" && draft !== null) {
+              e.preventDefault();
+              edit(null);
+            }
+          }}
+          endActions={
+            draft ? (
+              <SettingsInputAction
+                emphasis
+                disabled={busy}
+                onClick={() => void save(draft)}
+              >
+                Save
+              </SettingsInputAction>
+            ) : (
+              saved && (
+                <SettingsInputAction
+                  iconOnly
+                  aria-label="Clear secret"
+                  title="Clear secret"
+                  disabled={busy}
+                  onClick={() => void save(null)}
+                >
+                  <XIcon />
+                </SettingsInputAction>
+              )
+            )
+          }
+        />
       ) : (
-        <Input
+        <SettingsInput
+          mono={field.type === "number"}
           aria-label={label}
           aria-invalid={!!error}
           type={field.type === "number" ? "number" : "text"}
           min={field.type === "number" ? field.min : undefined}
           max={field.type === "number" ? field.max : undefined}
           step={field.type === "number" ? "any" : undefined}
-          className="h-8 max-w-56 rounded-lg text-xs"
+          className="w-56"
           value={draft ?? String(value ?? "")}
           disabled={busy}
           onChange={(e) => edit(e.target.value)}
@@ -165,19 +191,6 @@ function SettingControl({
               e.currentTarget.blur();
           }}
         />
-      )}
-      {error && (
-        <p
-          role="alert"
-          className="wrap-anywhere font-sans text-destructive text-xs"
-        >
-          {error}
-        </p>
-      )}
-      {field.description && (
-        <p className="wrap-anywhere text-right font-sans text-muted-foreground text-xs">
-          {field.description}
-        </p>
       )}
     </SettingsRow>
   );
@@ -263,86 +276,82 @@ export function CustomExtensionSettings({
           title="Overview"
           titleAction={
             <div className="flex items-center gap-1">
-              <Button
-                variant="outline"
-                size="xs"
+              <SettingsAction
                 disabled={actions.busy}
                 onClick={() => actions.previewFolder(id)}
               >
                 Update from folder
-              </Button>
-              <Button
-                variant="ghost"
-                size="xs"
-                className="text-destructive"
+              </SettingsAction>
+              <SettingsUtility
+                className="hover:text-destructive"
                 disabled={actions.busy}
                 onClick={() => actions.remove(extension)}
               >
                 Remove
-              </Button>
+              </SettingsUtility>
             </div>
           }
         >
-          <SettingsRow title="Version">{version}</SettingsRow>
+          <SettingsRow title="Version" contentClassName="font-mono">
+            {version}
+          </SettingsRow>
           <SettingsRow title="Roles" contentClassName="font-sans">
             {roleLabel(roles)}
           </SettingsRow>
           <SettingsRow title="Status" contentClassName="font-sans">
-            {trusted ? "Trusted" : "Needs review"}
+            <SettingsStatus tone={trusted ? "good" : "warning"}>
+              {trusted ? "Trusted" : "Needs review"}
+            </SettingsStatus>
           </SettingsRow>
         </SettingsGroup>
       </div>
       {!!fields.length && (
-        <div className="[&_[data-settings-row-id]>div:first-child>div]:max-w-40 [&_[data-settings-row-id]>div:first-child>div]:whitespace-normal">
-          <SettingsGroup title="Settings">
-            {error && (
-              <p role="alert" className="py-2 text-destructive text-xs">
-                {error}
-              </p>
-            )}
-            {fields.map((field) =>
-              settings ? (
-                <SettingControl
-                  key={field.id}
-                  id={id}
-                  field={field}
-                  settings={settings}
-                  onSaved={(next) => {
-                    setSettings((current) => {
-                      if (!current) return current;
-                      if (field.type === "secret") {
-                        const keys = new Set(current.secretKeysSet);
-                        if (next) keys.add(field.id);
-                        else keys.delete(field.id);
-                        return { ...current, secretKeysSet: [...keys] };
-                      }
-                      return {
-                        ...current,
-                        values: { ...current.values, [field.id]: next },
-                      };
-                    });
-                    setRevision((v) => v + 1);
-                  }}
-                />
-              ) : (
-                <SettingsRow
-                  key={field.id}
-                  id={`field-${field.id}`}
-                  title={field.label}
-                >
-                  …
-                </SettingsRow>
-              ),
-            )}
-          </SettingsGroup>
-        </div>
+        <SettingsGroup title="Settings">
+          {error && (
+            <SettingsNotice tone="error">
+              <span role="alert">{error}</span>
+            </SettingsNotice>
+          )}
+          {fields.map((field) =>
+            settings ? (
+              <SettingControl
+                key={field.id}
+                id={id}
+                field={field}
+                settings={settings}
+                onSaved={(next) => {
+                  setSettings((current) => {
+                    if (!current) return current;
+                    if (field.type === "secret") {
+                      const keys = new Set(current.secretKeysSet);
+                      if (next) keys.add(field.id);
+                      else keys.delete(field.id);
+                      return { ...current, secretKeysSet: [...keys] };
+                    }
+                    return {
+                      ...current,
+                      values: { ...current.values, [field.id]: next },
+                    };
+                  });
+                  setRevision((v) => v + 1);
+                }}
+              />
+            ) : (
+              <SettingsRow
+                key={field.id}
+                id={`field-${field.id}`}
+                title={field.label}
+              >
+                …
+              </SettingsRow>
+            ),
+          )}
+        </SettingsGroup>
       )}
       {mcp && (
         <AgentToolsGroup
           titleAction={
-            <Button
-              size="xs"
-              variant="ghost"
+            <SettingsUtility
               disabled={refreshing || !trusted}
               onClick={refreshTools}
             >
@@ -350,7 +359,7 @@ export function CustomExtensionSettings({
                 className={refreshing ? "animate-spin" : undefined}
               />{" "}
               Refresh tools
-            </Button>
+            </SettingsUtility>
           }
           headerRows={
             <>
@@ -385,12 +394,9 @@ export function CustomExtensionSettings({
           footer={
             <>
               {(extension.lastError || toolError) && (
-                <p
-                  role="alert"
-                  className="rounded-lg bg-destructive/5 p-2 text-destructive text-xs"
-                >
-                  {extension.lastError || toolError}
-                </p>
+                <SettingsNotice tone="error" callout>
+                  <span role="alert">{extension.lastError || toolError}</span>
+                </SettingsNotice>
               )}
               {extension.lastStderr?.trim() && (
                 <details className="py-2 text-muted-foreground text-xs">

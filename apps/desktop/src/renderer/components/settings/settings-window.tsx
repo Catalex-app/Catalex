@@ -99,8 +99,6 @@ import { AGENT_EXECUTION_MODES } from "@/lib/agent-execution-mode";
 import {
   BotMessageSquareIcon,
   CatIcon,
-  CheckIcon,
-  CircleHelpIcon,
   CodeXmlIcon,
   ExternalLinkIcon,
   FolderOpenIcon,
@@ -131,7 +129,6 @@ import {
 } from "react";
 import { Button } from "@/components/ui/button";
 import { invoke } from "@/lib/desktop/core";
-import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import {
@@ -143,6 +140,11 @@ import {
 } from "./appearance-pickers";
 export { THEME_OPTIONS } from "./appearance-pickers";
 import {
+  SettingsAction,
+  SettingsHelpTip,
+  SettingsIconAction,
+  SettingsNotice,
+  SettingsStatus,
   SettingsInput,
   SettingsInputAction,
   SettingsUtility,
@@ -2489,13 +2491,13 @@ export function SettingsWindow() {
                         <>
                           <SettingsRow
                             id="cat-conference-deadline"
-                            title="Conference Deadline"
+                            title="Conference deadline"
                           >
                             <ConferenceDeadlinePicker
                               onChange={broadcastSettingsChanged}
                             />
                           </SettingsRow>
-                          <SettingsRow id="cat-time-zone" title="Time Zone">
+                          <SettingsRow id="cat-time-zone" title="Time zone">
                             <div className="ml-auto flex min-w-0 flex-col items-end gap-1">
                               <SettingsDropdown
                                 value={catDisplayTimezone}
@@ -2520,7 +2522,7 @@ export function SettingsWindow() {
                         </>
                       ) : (
                         <>
-                          <SettingsRow id="cat-static-text" title="Static Text">
+                          <SettingsRow id="cat-static-text" title="Static text">
                             <SettingsDropdown
                               value={catStaticDisplay}
                               options={CAT_STATIC_OPTIONS}
@@ -2530,11 +2532,11 @@ export function SettingsWindow() {
                           {catStaticDisplay === "custom" ? (
                             <SettingsRow
                               id="cat-custom-text"
-                              title="Custom Text"
+                              title="Custom text"
                             >
-                              <Input
+                              <SettingsInput
                                 aria-label="Custom cat text"
-                                className="ml-auto h-8 max-w-xs bg-background text-sm"
+                                className="w-56"
                                 maxLength={28}
                                 onChange={(event) =>
                                   handleCatCustomTextChange(event.target.value)
@@ -2559,7 +2561,7 @@ export function SettingsWindow() {
                         aria-label="Agent configuration"
                         data-settings-row-id="agent-provider-tabs"
                       >
-                        <SettingsGroup title="Agent Configuration">
+                        <SettingsGroup title="Agent configuration">
                           <div className="flex justify-start pt-3 pb-4">
                             <SettingsTabBar
                               label="Agent provider"
@@ -2653,15 +2655,14 @@ export function SettingsWindow() {
                                         ? claudeModelsError
                                         : "Loading Claude models…"}
                                       {claudeModelsStatus === "error" && (
-                                        <button
-                                          type="button"
-                                          className="ml-2 underline"
+                                        <SettingsUtility
+                                          className="ml-2"
                                           onClick={() =>
                                             void refreshClaudeModels()
                                           }
                                         >
                                           Retry
-                                        </button>
+                                        </SettingsUtility>
                                       )}
                                     </div>
                                   )}
@@ -2714,19 +2715,24 @@ export function SettingsWindow() {
                                         aria-label="Pi verification"
                                         className="inline-flex items-center gap-1.5"
                                       >
-                                        {pi.status === "ready" && (
-                                          <CheckIcon className="size-3.5 text-green-600 dark:text-green-400" />
-                                        )}
-                                        {pi.status === "checking"
-                                          ? "Verifying…"
-                                          : pi.status === "ready" && pi.version
-                                            ? `Verified · v${pi.version}`
-                                            : "Not verified"}
+                                        <SettingsStatus
+                                          tone={
+                                            pi.status === "checking"
+                                              ? "busy"
+                                              : pi.status === "ready"
+                                                ? "good"
+                                                : "muted"
+                                          }
+                                        >
+                                          {pi.status === "checking"
+                                            ? "Verifying…"
+                                            : pi.status === "ready" &&
+                                                pi.version
+                                              ? `Verified · v${pi.version}`
+                                              : "Not verified"}
+                                        </SettingsStatus>
                                       </span>
-                                      <Button
-                                        variant="ghost"
-                                        size="icon"
-                                        className="mr-1.25 size-6 rounded-full"
+                                      <SettingsIconAction
                                         aria-label="Refresh Pi verification"
                                         title="Refresh verification"
                                         disabled={
@@ -2744,16 +2750,15 @@ export function SettingsWindow() {
                                               : "size-3"
                                           }
                                         />
-                                      </Button>
+                                      </SettingsIconAction>
                                     </div>
                                   </SettingsRow>
                                   {(pi.error || pi.modelsError) && (
-                                    <p
-                                      role="alert"
-                                      className="px-4 pb-3 text-destructive text-xs"
-                                    >
-                                      {pi.error ?? pi.modelsError}
-                                    </p>
+                                    <SettingsNotice tone="error">
+                                      <span role="alert">
+                                        {pi.error ?? pi.modelsError}
+                                      </span>
+                                    </SettingsNotice>
                                   )}
                                   {piEffortOptions.length > 0 && (
                                     <SettingsRow
@@ -2847,21 +2852,12 @@ export function SettingsWindow() {
                               title="App instructions"
                               titleAction={
                                 <div className="flex flex-1 items-center gap-1.5 pl-1.5">
-                                  <Hint content="Sent by the app to every chat. Not editable.">
-                                    <Button
-                                      variant="ghost"
-                                      size="icon-xs"
-                                      className="size-5 rounded-full text-muted-foreground"
-                                      aria-label="About app instructions"
-                                    >
-                                      <CircleHelpIcon className="size-3.5" />
-                                    </Button>
-                                  </Hint>
+                                  <SettingsHelpTip
+                                    label="About app instructions"
+                                    content="Sent by the app to every chat. Not editable."
+                                  />
                                   <div className="ml-auto flex items-center gap-2">
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-7 text-xs"
+                                    <SettingsAction
                                       aria-expanded={appInstructionsOpen}
                                       aria-label={`${appInstructionsOpen ? "Hide" : "Show"} app instructions`}
                                       onClick={() =>
@@ -2869,7 +2865,7 @@ export function SettingsWindow() {
                                       }
                                     >
                                       {appInstructionsOpen ? "Hide" : "Show"}
-                                    </Button>
+                                    </SettingsAction>
                                   </div>
                                 </div>
                               }
@@ -2878,7 +2874,7 @@ export function SettingsWindow() {
                                 <div className="pt-2">
                                   <Textarea
                                     aria-label="App instructions"
-                                    className="max-h-96 min-h-36 resize-y border-border/45 bg-transparent font-mono text-xs shadow-none focus-visible:border-border/45 focus-visible:ring-0 dark:bg-transparent"
+                                    className="max-h-96 min-h-36 resize-y border-border/45 bg-transparent font-mono text-xs shadow-none focus-visible:border-border/45 focus-visible:shadow-none! dark:bg-transparent"
                                     readOnly
                                     value={
                                       appInstructions?.provider ===
@@ -2896,34 +2892,23 @@ export function SettingsWindow() {
                           <SettingsGroup
                             title={
                               hasEnabledAgent
-                                ? "Global Instructions"
+                                ? "Global instructions"
                                 : undefined
                             }
                             titleAction={
                               <div className="flex flex-1 items-center gap-1.5 pl-1.5">
-                                <Hint
+                                <SettingsHelpTip
+                                  label="About global instructions"
                                   content={
                                     reviewerInstructions
                                       ? "Used in Duet review requests."
                                       : "Added after the app instructions."
                                   }
-                                >
-                                  <Button
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    className="size-5 rounded-full text-muted-foreground"
-                                    aria-label="About global instructions"
-                                  >
-                                    <CircleHelpIcon className="size-3.5" />
-                                  </Button>
-                                </Hint>
+                                />
                                 <div className="ml-auto flex items-center gap-2">
                                   {globalPromptDraft !== null ? (
                                     <>
-                                      <Button
-                                        size="sm"
-                                        variant="ghost"
-                                        className="h-7 text-xs"
+                                      <SettingsUtility
                                         onClick={() =>
                                           setGlobalPromptDraft(
                                             reviewerInstructions
@@ -2933,21 +2918,17 @@ export function SettingsWindow() {
                                         }
                                       >
                                         Reset
-                                      </Button>
-                                      <Button
-                                        size="sm"
-                                        className="h-7 text-xs"
+                                      </SettingsUtility>
+                                      <SettingsAction
+                                        variant="default"
                                         aria-label="Save global instructions"
                                         onClick={saveGlobalAgentPrompt}
                                       >
                                         Save
-                                      </Button>
+                                      </SettingsAction>
                                     </>
                                   ) : (
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-7 text-xs"
+                                    <SettingsAction
                                       aria-label="Edit global instructions"
                                       onClick={() => {
                                         setGlobalPromptDraft(globalAgentPrompt);
@@ -2955,7 +2936,7 @@ export function SettingsWindow() {
                                       }}
                                     >
                                       Edit
-                                    </Button>
+                                    </SettingsAction>
                                   )}
                                 </div>
                               </div>
@@ -2972,7 +2953,7 @@ export function SettingsWindow() {
                                 className={cn(
                                   "max-h-96 min-h-36 resize-y font-mono text-xs shadow-none",
                                   globalPromptDraft === null
-                                    ? "border-border/45 bg-transparent focus-visible:border-border/45 focus-visible:ring-0 dark:bg-transparent"
+                                    ? "border-border/45 bg-transparent focus-visible:border-border/45 focus-visible:shadow-none! dark:bg-transparent"
                                     : "bg-background focus:border-foreground focus-visible:border-foreground",
                                 )}
                                 readOnly={globalPromptDraft === null}
@@ -3007,18 +2988,15 @@ export function SettingsWindow() {
                     <div className="flex items-start justify-between gap-4 border-border/45 border-b py-3">
                       <div>
                         <h2 className="font-semibold text-sm">
-                          Keyboard Shortcuts
+                          Keyboard shortcuts
                         </h2>
                         <p className="mt-0.5 max-w-xl text-muted-foreground text-xs">
                           Select a shortcut, then press a new key combination.
                           Press Escape to cancel or Backspace to unassign it.
                         </p>
                       </div>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="h-7 shrink-0 gap-1.5 rounded-lg px-2 text-xs"
+                      <SettingsAction
+                        className="shrink-0 gap-1.5"
                         disabled={
                           !activeShortcuts.some(
                             ({ id }) => id in keyboardShortcutOverrides,
@@ -3027,8 +3005,8 @@ export function SettingsWindow() {
                         onClick={handleShortcutResetAll}
                       >
                         <RotateCcwIcon className="size-3" />
-                        Reset All
-                      </Button>
+                        Reset all
+                      </SettingsAction>
                     </div>
                     {KEYBOARD_SHORTCUT_GROUPS.map((group) => (
                       <SettingsGroup key={group} title={group}>
@@ -3045,24 +3023,17 @@ export function SettingsWindow() {
                                 id={`keyboard-${action.id}`}
                                 key={action.id}
                                 title={action.label}
-                                titleAction={
+                                secondary={
                                   isCustomized ? (
-                                    <Hint
-                                      content={`Reset to ${formatKeyboardShortcut(action.defaultBinding)}`}
+                                    <SettingsIconAction
+                                      title={`Reset to ${formatKeyboardShortcut(action.defaultBinding)}`}
+                                      aria-label={`Reset ${action.label} shortcut`}
+                                      onClick={() =>
+                                        handleShortcutReset(action.id)
+                                      }
                                     >
-                                      <Button
-                                        type="button"
-                                        variant="ghost"
-                                        size="icon"
-                                        className="size-7 rounded-lg text-muted-foreground"
-                                        aria-label={`Reset ${action.label} shortcut`}
-                                        onClick={() =>
-                                          handleShortcutReset(action.id)
-                                        }
-                                      >
-                                        <RotateCcwIcon className="size-3.5" />
-                                      </Button>
-                                    </Hint>
+                                      <RotateCcwIcon className="size-3.5" />
+                                    </SettingsIconAction>
                                   ) : undefined
                                 }
                               >
@@ -3113,6 +3084,7 @@ export function SettingsWindow() {
                         </SettingsRow>
                         <SettingsRow id="compiler-backend" title="Backend">
                           <SettingsDropdown
+                            technical
                             value={compilerBackend}
                             options={COMPILER_OPTIONS}
                             onChange={setCompilerBackend}
@@ -3121,6 +3093,7 @@ export function SettingsWindow() {
                         <LatexInstallationControl />
                         <SettingsRow id="compiler-engine" title="Engine">
                           <SettingsDropdown
+                            technical
                             value={compilerEngine}
                             options={COMPILER_ENGINE_OPTIONS}
                             onChange={setCompilerEngine}
@@ -3144,7 +3117,7 @@ export function SettingsWindow() {
                         </SettingsRow>
                         <SettingsRow
                           id="rendering-markdown-load-typora-themes"
-                          title="Load Typora Themes"
+                          title="Load Typora themes"
                         >
                           <SettingsSwitch
                             checked={markdownLoadTyporaThemes}
@@ -3155,37 +3128,41 @@ export function SettingsWindow() {
                         {markdownLoadTyporaThemes ? (
                           <SettingsRow
                             id="rendering-markdown-theme-folder"
-                            title="Typora Theme Folder"
-                            titleAction={
-                              <Hint content="Reset to the default Typora theme folder">
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon"
-                                  className="size-7 rounded-lg text-muted-foreground"
-                                  aria-label="Reset Typora theme folder"
-                                  disabled={!markdownThemeDirectory}
-                                  onClick={handleClearMarkdownThemeDirectory}
-                                >
-                                  <RotateCcwIcon className="size-3.5" />
-                                </Button>
-                              </Hint>
-                            }
-                            contentClassName="justify-stretch"
-                          >
-                            <div className="relative ml-auto w-full max-w-md">
-                              <Hint
-                                content={
-                                  markdownThemeDirectoryDraft || undefined
-                                }
+                            title="Typora theme folder"
+                            secondary={
+                              <SettingsUtility
+                                aria-label="Reset Typora theme folder"
+                                disabled={!markdownThemeDirectory}
+                                onClick={handleClearMarkdownThemeDirectory}
                               >
-                                <Input
-                                  ref={markdownThemeDirectoryInputRef}
+                                Reset
+                              </SettingsUtility>
+                            }
+                          >
+                            <Hint
+                              content={markdownThemeDirectoryDraft || undefined}
+                            >
+                              <div className="min-w-0 max-w-full">
+                                <SettingsInput
+                                  mono
+                                  inputRef={markdownThemeDirectoryInputRef}
                                   aria-label="Typora theme folder"
                                   aria-invalid={
                                     markdownThemeFolderStatus === "error"
                                   }
-                                  className="h-8 rounded-lg bg-background pr-9 font-mono text-xs"
+                                  className="w-56"
+                                  endActions={
+                                    <SettingsInputAction
+                                      iconOnly
+                                      aria-label="Choose Typora theme folder"
+                                      title="Choose Typora theme folder"
+                                      onClick={() =>
+                                        void handleChooseMarkdownThemeDirectory()
+                                      }
+                                    >
+                                      <FolderOpenIcon />
+                                    </SettingsInputAction>
+                                  }
                                   placeholder={
                                     markdownThemeFolderStatus === "loading"
                                       ? "Finding Typora theme folder…"
@@ -3214,25 +3191,13 @@ export function SettingsWindow() {
                                     }
                                   }}
                                 />
-                              </Hint>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="absolute top-1 right-1 size-6 rounded-md text-muted-foreground"
-                                aria-label="Choose Typora theme folder"
-                                onClick={() =>
-                                  void handleChooseMarkdownThemeDirectory()
-                                }
-                              >
-                                <FolderOpenIcon className="size-3.5" />
-                              </Button>
-                            </div>
+                              </div>
+                            </Hint>
                           </SettingsRow>
                         ) : null}
                         <SettingsRow
                           id="rendering-markdown-separate-themes"
-                          title="Separate Light and Dark Themes"
+                          title="Separate light and dark themes"
                         >
                           <SettingsSwitch
                             checked={markdownSeparateLightDarkThemes}
@@ -3244,7 +3209,7 @@ export function SettingsWindow() {
                           <>
                             <SettingsRow
                               id="rendering-markdown-light-theme"
-                              title="Light Theme"
+                              title="Light theme"
                             >
                               <SettingsDropdown
                                 value={effectiveMarkdownPreviewLightTheme}
@@ -3258,7 +3223,7 @@ export function SettingsWindow() {
                             </SettingsRow>
                             <SettingsRow
                               id="rendering-markdown-dark-theme"
-                              title="Dark Theme"
+                              title="Dark theme"
                             >
                               <SettingsDropdown
                                 value={effectiveMarkdownPreviewDarkTheme}
@@ -3308,7 +3273,11 @@ export function SettingsWindow() {
                 {activeSection === "about" && (
                   <section className="space-y-4">
                     <div>
-                      <SettingsRow id="about-version" title="Version">
+                      <SettingsRow
+                        id="about-version"
+                        title="Version"
+                        contentClassName="font-mono"
+                      >
                         {version ? (
                           <button
                             type="button"
@@ -3329,7 +3298,7 @@ export function SettingsWindow() {
                       </SettingsRow>
                       <SettingsRow
                         id="about-update-channel"
-                        title="Update Channel"
+                        title="Update channel"
                       >
                         <span>GitHub Releases</span>
                       </SettingsRow>
@@ -3356,11 +3325,8 @@ export function SettingsWindow() {
                       <SettingsGroup
                         title="Updates"
                         titleAction={
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label="Check for updates"
+                          <SettingsIconAction
+                            title="Check for updates"
                             aria-busy={checkingUpdate}
                             disabled={
                               checkingUpdate ||
@@ -3375,7 +3341,7 @@ export function SettingsWindow() {
                                 checkingUpdate && "animate-spin",
                               )}
                             />
-                          </Button>
+                          </SettingsIconAction>
                         }
                       >
                         <div className="py-3">
@@ -3417,11 +3383,7 @@ export function SettingsWindow() {
                             <div className="flex shrink-0 items-center gap-2">
                               {(updateStatus.state === "available" ||
                                 updateStatus.state === "skipped") && (
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-7 px-2 font-normal text-xs"
+                                <SettingsUtility
                                   onClick={
                                     updateStatus.state === "skipped"
                                       ? () =>
@@ -3434,7 +3396,7 @@ export function SettingsWindow() {
                                   {updateStatus.state === "skipped"
                                     ? "Undo skip"
                                     : "Skip this version"}
-                                </Button>
+                                </SettingsUtility>
                               )}
                               <UpdateButton
                                 status={updateStatus}
@@ -3444,12 +3406,9 @@ export function SettingsWindow() {
                           </div>
                           {updateStatus.state === "available" &&
                             updateStatus.error && (
-                              <div
-                                role="alert"
-                                className="mt-2 text-destructive text-xs"
-                              >
-                                {updateStatus.error}
-                              </div>
+                              <SettingsNotice tone="error">
+                                <span role="alert">{updateStatus.error}</span>
+                              </SettingsNotice>
                             )}
                         </div>
                       </SettingsGroup>

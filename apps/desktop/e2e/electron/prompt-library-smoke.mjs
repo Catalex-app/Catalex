@@ -79,8 +79,8 @@ try {
     await editor.getByRole("button", { name: "Save prompt" }).click();
     for (let index = 0; index < 4; index++)
       await library
-        .getByRole("button", { name: "Move Restart check up" })
-        .click();
+        .getByRole("button", { name: "Move Restart check" })
+        .press("ArrowUp");
     await library.getByRole("switch", { name: "Enable Restart check" }).click();
     await expect
       .poll(async () => (await saved(main))?.[0])
@@ -160,11 +160,11 @@ try {
       library.getByRole("button", { name: /^(Edit |Delete)/ }),
     ).toHaveCount(0);
     await library
-      .getByRole("button", { name: "Move Review & comment up" })
-      .click();
+      .getByRole("button", { name: "Move Review & comment" })
+      .press("ArrowUp");
     await library
-      .getByRole("button", { name: "Move Review & comment up" })
-      .click();
+      .getByRole("button", { name: "Move Review & comment" })
+      .press("ArrowUp");
     await library
       .getByRole("switch", { name: "Enable Review & comment" })
       .click();

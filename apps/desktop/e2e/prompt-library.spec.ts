@@ -1416,10 +1416,12 @@ test("release prompt settings expose four built-ins with persistent toggles and 
     library.getByRole("switch", { name: "Enable Fix issues" }),
   ).toHaveAttribute("aria-checked", "false");
   await library.getByRole("switch", { name: "Enable Improve writing" }).click();
-  await library.getByRole("button", { name: "Move Fix issues up" }).click();
   await library
-    .getByRole("button", { name: "Move Review & comment up" })
-    .click();
+    .getByRole("button", { name: "Move Fix issues" })
+    .press("ArrowUp");
+  await library
+    .getByRole("button", { name: "Move Review & comment" })
+    .press("ArrowUp");
   await expect
     .poll(ids)
     .toEqual([
@@ -1428,12 +1430,26 @@ test("release prompt settings expose four built-ins with persistent toggles and 
       "review-and-comment",
       "tighten-layout",
     ]);
-  await expect(
-    library.getByRole("button", { name: "Move Fix issues up" }),
-  ).toBeDisabled();
-  await expect(
-    library.getByRole("button", { name: "Move Tighten layout down" }),
-  ).toBeDisabled();
+  const before = await ids();
+  await library
+    .getByRole("button", { name: "Move Fix issues" })
+    .press("ArrowUp");
+  await library
+    .getByRole("button", { name: "Move Tighten layout" })
+    .press("ArrowDown");
+  expect(await ids()).toEqual(before);
+  const grip = library.getByRole("button", { name: "Move Fix issues" });
+  await grip.dragTo(library.getByText("Review & comment", { exact: true }));
+  await expect
+    .poll(ids)
+    .toEqual([
+      "improve-writing",
+      "review-and-comment",
+      "fix-issues",
+      "tighten-layout",
+    ]);
+  await grip.dragTo(library.getByText("Improve writing", { exact: true }));
+  await expect.poll(ids).toEqual(before);
   const saved = await page.evaluate(
     () =>
       JSON.parse(localStorage.getItem("catalex-settings")!).state.promptLibrary,
@@ -1580,14 +1596,14 @@ test("prompt settings add, edit, reorder, disable, delete, and synchronize acros
   ).toBeDisabled();
   await other.keyboard.press("Escape");
   await library
-    .getByRole("button", { name: "Move Check terminology up" })
-    .click();
+    .getByRole("button", { name: "Move Check terminology" })
+    .press("ArrowUp");
   await library
-    .getByRole("button", { name: "Move Check terminology up" })
-    .click();
+    .getByRole("button", { name: "Move Check terminology" })
+    .press("ArrowUp");
   await library
-    .getByRole("button", { name: "Move Check terminology up" })
-    .click();
+    .getByRole("button", { name: "Move Check terminology" })
+    .press("ArrowUp");
   await expect(
     library.locator("[data-library-prompt-id]").nth(1),
   ).toContainText("Check terminology");

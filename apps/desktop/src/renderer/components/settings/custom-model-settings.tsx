@@ -8,8 +8,12 @@ import {
   SaveIcon,
   Trash2Icon,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import {
+  SettingsIconAction,
+  SettingsInput,
+  SettingsUtility,
+  SettingsAction,
+} from "./settings-primitives";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
@@ -92,11 +96,9 @@ export function CustomModelSettings({
                   </div>
                 </Hint>
               </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-7 shrink-0 text-muted-foreground hover:text-destructive"
-                aria-label={`Remove ${model.id}`}
+              <SettingsIconAction
+                title={`Remove ${model.id}`}
+                className="hover:text-destructive"
                 onClick={() => {
                   const settings = useSettingsStore.getState();
                   if (
@@ -123,7 +125,7 @@ export function CustomModelSettings({
                 }}
               >
                 <Trash2Icon className="size-3.5" />
-              </Button>
+              </SettingsIconAction>
             </li>
           ))}
         </ul>
@@ -181,8 +183,9 @@ export function CustomModelSettings({
           }}
         >
           <div className="space-y-1.5">
-            <Input
-              ref={modelInput}
+            <SettingsInput
+              mono
+              inputRef={modelInput}
               id="custom-model-id"
               aria-label="Model ID"
               value={id}
@@ -202,7 +205,7 @@ export function CustomModelSettings({
                     ? "custom-model-verification-error"
                     : undefined
               }
-              className="h-8 w-full bg-background text-left font-mono text-xs"
+              className="w-full"
               onChange={(event) => {
                 resetVerification();
                 setId(event.target.value);
@@ -241,11 +244,7 @@ export function CustomModelSettings({
             </div>
           )}
           <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="h-8 text-xs"
+            <SettingsUtility
               onClick={() => {
                 resetVerification();
                 setAdding(false);
@@ -253,14 +252,11 @@ export function CustomModelSettings({
               }}
             >
               Cancel
-            </Button>
-            <Button
+            </SettingsUtility>
+            <SettingsAction
               type="submit"
               disabled={verifying}
               aria-busy={verifying}
-              size="sm"
-              variant="outline"
-              className="h-8 gap-1.5 text-xs"
             >
               {verifying ? (
                 <Loader2Icon className="size-3.5 animate-spin" />
@@ -270,24 +266,24 @@ export function CustomModelSettings({
                 <CheckIcon className="size-3.5" />
               )}
               {verifying ? "Verifying…" : verified ? "Save" : "Verify"}
-            </Button>
+            </SettingsAction>
           </div>
         </form>
       ) : (
-        <button
-          type="button"
-          className="flex w-full items-center justify-end gap-2 py-3 pr-2 text-right font-medium text-muted-foreground text-sm transition-colors hover:text-foreground"
-          onClick={() => {
-            resetVerification();
-            setId("");
-            setSubmitted(false);
-            setMessage("");
-            setAdding(true);
-          }}
-        >
-          <PlusIcon className="size-4" />
-          Add New
-        </button>
+        <div className="flex justify-end py-2">
+          <SettingsUtility
+            onClick={() => {
+              resetVerification();
+              setId("");
+              setSubmitted(false);
+              setMessage("");
+              setAdding(true);
+            }}
+          >
+            <PlusIcon className="size-4" />
+            Add new
+          </SettingsUtility>
+        </div>
       )}
       {message && (
         <p

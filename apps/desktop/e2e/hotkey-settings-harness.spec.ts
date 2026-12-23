@@ -10,7 +10,7 @@ test("customizes keyboard shortcuts and prevents conflicts", async ({
 
   await page.getByRole("button", { name: "Keyboard" }).click();
   await expect(
-    page.getByRole("heading", { name: "Keyboard Shortcuts" }),
+    page.getByRole("heading", { name: "Keyboard shortcuts" }),
   ).toBeVisible();
   const saveRow = page.locator('[data-settings-row-id="keyboard-save-file"]');
   const newWindowRow = page.locator(
@@ -58,7 +58,7 @@ test("customizes keyboard shortcuts and prevents conflicts", async ({
     "save-file": null,
   });
 
-  await page.getByRole("button", { name: "Reset All" }).click();
+  await page.getByRole("button", { name: "Reset all" }).click();
   await expect(saveRow).not.toContainText("Unassigned");
   await expect
     .poll(() =>

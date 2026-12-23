@@ -298,6 +298,101 @@ describe("SettingsWindow", () => {
     act(() => button!.click());
   }
 
+  it("keeps the storage breakdown mounted while inventory loads and links focus in both directions", async () => {
+    const host = vi.mocked(invoke);
+    let finish!: (inventory: unknown) => void;
+    const inventory = new Promise((resolve) => {
+      finish = resolve;
+    });
+    host.mockImplementation(async (command) =>
+      command === "desktop:storage:list" ? inventory : undefined,
+    );
+    try {
+      clickButton("Storage");
+      const section = container.querySelector(
+        '[aria-label="Storage settings"]',
+      )!;
+      const rows = () =>
+        Array.from(
+          section.querySelectorAll<HTMLElement>("[data-active][role=group]"),
+        );
+      const loadingRows = rows();
+      expect(loadingRows.map((row) => row.getAttribute("aria-label"))).toEqual([
+        "Stored projects",
+        "Shared app data",
+        "Settings and local data",
+        "Browser cache",
+      ]);
+      expect(section.textContent).toContain("Calculating…");
+      expect(
+        section.querySelector('[aria-label="Clear browser cache"]'),
+      ).toBeNull();
+      await act(async () =>
+        finish({
+          projects: [],
+          sharedBytes: 20,
+          profileBytes: 30,
+          browserCacheBytes: 50,
+          totalBytes: 100,
+        }),
+      );
+      expect(section.textContent).toContain("100 B");
+      rows().forEach((row, index) => expect(row).toBe(loadingRows[index]));
+      const cache = section.querySelector<HTMLButtonElement>(
+        '[aria-label="Browser cache: 50 B"]',
+      )!;
+      act(() => cache.focus());
+      expect(loadingRows[3].dataset.active).toBe("true");
+      act(() => loadingRows[1].focus());
+      expect(cache.classList).toContain("opacity-30");
+      expect(loadingRows[3].dataset.active).toBe("false");
+      act(() => loadingRows[1].blur());
+      expect(cache.classList).not.toContain("opacity-30");
+    } finally {
+      host.mockReset();
+    }
+  });
+
+  it("moves prompts across several rows and keeps the same grip for keyboard moves", async () => {
+    const { promptLibrary } = useSettingsStore.getState();
+    try {
+      await act(async () => clickButton("Agent"));
+      const grips = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>(
+            "[data-library-prompt-id] button[draggable=true]",
+          ),
+        );
+      const [first, second, third] = grips();
+      const drag = (target: Element, type: string) =>
+        act(async () => {
+          target.dispatchEvent(
+            Object.assign(
+              new Event(type, { bubbles: true, cancelable: true }),
+              {
+                dataTransfer: { setData: vi.fn() },
+              },
+            ),
+          );
+        });
+      await drag(first, "dragstart");
+      await drag(third, "dragover");
+      await drag(third, "drop");
+      expect(grips()[0]).toBe(second);
+      expect(grips()[2]).toBe(first);
+      await act(async () => {
+        first.focus();
+        first.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+        );
+      });
+      expect(grips()[1]).toBe(first);
+      expect(document.activeElement).toBe(first);
+    } finally {
+      act(() => useSettingsStore.setState({ promptLibrary }));
+    }
+  });
+
   it("exports a starter and copies the authoring instructions from Manage", async () => {
     ensureDesktopBrowserMocks();
     const harness = browserHarness()!;
@@ -451,9 +546,7 @@ describe("SettingsWindow", () => {
             ),
         );
       const row = (title: string) =>
-        panel.querySelector<HTMLButtonElement>(
-          `[aria-label="Reorder ${title}"]`,
-        )!;
+        panel.querySelector<HTMLButtonElement>(`[aria-label="Move ${title}"]`)!;
       const press = async (el: Element, key: string) =>
         act(async () => {
           el.dispatchEvent(
@@ -485,7 +578,8 @@ describe("SettingsWindow", () => {
         "lucide-message-square-text",
       ]);
       expect(panel.textContent).not.toContain("Zotero");
-      expect(row("Reading List").draggable).toBe(false);
+      expect(panel.textContent).toContain("Reading List");
+      expect(row("Reading List")).toBeNull();
       await press(tab("reviewer"), "Home");
       await press(tab("author"), "End");
       await press(tab("reviewer"), "ArrowLeft");
@@ -612,7 +706,13 @@ describe("SettingsWindow", () => {
       ).find((node) => node.textContent === "Title")!;
       await pressEnter(option);
       expect(select.textContent).toContain("Title");
+      const secret = input("API key");
+      const actions = () => secret.parentElement!.querySelectorAll("button");
+      expect(secret.placeholder).toBe("Enter key");
+      expect(actions()).toHaveLength(0);
       await edit("API key", "private", false);
+      expect(actions()).toHaveLength(1);
+      expect(actions()[0].textContent).toBe("Save");
       expect(input("API key").type).toBe("password");
       await button("Save");
       expect(input("API key").value).toBe("");
@@ -626,7 +726,19 @@ describe("SettingsWindow", () => {
         },
         secretKeysSet: ["token"],
       });
-      await button("Clear");
+      expect(secret.placeholder).toBe("••••••••");
+      expect(actions()).toHaveLength(1);
+      expect(actions()[0].getAttribute("aria-label")).toBe("Clear secret");
+      await edit("API key", "replacement", false);
+      expect(actions()).toHaveLength(1);
+      expect(actions()[0].textContent).toBe("Save");
+      await press(secret, "Escape");
+      expect(secret.value).toBe("");
+      expect(actions()[0].getAttribute("aria-label")).toBe("Clear secret");
+      await edit("API key", "replacement");
+      expect(secret.value).toBe("");
+      await button("Clear secret");
+      expect(actions()).toHaveLength(0);
       expect(container.textContent).not.toContain("Saved");
       await act(async () => {
         await store
@@ -836,7 +948,7 @@ describe("SettingsWindow", () => {
     expect(section()).not.toBeNull();
   });
 
-  it("preserves hidden overrides through Reset All and unassigns conflicts only after re-enable", async () => {
+  it("preserves hidden overrides through Reset all and unassigns conflicts only after re-enable", async () => {
     const info = vi.spyOn(toast, "info");
     const overrides = () =>
       useSettingsStore.getState().keyboardShortcutOverrides;
@@ -849,7 +961,7 @@ describe("SettingsWindow", () => {
       }),
     );
     clickButton("Keyboard");
-    clickButton("Reset All");
+    clickButton("Reset all");
     expect(overrides()).toEqual({ "zotero-quick-cite": "Alt+KeyJ" });
     const recorder = container.querySelector<HTMLButtonElement>(
       '[data-shortcut-action="save-file"]',
@@ -1097,7 +1209,7 @@ describe("SettingsWindow", () => {
     const zoteroSection = container.querySelector(
       '[aria-label="Zotero settings"]',
     )!;
-    expect(zoteroSection.textContent).toContain("Agent Tools (MCP)");
+    expect(zoteroSection.textContent).toContain("Agent tools (MCP)");
     const getItemToggle = zoteroSection.querySelector<HTMLButtonElement>(
       '[aria-label="zotero_get_item"]',
     )!;
@@ -1298,7 +1410,7 @@ describe("SettingsWindow", () => {
     expect(detector?.textContent).toBe("Detected");
     expect(
       detector?.querySelector('[aria-hidden="true"]')?.classList,
-    ).toContain("bg-emerald-600");
+    ).toContain("bg-emerald-500");
     expect(bbtSwitch.parentElement?.children).toHaveLength(2);
     expect(sectionText).not.toContain("Not detected");
     expect(sectionText).not.toContain("Not running");
@@ -1376,7 +1488,7 @@ describe("SettingsWindow", () => {
     const portInput = container.querySelector(
       'input[aria-label="Zotero local port"]',
     ) as HTMLInputElement | null;
-    expect(portInput?.previousElementSibling?.textContent).toBe(
+    expect(portInput?.parentElement?.previousElementSibling?.textContent).toBe(
       "http://127.0.0.1:",
     );
     expect(portInput?.value).toBe("23119");
@@ -1413,10 +1525,12 @@ describe("SettingsWindow", () => {
       localPort: 23120,
     });
     expect(portInput?.value).toBe("23120");
-    const resetPortBtn = portInput?.parentElement?.querySelector("button");
+    const resetPortBtn = portInput
+      ?.closest('[data-settings-row-id="zotero-local-port"]')
+      ?.querySelector("button");
     expect(resetPortBtn?.textContent).toBe("Reset");
     expect(resetPortBtn?.nextElementSibling).toBe(
-      portInput?.previousElementSibling,
+      portInput?.parentElement?.parentElement,
     );
     await act(async () => {
       resetPortBtn?.click();

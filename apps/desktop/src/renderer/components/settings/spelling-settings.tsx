@@ -1,6 +1,10 @@
 import { Trash2Icon } from "lucide-react";
 import { useMemo } from "react";
-import { Button } from "@/components/ui/button";
+import {
+  SettingsEmptyState,
+  SettingsIconAction,
+  SettingsListItem,
+} from "./settings-primitives";
 import { useSettingsStore } from "@/stores/settings-store";
 import {
   SPELLING_LANGUAGES,
@@ -20,7 +24,7 @@ export function SpellingSettings() {
 
   return (
     <section aria-label="Spell Check settings">
-      <SettingsRow id="spelling-language" title="Spelling Language">
+      <SettingsRow id="spelling-language" title="Spelling language">
         <SettingsDropdown
           ariaLabel="Spelling language"
           value={spellingLanguage}
@@ -34,33 +38,31 @@ export function SpellingSettings() {
         />
       </SettingsRow>
       <div data-settings-row-id="personal-dictionary" className="scroll-mt-4">
-        <SettingsGroup title="Personal Dictionary">
+        <SettingsGroup title="Personal dictionary">
           {sortedSpellingWords.length ? (
             <ul aria-label="Added words" className="divide-y divide-border/45">
               {sortedSpellingWords.map((word) => (
-                <li
-                  key={word}
-                  className="flex min-h-9 items-center justify-between gap-3 py-1.5 text-sm"
-                >
-                  <span className="wrap-anywhere min-w-0">{word}</span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="text-muted-foreground hover:text-destructive focus-visible:ring-1 focus-visible:ring-ring"
-                    aria-label={`Remove ${word}`}
-                    onClick={() => {
-                      useSettingsStore.getState().removeSpellingWord(word);
-                      broadcastSettingsChanged();
-                    }}
-                  >
-                    <Trash2Icon />
-                  </Button>
+                <li key={word} className="text-sm">
+                  <SettingsListItem
+                    title={word}
+                    action={
+                      <SettingsIconAction
+                        className="hover:text-destructive"
+                        title={`Remove ${word}`}
+                        onClick={() => {
+                          useSettingsStore.getState().removeSpellingWord(word);
+                          broadcastSettingsChanged();
+                        }}
+                      >
+                        <Trash2Icon />
+                      </SettingsIconAction>
+                    }
+                  />
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="py-3 text-muted-foreground text-sm">No added words</p>
+            <SettingsEmptyState>No added words</SettingsEmptyState>
           )}
         </SettingsGroup>
       </div>

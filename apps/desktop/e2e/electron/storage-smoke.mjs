@@ -186,6 +186,8 @@ try {
       value: "keep",
     });
   });
+  // The initial inventory can predate the cached response above.
+  await settings.getByRole("button", { name: "Refresh storage" }).click();
   await settings
     .getByRole("button", { name: "Clear browser cache", exact: true })
     .click();
@@ -232,7 +234,7 @@ try {
   await expect(confirmation).toBeHidden();
   await expect(
     row.getByRole("button", { name: "Clear cache", exact: true }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
   await assert.rejects(fs.stat(cacheFile), { code: "ENOENT" });
   assert.equal(
     await fs.readFile(path.join(project, "main.tex"), "utf8"),

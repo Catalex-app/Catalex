@@ -6,8 +6,8 @@ import {
 import type { PromptMode } from "../../../prompt-library";
 import { useEffect, useState } from "react";
 import {
-  ArrowDownIcon,
-  ArrowUpIcon,
+  type LucideIcon,
+  PencilIcon,
   Trash2Icon,
   ImageIcon,
   BanIcon,
@@ -25,7 +25,6 @@ import {
   promptIcon,
   promptIconLabel,
 } from "@/lib/prompt-icons";
-import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Hint } from "@/components/ui/tooltip";
 import {
@@ -41,7 +40,14 @@ import { useSettingsStore } from "@/stores/settings-store";
 import { cn } from "@/lib/utils";
 import { SettingsDropdown } from "./settings-dropdown";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
-import { SettingsSwitch } from "./settings-switch";
+import {
+  SettingsListItem,
+  SettingsEmptyState,
+  SettingsIconAction,
+  SettingsInput,
+  SettingsAction,
+  SettingsUtility,
+} from "./settings-primitives";
 
 const ICONS_PER_PAGE = 36;
 
@@ -50,8 +56,16 @@ export function PromptLibrarySettings({ mode }: { mode: PromptMode }) {
   const save = (prompt: LibraryPrompt) =>
     void updatePromptLibrary(mode, { id: prompt.id, enabled: prompt.enabled });
   const remove = useSettingsStore((state) => state.deleteLibraryPrompt);
-  const move = (id: string, direction: -1 | 1, _visibleIds?: string[]) =>
-    void updatePromptLibrary(mode, { id, direction });
+  const [drag, setDrag] = useState<{ id: string; over?: string } | null>(null);
+  async function move(from: number, to: number) {
+    if (from < 0 || to < 0 || to >= prompts.length || from === to) return;
+    const id = prompts[from].id;
+    // The catalog persists one adjacent move at a time.
+    const direction = to < from ? -1 : 1;
+    for (let index = from; index !== to; index += direction) {
+      await updatePromptLibrary(mode, { id, direction });
+    }
+  }
   const [draft, setDraft] = useState<LibraryPrompt | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
 
@@ -102,13 +116,10 @@ export function PromptLibrarySettings({ mode }: { mode: PromptMode }) {
   return (
     <div data-settings-row-id="agent-prompt-library" className="scroll-mt-4">
       <SettingsGroup
-        title="Prompt Library"
+        title="Prompt library"
         titleAction={
           PROMPT_CUSTOMIZATION_ENABLED ? (
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7 text-xs"
+            <SettingsAction
               disabled={Boolean(draft)}
               onClick={() => {
                 setDeleteId(null);
@@ -122,156 +133,106 @@ export function PromptLibrarySettings({ mode }: { mode: PromptMode }) {
               }}
             >
               Add prompt
-            </Button>
+            </SettingsAction>
           ) : undefined
         }
       >
         {prompts.map((prompt, index) => {
-          const Icon = libraryPromptIcon(prompt);
-          const label = (
-            <>
-              <span className="flex items-center gap-1.5">
-                {Icon && (
-                  <Icon
-                    aria-hidden="true"
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                )}
-                <span className="truncate">{prompt.title}</span>
-              </span>
-              <span className="block truncate text-muted-foreground text-xs">
-                {prompt.stages
-                  ?.map(
-                    (stage) =>
-                      REVIEW_STEPS.find((step) => step.id === stage)?.label,
-                  )
-                  .join(" · ") ??
-                  PROMPT_AVAILABILITY_OPTIONS.find(
-                    (option) => option.value === prompt.availability,
-                  )?.label}
-              </span>
-            </>
-          );
+          const subtitle =
+            prompt.stages
+              ?.map(
+                (stage) =>
+                  REVIEW_STEPS.find((step) => step.id === stage)?.label,
+              )
+              .join(" · ") ??
+            PROMPT_AVAILABILITY_OPTIONS.find(
+              (option) => option.value === prompt.availability,
+            )?.label;
           return (
             <div
               key={prompt.id}
               data-library-prompt-id={prompt.id}
-              className="flex min-w-0 flex-wrap items-center gap-1 border-border/45 border-b py-2"
+              className="border-border/45 border-t text-sm first:border-t-0"
             >
-              {PROMPT_CUSTOMIZATION_ENABLED ? (
-                <button
-                  type="button"
-                  className="min-w-0 flex-1 rounded-md px-1 py-1 text-left text-sm hover:bg-muted"
-                  disabled={Boolean(draft)}
-                  aria-label={`Edit ${prompt.title}`}
-                  onClick={() => {
-                    setDeleteId(null);
-                    setDraft({ ...prompt });
-                  }}
-                >
-                  {label}
-                </button>
-              ) : (
-                <div className="min-w-0 flex-1 px-1 py-1 text-sm">{label}</div>
-              )}
-              <SettingsSwitch
-                size="sm"
-                label={`Enable ${prompt.title}`}
+              <SettingsListItem
+                title={prompt.title}
+                icon={libraryPromptIcon(prompt) as LucideIcon | undefined}
+                subtitle={subtitle}
+                switchLabel={`Enable ${prompt.title}`}
                 checked={prompt.enabled}
                 onCheckedChange={(enabled) => {
-                  save({
-                    ...(prompts.find((item) => item.id === prompt.id) ??
-                      prompt),
-                    enabled,
-                  });
+                  save({ ...prompt, enabled });
                   setDraft((current) =>
                     current?.id === prompt.id
                       ? { ...current, enabled }
                       : current,
                   );
                 }}
+                reorder={{
+                  index,
+                  active: !!drag,
+                  target: drag?.over === prompt.id && drag.id !== prompt.id,
+                  start: () => setDrag({ id: prompt.id }),
+                  hover: () => {
+                    if (drag && drag.over !== prompt.id)
+                      setDrag({ ...drag, over: prompt.id });
+                  },
+                  end: () => setDrag(null),
+                  drop: () => {
+                    setDrag(null);
+                    void move(
+                      prompts.findIndex((item) => item.id === drag?.id),
+                      index,
+                    );
+                  },
+                  move: (to) => void move(index, to),
+                }}
+                action={
+                  PROMPT_CUSTOMIZATION_ENABLED &&
+                  (deleteId === prompt.id ? (
+                    <>
+                      <SettingsAction
+                        variant="destructive"
+                        onClick={() => {
+                          remove(prompt.id);
+                          setDeleteId(null);
+                        }}
+                      >
+                        Delete
+                      </SettingsAction>
+                      <SettingsUtility onClick={() => setDeleteId(null)}>
+                        Cancel
+                      </SettingsUtility>
+                    </>
+                  ) : (
+                    <>
+                      <SettingsIconAction
+                        title={`Edit ${prompt.title}`}
+                        disabled={Boolean(draft)}
+                        onClick={() => {
+                          setDeleteId(null);
+                          setDraft({ ...prompt });
+                        }}
+                      >
+                        <PencilIcon />
+                      </SettingsIconAction>
+                      <SettingsIconAction
+                        title={`Delete ${prompt.title}`}
+                        disabled={Boolean(draft)}
+                        className="hover:text-destructive"
+                        onClick={() => setDeleteId(prompt.id)}
+                      >
+                        <Trash2Icon />
+                      </SettingsIconAction>
+                    </>
+                  ))
+                }
               />
-              <Hint content="Move up">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`Move ${prompt.title} up`}
-                  disabled={index === 0}
-                  onClick={() =>
-                    move(
-                      prompt.id,
-                      -1,
-                      PROMPT_CUSTOMIZATION_ENABLED
-                        ? undefined
-                        : prompts.map((item) => item.id),
-                    )
-                  }
-                >
-                  <ArrowUpIcon className="size-3.5" />
-                </Button>
-              </Hint>
-              <Hint content="Move down">
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`Move ${prompt.title} down`}
-                  disabled={index === prompts.length - 1}
-                  onClick={() =>
-                    move(
-                      prompt.id,
-                      1,
-                      PROMPT_CUSTOMIZATION_ENABLED
-                        ? undefined
-                        : prompts.map((item) => item.id),
-                    )
-                  }
-                >
-                  <ArrowDownIcon className="size-3.5" />
-                </Button>
-              </Hint>
-              {PROMPT_CUSTOMIZATION_ENABLED &&
-                (deleteId === prompt.id ? (
-                  <>
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      className="h-7 text-xs"
-                      onClick={() => {
-                        remove(prompt.id);
-                        setDeleteId(null);
-                      }}
-                    >
-                      Delete
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 text-xs"
-                      onClick={() => setDeleteId(null)}
-                    >
-                      Cancel
-                    </Button>
-                  </>
-                ) : (
-                  <Hint content="Delete">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Delete ${prompt.title}`}
-                      disabled={Boolean(draft)}
-                      onClick={() => setDeleteId(prompt.id)}
-                    >
-                      <Trash2Icon className="size-3.5" />
-                    </Button>
-                  </Hint>
-                ))}
             </div>
           );
         })}
         {prompts.length === 0 && !draft && (
-          <p className="py-3 text-muted-foreground text-sm">
-            No saved prompts.
-          </p>
+          <SettingsEmptyState>No saved prompts.</SettingsEmptyState>
         )}
         {PROMPT_CUSTOMIZATION_ENABLED && draft && (
           <form
@@ -313,7 +274,8 @@ export function PromptLibrarySettings({ mode }: { mode: PromptMode }) {
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent align="start" className="w-64 space-y-2 p-2">
-                  <Input
+                  <SettingsInput
+                    className="w-full"
                     aria-label="Search icons"
                     placeholder="Search icons…"
                     value={iconSearch}
@@ -442,7 +404,8 @@ export function PromptLibrarySettings({ mode }: { mode: PromptMode }) {
                   )}
                 </PopoverContent>
               </Popover>
-              <Input
+              <SettingsInput
+                className="w-full"
                 autoFocus
                 aria-label="Prompt title"
                 placeholder="Prompt title"

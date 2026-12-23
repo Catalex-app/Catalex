@@ -72,77 +72,48 @@ for (const theme of ["light", "dark"]) {
     await expect(
       section.getByText("Folder unavailable", { exact: true }),
     ).toBeVisible();
-    const donut = page.getByTestId("storage-composition-donut");
-    await expect(donut).toBeVisible();
-    await expect(donut).toHaveAccessibleName(
-      /Stored projects.*Shared app data.*Settings and local data.*Browser cache/,
-    );
+    const bar = section.getByRole("group", { name: "Storage composition" });
+    await expect(bar).toBeVisible();
+    await expect(bar.getByRole("button")).toHaveCount(4);
+    const cache = bar.getByRole("button", { name: "Browser cache: 850.0 MB" });
+    const stored = bar.getByRole("button", {
+      name: "Stored projects: 708.0 MB",
+    });
+    const row = section.getByRole("group", {
+      name: "Browser cache",
+      exact: true,
+    });
+    const refresh = section.getByRole("button", { name: "Refresh storage" });
     await saveEvidence(page, {
       path: test.info().outputPath(`storage-overview-${theme}.png`),
       animations: "disabled",
     });
-    const legendItem = page.getByRole("button", {
-      name: "Browser cache 850.0 MB",
-      exact: true,
-    });
-    const initialBackground = await donut.evaluate(
-      (node) => (node as HTMLElement).style.background,
-    );
-    await legendItem.hover();
-    await expect
-      .poll(() =>
-        donut.evaluate((node) => (node as HTMLElement).style.background),
-      )
-      .toContain("color-mix");
+    await row.hover();
+    await expect(stored).toHaveCSS("opacity", "0.3");
+    await expect(cache).toHaveCSS("opacity", "1");
+    await refresh.hover();
+    await expect(stored).toHaveCSS("opacity", "1");
+    await row.focus();
+    await expect(stored).toHaveCSS("opacity", "0.3");
+    await refresh.focus();
+    await expect(stored).toHaveCSS("opacity", "1");
+    await cache.hover();
+    await expect(row).toHaveAttribute("data-active", "true");
+    await expect(stored).toHaveCSS("opacity", "0.3");
     await saveEvidence(page, {
       path: test.info().outputPath(`storage-hover-${theme}.png`),
       animations: "disabled",
     });
-    await page.getByRole("button", { name: "Refresh storage" }).hover();
-    await expect
-      .poll(() =>
-        donut.evaluate((node) => (node as HTMLElement).style.background),
-      )
-      .toBe(initialBackground);
-    await legendItem.focus();
-    await expect
-      .poll(() =>
-        donut.evaluate((node) => (node as HTMLElement).style.background),
-      )
-      .toContain("color-mix");
-    await page.getByRole("button", { name: "Refresh storage" }).focus();
-    await expect
-      .poll(() =>
-        donut.evaluate((node) => (node as HTMLElement).style.background),
-      )
-      .toBe(initialBackground);
-    const ring = await donut.boundingBox();
-    if (!ring) throw new Error("Donut is missing");
-    // The fixture's cache occupies the left side, projects the right side.
-    await page.mouse.move(ring.x + 8, ring.y + ring.height / 2);
-    await expect(legendItem).toHaveAttribute("data-active", "true");
-    await expect
-      .poll(() =>
-        donut.evaluate((node) => (node as HTMLElement).style.background),
-      )
-      .toContain("color-mix");
-    await saveEvidence(page, {
-      path: test.info().outputPath(`storage-ring-hover-${theme}.png`),
-      animations: "disabled",
-    });
-    await page.mouse.move(ring.x + ring.width - 8, ring.y + ring.height / 2);
+    await refresh.hover();
+    await expect(row).toHaveAttribute("data-active", "false");
+    await cache.focus();
+    await expect(row).toHaveAttribute("data-active", "true");
+    await stored.focus();
     await expect(
-      page.getByRole("button", {
-        name: "Stored projects 708.0 MB",
-        exact: true,
-      }),
+      section.getByRole("group", { name: "Stored projects", exact: true }),
     ).toHaveAttribute("data-active", "true");
-    await page.getByRole("button", { name: "Refresh storage" }).hover();
-    await expect
-      .poll(() =>
-        donut.evaluate((node) => (node as HTMLElement).style.background),
-      )
-      .toBe(initialBackground);
+    await refresh.focus();
+    await expect(cache).toHaveCSS("opacity", "1");
     const project = page.getByTestId("stored-project-paper");
     await project.getByRole("button", { name: /Research paper/ }).click();
     await expect(
@@ -164,7 +135,7 @@ for (const theme of ["light", "dark"]) {
     ).toBe(true);
     await project
       .getByRole("button", {
-        name: "About history budget for Research paper",
+        name: "About History budget",
         exact: true,
       })
       .hover();
@@ -194,7 +165,7 @@ for (const theme of ["light", "dark"]) {
     await expect(dialog).toBeHidden();
     await expect(
       project.getByRole("button", { name: "Clear cache", exact: true }),
-    ).toBeDisabled();
+    ).toHaveCount(0);
     await expect(project).toContainText("180.0 MB");
     const openProject = page.getByTestId("stored-project-open");
     await openProject
@@ -202,7 +173,7 @@ for (const theme of ["light", "dark"]) {
       .click();
     await expect(
       openProject.getByRole("button", { name: "Clear history", exact: true }),
-    ).toBeDisabled();
+    ).toHaveCount(0);
     await expect(
       openProject.getByRole("button", {
         name: "Remove stored data…",
@@ -409,7 +380,7 @@ test("history usage handles soft-budget overage and clearing history", async ({
   await expect(project.getByText("0 B used", { exact: true })).toBeVisible();
   await expect(
     project.getByRole("button", { name: "Clear history", exact: true }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
 });
 
 test("stored project paths use the shared full-text tooltip", async ({

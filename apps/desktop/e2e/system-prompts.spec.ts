@@ -130,7 +130,7 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
     .locator('[data-settings-row-id="agent-global-instructions"]')
     .locator("../..");
   await expect(
-    section.getByText("Global Instructions", { exact: true }),
+    section.getByText("Global instructions", { exact: true }),
   ).toBeVisible();
   const help = section.getByRole("button", {
     name: "About global instructions",
@@ -141,7 +141,7 @@ test("Global instructions require Edit and Save, preserve drafts, and synchroniz
     "Added after the app instructions.",
   );
   const headingBounds = await section
-    .getByText("Global Instructions", { exact: true })
+    .getByText("Global instructions", { exact: true })
     .boundingBox();
   const helpBounds = await help.boundingBox();
   expect(
@@ -449,7 +449,7 @@ test("the Prompts tabs and library stay available with all agents disabled", asy
     panel.getByText("App instructions", { exact: true }),
   ).toBeHidden();
   await expect(
-    panel.getByText("Global Instructions", { exact: true }),
+    panel.getByText("Global instructions", { exact: true }),
   ).toBeHidden();
   await expect(
     panel.getByText("Suggest wording", { exact: true }),

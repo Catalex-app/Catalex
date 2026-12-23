@@ -1,3 +1,4 @@
+import { SettingsEmptyState } from "./settings-primitives";
 import type { ReactNode } from "react";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
 import { SettingsSwitch } from "./settings-switch";
@@ -35,7 +36,7 @@ export function AgentToolsGroup({
   footer?: ReactNode;
 }) {
   return (
-    <SettingsGroup title="Agent Tools (MCP)" titleAction={titleAction}>
+    <SettingsGroup title="Agent tools (MCP)" titleAction={titleAction}>
       {headerRows}
       <SettingsRow
         id={exposeRowId}
@@ -50,29 +51,23 @@ export function AgentToolsGroup({
         />
       </SettingsRow>
       {tools.length === 0 && (
-        <p className="py-2 text-muted-foreground text-xs">{emptyText}</p>
+        <SettingsEmptyState>{emptyText}</SettingsEmptyState>
       )}
       {tools.length > 0 && (
-        <div className="border-border/45 border-t [&_[data-settings-row-id]]:sm:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="border-border/45 border-t">
           {tools.map((tool) => (
             <SettingsRow
               key={tool.name}
               id={`${toolRowIdPrefix}-${tool.name}`}
-              title=""
-              titleAction={
-                <div className="min-w-0 font-sans">
-                  <div className="text-foreground text-sm">{tool.name}</div>
-                  {tool.description && (
-                    <p
-                      className="line-clamp-2 text-muted-foreground text-xs"
-                      title={tool.description}
-                    >
-                      {tool.description}
-                    </p>
-                  )}
-                </div>
+              title={tool.name}
+              className="[&>div:first-child]:flex-1"
+              description={
+                tool.description && (
+                  <p className="line-clamp-2" title={tool.description}>
+                    {tool.description}
+                  </p>
+                )
               }
-              contentClassName="font-sans"
             >
               <SettingsSwitch
                 label={tool.name}

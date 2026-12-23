@@ -1,7 +1,6 @@
 import { useState } from "react";
 import {
   ChevronDownIcon,
-  GripVerticalIcon,
   FolderOpenIcon,
   Trash2Icon,
   type LucideIcon,
@@ -58,7 +57,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { cn } from "@/lib/utils";
+import {
+  SettingsAction,
+  SettingsEmptyState,
+  SettingsIconAction,
+  SettingsListItem,
+  SettingsNotice,
+  SettingsUtility,
+} from "./settings-primitives";
 import { SettingsSwitch } from "./settings-switch";
 import { broadcastSettingsChanged } from "./solar-mode-effect";
 
@@ -139,13 +145,12 @@ function ReviewDetails({ preview }: { preview: DraftPreview }) {
         </div>
       )}
       {preview.baselineTampered && (
-        <p
-          role="alert"
-          className="rounded-lg bg-amber-500/10 p-2 text-amber-800 dark:text-amber-300"
-        >
-          Installed files were modified outside Catalex — showing all incoming
-          files for full review.
-        </p>
+        <SettingsNotice tone="warning" callout>
+          <span role="alert">
+            Installed files were modified outside Catalex — showing all incoming
+            files for full review.
+          </span>
+        </SettingsNotice>
       )}
       {mcp && (
         <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2">
@@ -289,12 +294,11 @@ export function useExtensionActions() {
           </div>
           <div className="space-y-2">
             {error && (
-              <p
-                role="alert"
-                className="max-h-16 overflow-y-auto text-destructive text-xs"
-              >
-                {error}
-              </p>
+              <SettingsNotice tone="error">
+                <span role="alert" className="block max-h-16 overflow-y-auto">
+                  {error}
+                </span>
+              </SettingsNotice>
             )}
             <DialogFooter>
               <Button
@@ -360,35 +364,6 @@ export function useExtensionActions() {
       </Dialog>
     ),
   };
-}
-
-function extensionLabel(
-  Icon: LucideIcon,
-  name: string,
-  description: string,
-  roles: readonly ExtensionRole[],
-  version?: string,
-  problem?: string,
-) {
-  return (
-    <div className="flex min-w-0 gap-2">
-      <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-      <div className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]">
-        <div className="flex flex-wrap items-center gap-1.5 text-sm">
-          <span className="font-medium">{name}</span>
-          <span className="text-muted-foreground text-xs">
-            {[version, roleLabel(roles)].filter(Boolean).join(" · ")}
-          </span>
-          {problem && (
-            <span className="rounded-md bg-destructive/10 px-1.5 text-destructive text-xs">
-              {problem}
-            </span>
-          )}
-        </div>
-        <p className="text-muted-foreground text-xs">{description}</p>
-      </div>
-    </div>
-  );
 }
 
 export function ExtensionsManage({
@@ -482,33 +457,38 @@ export function ExtensionsManage({
   }
 
   return (
-    <section
-      aria-label="Manage extensions"
-      className="[&_[data-settings-row-id^=manage-ext-]]:sm:grid-cols-[minmax(0,1fr)_auto]"
-    >
+    <section aria-label="Manage extensions">
       <SettingsGroup title="Built-in">
-        {BUILTIN_EXTENSIONS.map(({ id, icon, name, description, roles }) => (
-          <SettingsRow
-            key={id}
-            id={`manage-ext-${id}`}
-            title=""
-            titleAction={extensionLabel(icon, name, description, roles)}
-            contentClassName="gap-1 font-sans"
-          >
-            <SettingsSwitch
-              label={
-                id === "zotero" ? "Enable Zotero extension" : "Spell Check"
+        {BUILTIN_EXTENSIONS.map(
+          ({ id, icon: Icon, name, description, roles }) => (
+            <SettingsRow
+              key={id}
+              id={`manage-ext-${id}`}
+              title={name}
+              icon={<Icon className="size-4 shrink-0 text-muted-foreground" />}
+              titleAction={
+                <span className="text-muted-foreground text-xs">
+                  {roleLabel(roles)}
+                </span>
               }
-              checked={enabled[id]}
-              disabled={pending || (id === "zotero" && loadingZotero)}
-              onCheckedChange={(next) => toggleBuiltin(id, next)}
-            />
-          </SettingsRow>
-        ))}
+              description={description}
+              className="[&>div:first-child]:flex-1"
+            >
+              <SettingsSwitch
+                label={
+                  id === "zotero" ? "Enable Zotero extension" : "Spell Check"
+                }
+                checked={enabled[id]}
+                disabled={pending || (id === "zotero" && loadingZotero)}
+                onCheckedChange={(next) => toggleBuiltin(id, next)}
+              />
+            </SettingsRow>
+          ),
+        )}
         {zoteroError && (
-          <p role="alert" className="text-destructive text-xs">
-            {zoteroError}
-          </p>
+          <SettingsNotice tone="error">
+            <span role="alert">{zoteroError}</span>
+          </SettingsNotice>
         )}
       </SettingsGroup>
       <SettingsGroup
@@ -517,9 +497,9 @@ export function ExtensionsManage({
           <div className="flex flex-wrap justify-end gap-1.5">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size="xs" variant="ghost" disabled={pending}>
+                <SettingsUtility disabled={pending}>
                   Authoring kit <ChevronDownIcon />
-                </Button>
+                </SettingsUtility>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem
@@ -539,75 +519,78 @@ export function ExtensionsManage({
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button
-              size="xs"
-              variant="outline"
+            <SettingsAction
               data-settings-row-id="install-extension"
               disabled={actions.busy}
               onClick={() => actions.previewFolder()}
             >
               <FolderOpenIcon />
               Install from folder
-            </Button>
+            </SettingsAction>
           </div>
         }
       >
         {error ? (
-          <p
-            role="alert"
-            className="wrap-anywhere py-2 text-destructive text-xs"
-          >
-            {error}
-          </p>
+          <SettingsNotice tone="error">
+            <span role="alert" className="wrap-anywhere">
+              {error}
+            </span>
+          </SettingsNotice>
         ) : (
           !extensions.length && (
-            <p className="py-3 text-muted-foreground text-xs">
+            <SettingsEmptyState>
               {loaded ? "No custom extensions installed." : "Loading…"}
-            </p>
+            </SettingsEmptyState>
           )
         )}
         {extensions.map((extension) => {
           const { id, manifest, enabled, trusted, status, error } = extension;
           const valid = trusted && status === "installed" && !!manifest;
           const name = manifest?.name ?? id;
+          const Icon = resolveExtensionIcon(manifest?.icon);
           return (
             <SettingsRow
               key={id}
               id={`manage-ext-${id}`}
-              title=""
-              titleAction={extensionLabel(
-                resolveExtensionIcon(manifest?.icon),
-                name,
-                error ?? manifest?.description ?? "Reinstall to enable.",
-                manifest?.roles ?? [],
-                manifest?.version,
-                valid
-                  ? undefined
-                  : status === "tampered"
-                    ? "Tampered"
-                    : "Error",
-              )}
+              title={name}
+              icon={<Icon className="size-4 shrink-0 text-muted-foreground" />}
+              titleAction={
+                manifest && (
+                  <span className="text-muted-foreground text-xs">
+                    {[manifest.version, roleLabel(manifest.roles)]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                )
+              }
+              className="wrap-anywhere [&>div:first-child]:flex-1"
+              description={
+                error ?? manifest?.description ?? "Reinstall to enable."
+              }
+              message={
+                !valid && (
+                  <span className="text-destructive">
+                    {status === "tampered" ? "Tampered" : "Error"}
+                  </span>
+                )
+              }
               contentClassName="gap-1 font-sans"
             >
-              <Button
-                size="xs"
-                variant="ghost"
+              <SettingsUtility
                 disabled={actions.busy}
                 aria-label={`Update ${name}`}
                 onClick={() => actions.previewFolder(id)}
               >
                 Update
-              </Button>
-              <Button
-                size="icon-xs"
-                variant="ghost"
+              </SettingsUtility>
+              <SettingsIconAction
                 disabled={actions.busy}
-                aria-label={`Remove ${name}`}
+                title={`Remove ${name}`}
                 className="text-muted-foreground hover:text-destructive"
                 onClick={() => actions.remove(extension)}
               >
                 <Trash2Icon />
-              </Button>
+              </SettingsIconAction>
               <SettingsSwitch
                 label={`Enable ${name}`}
                 checked={valid && enabled}
@@ -621,7 +604,7 @@ export function ExtensionsManage({
         })}
       </SettingsGroup>
       <div data-settings-row-id="sidebar-order">
-        <SettingsGroup title="Sidebar Order">
+        <SettingsGroup title="Sidebar order">
           <div className="flex justify-start pt-3 pb-3">
             <SettingsTabBar
               id="sidebar-order"
@@ -639,101 +622,57 @@ export function ExtensionsManage({
             id="sidebar-order-panel"
             role="tabpanel"
             aria-labelledby={`sidebar-order-tab-${role}`}
-            className="overflow-hidden rounded-xl border border-border/60 bg-background/50 dark:bg-muted/20"
+            className="text-sm"
           >
-            <div className="border-border/60 border-b bg-muted/40 px-3 py-1.5 font-medium text-[11px] text-muted-foreground">
-              Workspace
-            </div>
-            {CORE_SIDEBAR_ORDER[role].map((key) => {
-              const { title, Icon } = CORE_SIDEBAR_SECTIONS[key];
-              return (
-                <div
-                  key={key}
-                  data-sidebar-order-core={key}
-                  className="flex h-8 items-center gap-2 px-3 text-muted-foreground text-xs"
-                >
-                  <Icon className="size-3.5 shrink-0" />
-                  <span className="truncate">{title}</span>
-                </div>
-              );
-            })}
-            <div className="border-border/60 border-y bg-muted/40 px-3 py-1.5 font-medium text-[11px] text-muted-foreground">
-              Extensions
-            </div>
-            {!ordered.length && (
-              <p className="py-3 text-center text-muted-foreground text-xs">
-                No sidebar extensions enabled.
-              </p>
-            )}
-            {ordered.map(({ key, title, Icon }, index) => (
-              <button
-                key={key}
-                type="button"
-                aria-label={`Reorder ${title}`}
-                aria-roledescription="sortable"
-                aria-keyshortcuts="ArrowUp ArrowDown"
-                aria-disabled={!sortable || pending}
-                draggable={sortable && !pending}
-                className={cn(
-                  "relative flex h-9 w-full items-center gap-2 bg-background px-3 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                  sortable &&
-                    !pending &&
-                    "cursor-grab hover:bg-accent active:cursor-grabbing",
-                  drag?.over === key &&
-                    source >= 0 &&
-                    source !== index &&
-                    "after:absolute after:inset-x-2 after:h-0.5 after:rounded-full after:bg-primary",
-                  source < index ? "after:bottom-0" : "after:top-0",
-                )}
-                onKeyDown={(event) => {
-                  if (event.key !== "ArrowUp" && event.key !== "ArrowDown")
-                    return;
-                  event.preventDefault();
-                  move(index, index + (event.key === "ArrowUp" ? -1 : 1));
-                }}
-                onDragStart={(event) => {
-                  event.dataTransfer.effectAllowed = "move";
-                  event.dataTransfer.setData(
-                    "application/x-catalex-sidebar-section",
-                    key,
+            <SettingsGroup title="Workspace">
+              <div className="divide-y divide-border/45">
+                {CORE_SIDEBAR_ORDER[role].map((key) => {
+                  const { title, Icon } = CORE_SIDEBAR_SECTIONS[key];
+                  return (
+                    <div key={key} data-sidebar-order-core={key}>
+                      <SettingsListItem fixed title={title} icon={Icon} />
+                    </div>
                   );
-                  setDrag({ key });
-                }}
-                onDragOver={(event) => {
-                  if (!drag || source < 0) return;
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "move";
-                  if (drag.over !== key) setDrag({ ...drag, over: key });
-                }}
-                onDragLeave={(event) => {
-                  if (
-                    drag?.over === key &&
-                    !event.currentTarget.contains(
-                      event.relatedTarget as Node | null,
-                    )
-                  )
-                    setDrag({ key: drag.key });
-                }}
-                onDrop={(event) => {
-                  if (!drag) return;
-                  event.preventDefault();
-                  setDrag(null);
-                  move(source, index);
-                }}
-                onDragEnd={() => setDrag(null)}
-              >
-                <GripVerticalIcon
-                  className={cn(
-                    "size-3.5 shrink-0",
-                    sortable && !pending
-                      ? "text-muted-foreground/60"
-                      : "text-muted-foreground/25",
-                  )}
+                })}
+              </div>
+            </SettingsGroup>
+            <SettingsGroup title="Extensions">
+              {!ordered.length && (
+                <SettingsEmptyState>
+                  No sidebar extensions enabled.
+                </SettingsEmptyState>
+              )}
+              {ordered.map(({ key, title, Icon }, index) => (
+                <SettingsListItem
+                  key={key}
+                  title={title}
+                  icon={Icon}
+                  fixed={!sortable}
+                  reorder={
+                    sortable
+                      ? {
+                          index,
+                          active: source >= 0 && !pending,
+                          target: drag?.over === key && source !== index,
+                          start: () => {
+                            if (!pending) setDrag({ key });
+                          },
+                          hover: () => {
+                            if (drag && drag.over !== key)
+                              setDrag({ ...drag, over: key });
+                          },
+                          end: () => setDrag(null),
+                          drop: () => {
+                            setDrag(null);
+                            move(source, index);
+                          },
+                          move: (to) => move(index, to),
+                        }
+                      : undefined
+                  }
                 />
-                <Icon className="size-4 shrink-0 text-muted-foreground" />
-                <span className="truncate">{title}</span>
-              </button>
-            ))}
+              ))}
+            </SettingsGroup>
           </div>
         </SettingsGroup>
       </div>
