@@ -9,11 +9,12 @@ import {
 import {
   AppZoomControl,
   SettingsDropdown,
-  SolarizeDropdown,
   EditorFontSizeDropdown,
   THEME_OPTIONS,
   EDITOR_COLOR_SCHEME_OPTIONS,
 } from "@/components/settings/settings-window";
+import { SolarizeSlider } from "@/components/settings/appearance-pickers";
+import { SOLAR_MODE_LABELS } from "@/components/settings/settings-dropdown";
 import { SidebarFiles } from "@/components/workspace/sidebar-files";
 import { WorkspacePanel } from "@/components/workspace/workspace-panel";
 import { HistorySnapshotContent } from "@/components/workspace/history-snapshot-content";
@@ -121,7 +122,7 @@ export function OnboardingAppearance() {
           <OnboardingTitle text="Get comfortable." />
         </h1>
         <div className="pb-3">
-          <SettingsGroup title="General">
+          <SettingsGroup title="Display">
             <SettingsRow title="Appearance">
               <SettingsDropdown
                 ariaLabel="Appearance"
@@ -130,14 +131,25 @@ export function OnboardingAppearance() {
                 onChange={setTheme}
               />
             </SettingsRow>
-            <SettingsRow title="App Zoom">
-              <AppZoomControl />
-            </SettingsRow>
-            <SettingsRow id="onboarding-solarize" title="Solarize">
-              <SolarizeDropdown
+            <SettingsRow
+              id="onboarding-solarize"
+              title="Solarize"
+              className="flex-nowrap"
+              contentClassName="flex-1 flex-nowrap"
+              status={
+                <span className="inline-block min-w-[30px] text-right">
+                  {SOLAR_MODE_LABELS[settings.solarModeLevel]}
+                </span>
+              }
+            >
+              <SolarizeSlider
                 value={settings.solarModeLevel}
-                onValueChange={settings.setSolarModeLevel}
+                onChange={settings.setSolarModeLevel}
+                className="w-[156px]"
               />
+            </SettingsRow>
+            <SettingsRow title="App zoom">
+              <AppZoomControl />
             </SettingsRow>
           </SettingsGroup>
           <SettingsGroup title="Editor">

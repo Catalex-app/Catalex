@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 // Ratchet for e2e/**/*.spec.ts. Lower this when removing sleeps. Never raise it.
 const maxTimeouts = 75;
 // Outside ui/ and settings/, lower this as legacy focus utilities are removed.
-const maxLegacyFocusMatches = 51;
+const maxLegacyFocusMatches = 48;
 const maxCoreCases = 40;
 const maxReleaseCases = 120;
 const groups = ["core", "specialist", "localCanary", "support"];

@@ -119,7 +119,7 @@ export function SettingsGroup({
       {bare
         ? children
         : children && (
-            <div className="rounded-xl bg-background px-4 dark:bg-white/[0.045]">
+            <div className="rounded-xl bg-[var(--settings-card-bg)] px-4">
               {children}
             </div>
           )}

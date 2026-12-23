@@ -24,7 +24,7 @@ export function SpellingSettings() {
 
   return (
     <section aria-label="Spell Check settings">
-      <SettingsGroup>
+      <SettingsGroup title="Language">
         <SettingsRow id="spelling-language" title="Spelling language">
           <SettingsDropdown
             ariaLabel="Spelling language"

@@ -55,6 +55,14 @@ test("fullscreen onboarding persists choices and enters the full app @core", asy
   await page.getByRole("option", { name: /MacTeX/ }).click();
   await page.getByRole("tab", { name: /Tectonic/ }).click();
   await page.getByRole("switch", { name: "Default backend" }).click();
+  const switches = page
+    .getByRole("tabpanel", { name: /Codex/ })
+    .getByRole("switch");
+  await expect(switches).toHaveCount(2);
+  const [enableRight, defaultRight] = await switches.evaluateAll((controls) =>
+    controls.map((control) => control.getBoundingClientRect().right),
+  );
+  expect(enableRight).toBe(defaultRight);
   await page.getByRole("tab", { name: /Claude/ }).click();
   await page.getByRole("switch", { name: "Default provider" }).click();
   await page
@@ -299,10 +307,9 @@ test("appearance preview follows settings and switches example files", async ({
   await page.getByRole("option", { name: "18px", exact: true }).click();
   await expect(editor.locator(".cm-editor")).toHaveCSS("font-size", "18px");
   await page
-    .locator('[data-settings-row-id="onboarding-solarize"]')
-    .getByRole("combobox")
+    .locator('[data-settings-row-id="onboarding-solarize"] label[title="Med"]')
     .click();
-  await page.getByRole("option", { name: "Med", exact: true }).click();
+  await expect(page.getByRole("radio", { name: "Med" })).toBeChecked();
   await expect(page.locator("html")).toHaveClass(/solar-mode/);
   await page.getByRole("button", { name: "paper.tex", exact: true }).click();
   await saveEvidence(page, "test-results/onboarding-preview-light.png");

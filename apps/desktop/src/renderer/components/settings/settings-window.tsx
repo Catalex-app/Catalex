@@ -35,7 +35,6 @@ import {
 } from "./settings-dropdown";
 export {
   SettingsDropdown,
-  SolarizeDropdown,
   EDITOR_COLOR_SCHEME_OPTIONS,
 } from "./settings-dropdown";
 import { LatexInstallationControl } from "@/components/latex-installation";
@@ -2453,13 +2452,13 @@ export function SettingsWindow() {
           <div className="min-h-0 flex-1 pr-2">
             <div
               ref={contentScrollRef}
-              className="app-scrollbar h-full min-h-0 overflow-auto rounded-panel border border-border/70 bg-muted/45 dark:bg-muted/25"
+              className="app-scrollbar h-full min-h-0 overflow-auto rounded-panel border border-border/70 bg-muted/45 [--settings-card-bg:var(--background)] dark:bg-muted/25 dark:[--settings-card-bg:rgb(255_255_255/0.045)]"
             >
               <div className="mx-auto w-full max-w-4xl px-4 py-3.5">
                 {activeSection === "appearance" && (
                   <section>
                     <div>
-                      <SettingsGroup title="General">
+                      <SettingsGroup title="Display">
                         <PickerRow id="appearance-theme" title="Appearance">
                           <AppearancePicker
                             value={resolvedTheme}
@@ -2571,7 +2570,7 @@ export function SettingsWindow() {
 
                 {activeSection === "cat" && (
                   <section>
-                    <SettingsGroup>
+                    <SettingsGroup title="Cat">
                       <SettingsRow id="cat-display" title="Display">
                         <SettingsDropdown
                           value={catDisplayMode}
@@ -2650,11 +2649,11 @@ export function SettingsWindow() {
                   <section>
                     <div>
                       <section
-                        aria-label="Agent configuration"
+                        aria-label="Providers"
                         data-settings-row-id="agent-provider-tabs"
                       >
                         <SettingsGroup
-                          title="Agent configuration"
+                          title="Providers"
                           headerSlot={
                             <SettingsTabBar
                               label="Agent provider"
@@ -3372,7 +3371,7 @@ export function SettingsWindow() {
                 )}
                 {activeSection === "about" && (
                   <section>
-                    <SettingsGroup>
+                    <SettingsGroup title="Application">
                       <SettingsRow
                         id="about-version"
                         title="Version"

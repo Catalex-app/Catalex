@@ -15,11 +15,7 @@ import {
   type SolarModeLevel,
   useSettingsStore,
 } from "@/stores/settings-store";
-import {
-  applySolarModeLevel,
-  broadcastSettingsChanged,
-  broadcastSolarModePreview,
-} from "./solar-mode-effect";
+import { broadcastSettingsChanged } from "./solar-mode-effect";
 
 export const UI_THEME_OPTIONS = UI_THEMES.map(({ id, label }) => ({
   value: id,
@@ -62,7 +58,7 @@ export const SOLAR_MODE_OPTIONS: Array<{
 ];
 
 export const SETTINGS_DROPDOWN_TRIGGER_CLASS =
-  "ml-auto h-8 w-auto min-w-0 max-w-full justify-end rounded-lg border-transparent bg-transparent px-2 font-sans font-normal text-foreground shadow-none hover:bg-background/70 dark:bg-transparent dark:hover:bg-muted/55";
+  "ml-auto h-8 w-auto min-w-0 max-w-[min(100%,16rem)] justify-end rounded-lg border-transparent bg-transparent px-2 font-sans font-normal text-foreground shadow-none hover:bg-background/70 dark:bg-transparent dark:hover:bg-muted/55";
 
 export function SettingsDropdown<T extends string>({
   value,
@@ -224,50 +220,6 @@ export function SettingsDropdown<T extends string>({
             </div>
           );
         })}
-      </SelectContent>
-    </Select>
-  );
-}
-
-export function SolarizeDropdown({
-  value,
-  onValueChange,
-}: {
-  value: SolarModeLevel;
-  onValueChange: (value: SolarModeLevel) => void;
-}) {
-  const previewSolarModeLevel = (level: SolarModeLevel) => {
-    applySolarModeLevel(level);
-    broadcastSolarModePreview(level);
-  };
-
-  return (
-    <Select
-      value={String(value)}
-      onOpenChange={(open) => {
-        if (!open) previewSolarModeLevel(value);
-      }}
-      onValueChange={(next) => onValueChange(Number(next) as SolarModeLevel)}
-    >
-      <SelectTrigger
-        size="sm"
-        className={SETTINGS_DROPDOWN_TRIGGER_CLASS}
-        aria-label="Solarize"
-      >
-        <span>{SOLAR_MODE_LABELS[value]}</span>
-      </SelectTrigger>
-      <SelectContent position="popper" align="end" className="rounded-xl">
-        {SOLAR_MODE_OPTIONS.map((option) => (
-          <SelectItem
-            className="justify-start rounded-lg"
-            key={option.value}
-            onMouseEnter={() => previewSolarModeLevel(option.value)}
-            onMouseLeave={() => previewSolarModeLevel(value)}
-            value={String(option.value)}
-          >
-            {option.label}
-          </SelectItem>
-        ))}
       </SelectContent>
     </Select>
   );

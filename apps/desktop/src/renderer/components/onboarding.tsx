@@ -57,7 +57,10 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ButtonGroup } from "@/components/ui/button-group";
+import {
+  ButtonGroup,
+  buttonGroupItemClass,
+} from "@/components/ui/button-group";
 import { ClaudeSetup } from "@/components/claude-setup";
 import { CodexSetup } from "@/components/codex-setup";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -144,6 +147,7 @@ export function Onboarding() {
   const [backend, setBackend] = useState(settings.compilerBackend);
   const agents = { claude, codex, pi, antigravity };
   const agent = agents[provider];
+  const providerEnabled = settings.enabledProviders[provider];
   const noAgentAvailable = AGENT_OPTIONS.every(
     ({ value }) =>
       !settings.enabledProviders[value] || agents[value].status !== "ready",
@@ -286,7 +290,7 @@ export function Onboarding() {
                       <OnboardingTitle text="Welcome to" />
                     </span>{" "}
                     <span style={{ fontFamily: HANDWRITTEN_CAT_FONT }}>
-                      <OnboardingTitle text={PRODUCT_NAME + "."} offset={11} />
+                      <OnboardingTitle text={`${PRODUCT_NAME}.`} offset={11} />
                     </span>
                   </>
                 ) : (
@@ -366,10 +370,8 @@ export function Onboarding() {
                             aria-controls="onboarding-backend-panel"
                             aria-selected={backend === option.value}
                             className={cn(
-                              "flex h-7 items-center gap-2 rounded-md px-3 font-medium text-sm focus-visible:outline-2 focus-visible:outline-ring",
-                              backend === option.value
-                                ? "bg-background text-foreground shadow-sm"
-                                : "text-muted-foreground hover:bg-background/70",
+                              "flex h-7 items-center gap-2 rounded-md px-3 font-medium text-sm",
+                              buttonGroupItemClass(backend === option.value),
                             )}
                             onClick={() => setBackend(option.value)}
                           >
@@ -514,7 +516,7 @@ export function Onboarding() {
                                         <button
                                           type="button"
                                           aria-label="Installation folder"
-                                          className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+                                          className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
                                         >
                                           <FolderOpen className="size-4" />
                                         </button>
@@ -607,10 +609,8 @@ export function Onboarding() {
                           aria-controls="onboarding-agent-panel"
                           aria-selected={provider === option.value}
                           className={cn(
-                            "flex h-7 items-center gap-2 rounded-md px-3 font-medium text-sm focus-visible:outline-2 focus-visible:outline-ring",
-                            provider === option.value
-                              ? "bg-background text-foreground shadow-sm"
-                              : "text-muted-foreground hover:bg-background/70",
+                            "flex h-7 items-center gap-2 rounded-md px-3 font-medium text-sm",
+                            buttonGroupItemClass(provider === option.value),
                           )}
                           onClick={() => setProvider(option.value)}
                         >
@@ -655,64 +655,10 @@ export function Onboarding() {
                     aria-labelledby={`onboarding-agent-${provider}`}
                     className="min-w-0"
                   >
-                    <ProviderToggle provider={provider} />
-                    {settings.enabledProviders[provider] &&
-                      (agent.status !== "ready" ||
-                        (provider === "pi" && (pi.error || pi.modelsError)) ||
-                        (provider === "antigravity" &&
-                          !antigravity.models.length)) && (
-                        <div className="mb-4">
-                          {provider === "pi" ? (
-                            <p
-                              role="status"
-                              className="text-muted-foreground text-sm"
-                            >
-                              {pi.status === "checking"
-                                ? "Checking Pi…"
-                                : (pi.error ??
-                                  pi.modelsError ??
-                                  "Install and configure Pi in your terminal.")}{" "}
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                disabled={
-                                  pi.status === "checking" ||
-                                  pi.modelsStatus === "loading"
-                                }
-                                onClick={() => void pi.checkStatus()}
-                              >
-                                Check again
-                              </Button>
-                            </p>
-                          ) : (
-                            {
-                              claude: <ClaudeSetup />,
-                              codex: <CodexSetup />,
-                              antigravity:
-                                antigravity.status === "not-installed" ? (
-                                  <MissingInstallationCard
-                                    title="Antigravity CLI not found"
-                                    description="Install Antigravity CLI in your terminal, then check again."
-                                  >
-                                    <Button
-                                      variant="outline"
-                                      onClick={() =>
-                                        void antigravity.checkStatus()
-                                      }
-                                    >
-                                      Retry
-                                    </Button>
-                                  </MissingInstallationCard>
-                                ) : (
-                                  <ProviderSetupStatus setup={antigravity} />
-                                ),
-                            }[provider]
-                          )}
-                        </div>
-                      )}
                     <SettingsGroup>
+                      <ProviderToggle provider={provider} />
                       {provider === "pi" &&
-                        settings.enabledProviders.pi &&
+                        providerEnabled &&
                         piPathSettings.map((field) => (
                           <SettingsRow
                             key={field.id}
@@ -806,22 +752,78 @@ export function Onboarding() {
                       {agent.status !== "not-installed" && (
                         <ProviderPermissionSettings provider={provider} />
                       )}
-                      {"modelsError" in agent && agent.modelsError && (
-                        <p
-                          role="status"
-                          className="py-2 text-muted-foreground text-sm"
-                        >
-                          Could not load models.{" "}
-                          <button
-                            type="button"
-                            className="underline"
-                            onClick={() => void agent.refreshModels()}
+                      {providerEnabled &&
+                        "modelsError" in agent &&
+                        agent.modelsError && (
+                          <p
+                            role="status"
+                            className="py-2 text-muted-foreground text-sm"
                           >
-                            Retry
-                          </button>
-                        </p>
-                      )}
+                            Could not load models.{" "}
+                            <button
+                              type="button"
+                              className="underline"
+                              onClick={() => void agent.refreshModels()}
+                            >
+                              Retry
+                            </button>
+                          </p>
+                        )}
                     </SettingsGroup>
+                    {providerEnabled &&
+                      (agent.status !== "ready" ||
+                        (provider === "pi" && (pi.error || pi.modelsError)) ||
+                        (provider === "antigravity" &&
+                          !antigravity.models.length)) && (
+                        <div className="mt-3">
+                          {provider === "pi" ? (
+                            <p
+                              role="status"
+                              className="text-muted-foreground text-sm"
+                            >
+                              {pi.status === "checking"
+                                ? "Checking Pi…"
+                                : (pi.error ??
+                                  pi.modelsError ??
+                                  "Install and configure Pi in your terminal.")}{" "}
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={
+                                  pi.status === "checking" ||
+                                  pi.modelsStatus === "loading"
+                                }
+                                onClick={() => void pi.checkStatus()}
+                              >
+                                Check again
+                              </Button>
+                            </p>
+                          ) : (
+                            {
+                              claude: <ClaudeSetup />,
+                              codex: <CodexSetup />,
+                              antigravity:
+                                antigravity.status === "not-installed" ? (
+                                  <MissingInstallationCard
+                                    title="Antigravity CLI not found"
+                                    description="Install Antigravity CLI in your terminal, then check again."
+                                  >
+                                    <Button
+                                      variant="outline"
+                                      onClick={() =>
+                                        void antigravity.checkStatus()
+                                      }
+                                    >
+                                      Retry
+                                    </Button>
+                                  </MissingInstallationCard>
+                                ) : (
+                                  <ProviderSetupStatus setup={antigravity} />
+                                ),
+                            }[provider]
+                          )}
+                        </div>
+                      )}
                   </div>
                 </section>
               </div>

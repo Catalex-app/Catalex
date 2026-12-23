@@ -232,7 +232,7 @@ test("provider tabs separate navigation from the exclusive default choice", asyn
       .getByRole("combobox"),
   ).toHaveText("GPT-5.4");
   const configuration = page.getByRole("region", {
-    name: "Agent configuration",
+    name: "Providers",
     exact: true,
   });
   await expect(configuration.getByRole("tablist")).toBeVisible();

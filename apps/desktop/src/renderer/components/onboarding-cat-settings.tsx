@@ -11,7 +11,7 @@ import {
   CAT_TIMEZONE_OPTIONS,
   CAT_COUNTDOWN_OPTIONS,
 } from "@/components/settings/settings-window";
-import { Input } from "@/components/ui/input";
+import { SettingsInput } from "@/components/settings/settings-primitives";
 import { useSettingsStore } from "@/stores/settings-store";
 
 export function OnboardingCatSettings() {
@@ -19,7 +19,7 @@ export function OnboardingCatSettings() {
   const [customText, setCustomText] = useState(s.catCustomText);
   return (
     <div>
-      <SettingsGroup>
+      <SettingsGroup title="Cat">
         <SettingsRow title="Display">
           <SettingsDropdown
             ariaLabel="Cat display"
@@ -62,7 +62,8 @@ export function OnboardingCatSettings() {
             </SettingsRow>
             {s.catStaticDisplay === "custom" && (
               <SettingsRow title="Your message">
-                <Input
+                <SettingsInput
+                  className="w-48"
                   aria-label="Your message"
                   maxLength={28}
                   value={customText}
@@ -77,7 +78,7 @@ export function OnboardingCatSettings() {
         )}
       </SettingsGroup>
       <p className="mt-5 text-muted-foreground text-sm">
-        You can change this anytime in Settings → Cats.
+        You can change this anytime in Settings → Cat.
       </p>
     </div>
   );
