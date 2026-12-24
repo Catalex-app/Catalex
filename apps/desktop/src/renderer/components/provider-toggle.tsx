@@ -7,6 +7,7 @@ import {
 } from "@/stores/settings-store";
 import type { ComponentProps } from "react";
 import { HARNESSES } from "@/lib/agent-harness";
+import { AgentEffortSlider } from "./settings/agent-effort-slider";
 import { SettingsDropdown } from "./settings/settings-dropdown";
 import { broadcastSettingsChanged } from "./settings/solar-mode-effect";
 import { SettingsRow } from "./settings/settings-layout";
@@ -36,7 +37,10 @@ export function ProviderSettings({
 }: {
   provider: ChatProvider;
   model?: ComponentProps<typeof SettingsDropdown<string>>;
-  effort?: ComponentProps<typeof SettingsDropdown<string>>;
+  effort?: Pick<
+    ComponentProps<typeof AgentEffortSlider<string>>,
+    "value" | "options" | "disabled" | "onChange"
+  >;
   status?: string;
   defaultLabel?: string;
 }) {
@@ -69,7 +73,11 @@ export function ProviderSettings({
       )}
       {effort && (
         <SettingsRow id={`agent-${provider}-level`} title="Thinking level">
-          <SettingsDropdown ariaLabel="Thinking level" {...effort} />
+          <AgentEffortSlider
+            provider={provider}
+            ariaLabel="Thinking level"
+            {...effort}
+          />
         </SettingsRow>
       )}
     </>

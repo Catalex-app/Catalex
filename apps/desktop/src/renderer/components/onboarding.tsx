@@ -22,6 +22,7 @@ import { OnboardingTitle } from "@/components/onboarding-title";
 import { OnboardingCatSettings } from "@/components/onboarding-cat-settings";
 import { LatexInstallationControl } from "@/components/latex-installation";
 import { Hint } from "@/components/ui/tooltip";
+import { AgentEffortSlider } from "@/components/settings/agent-effort-slider";
 import { claudeModelEfforts } from "@/lib/claude-models";
 import { codexEffortLabel } from "@/lib/codex-models";
 import {
@@ -697,7 +698,8 @@ export function Onboarding() {
                           claude.models.find((m) => m.value === model),
                         ).length > 0 && (
                           <SettingsRow title="Thinking level">
-                            <SettingsDropdown
+                            <AgentEffortSlider
+                              provider={provider}
                               ariaLabel="Thinking level"
                               value={settings.defaultClaudeEffortLevel}
                               onChange={settings.setDefaultClaudeEffortLevel}
@@ -715,7 +717,8 @@ export function Onboarding() {
                         )}
                       {agent.status === "ready" && provider === "codex" && (
                         <SettingsRow title="Thinking level">
-                          <SettingsDropdown
+                          <AgentEffortSlider
+                            provider={provider}
                             ariaLabel="Thinking level"
                             value={settings.defaultCodexReasoningEffort}
                             onChange={settings.setDefaultCodexReasoningEffort}
@@ -736,7 +739,8 @@ export function Onboarding() {
                         provider === "pi" &&
                         piEffortOptions.length > 0 && (
                           <SettingsRow title="Thinking level">
-                            <SettingsDropdown
+                            <AgentEffortSlider
+                              provider={provider}
                               ariaLabel="Thinking level"
                               value={
                                 piEffort ?? settings.defaultPiReasoningEffort

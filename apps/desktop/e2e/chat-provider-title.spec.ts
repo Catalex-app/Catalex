@@ -774,24 +774,25 @@ test("Antigravity is opt-in and labels the selected model in Full chat", async (
   await page
     .getByRole("option", { name: "Gemini Fixture", exact: true })
     .click();
-  const level = settings.getByRole("combobox", { name: "Thinking level" });
-  await expect(level).toHaveText("Medium");
-  await level.click();
-  await page.getByRole("option", { name: "High", exact: true }).click();
+  const level = settings.getByRole("radiogroup", { name: "Thinking level" });
+  await expect(
+    level.getByRole("radio", { name: "Medium", exact: true }),
+  ).toBeChecked();
+  await level.getByRole("radio", { name: "High", exact: true }).check();
   await expect.poll(savedAntigravityModel).toBe("gemini-fixture-high");
   await defaultModel.click();
   await page
     .getByRole("option", { name: "Orchestrator (Neon)", exact: true })
     .click();
-  await expect(level).toHaveText("Default");
-  await level.click();
-  await expect(page.getByRole("option")).toHaveText(["Default"]);
-  await page.getByRole("option", { name: "Default", exact: true }).click();
+  await expect(level.getByRole("radio")).toHaveCount(1);
+  await expect(level.getByRole("radio", { name: "Default" })).toBeChecked();
   await defaultModel.click();
   await page
     .getByRole("option", { name: "Gemini Fixture", exact: true })
     .click();
-  await expect(level).toHaveText("Medium");
+  await expect(
+    level.getByRole("radio", { name: "Medium", exact: true }),
+  ).toBeChecked();
   await expect(settings.getByText("Antigravity executable")).toHaveCount(0);
   await page.getByRole("tab", { name: /^Codex/ }).click();
   await page.getByRole("switch", { name: "Enable Codex" }).click();
@@ -862,22 +863,22 @@ test("Antigravity is opt-in and labels the selected model in Full chat", async (
   });
   await expect(model).not.toHaveClass(/(?:^|\s)bg-accent(?:\s|$)/);
   await saveEvidence(page, test.info().outputPath("cli-default.png"));
-  const effort = page.getByRole("group", { name: "Effort" });
-  await expect(effort.locator('[aria-pressed="true"]')).toHaveCount(0);
+  const effort = page.getByRole("radiogroup", { name: "Effort" });
+  await expect(effort.getByRole("radio", { checked: true })).toHaveCount(0);
   await expect.poll(savedAntigravityModel).toBe("");
   await model.click();
-  await expect(effort.getByRole("button")).toHaveText(["M", "H"]);
+  const levels = effort.getByRole("radio");
+  await expect(levels).toHaveCount(2);
+  await expect(levels.first()).toHaveAccessibleName("Medium");
+  await expect(levels.last()).toHaveAccessibleName("High");
   const orchestrator = page.getByRole("button", {
     name: "Orchestrator (Neon)",
     exact: true,
   });
   await orchestrator.click();
   await expect(orchestrator).toHaveClass(/bg-accent/);
-  await expect(effort.getByRole("button")).toHaveText(["Default"]);
-  await expect(effort.getByRole("button", { name: "Default" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await expect(levels).toHaveCount(1);
+  await expect(effort.getByRole("radio", { name: "Default" })).toBeChecked();
   await expect
     .poll(() =>
       page.evaluate(
@@ -888,11 +889,8 @@ test("Antigravity is opt-in and labels the selected model in Full chat", async (
     )
     .toBe("gemini-pro-orchestrator-neon");
   await model.click();
-  await expect(effort.getByRole("button", { name: "Medium" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  await effort.getByRole("button", { name: "High" }).click();
+  await expect(effort.getByRole("radio", { name: "Medium" })).toBeChecked();
+  await effort.getByRole("radio", { name: "High", exact: true }).check();
   await expect.poll(savedAntigravityModel).toBe("gemini-fixture-high");
   await page.keyboard.press("Escape");
   await pane.getByRole("button", { name: "Permission", exact: true }).click();

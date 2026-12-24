@@ -21,6 +21,7 @@ import {
 } from "@/components/provider-toggle";
 import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
 import { antigravityDropdowns } from "@/lib/antigravity-models";
+import { AgentEffortSlider } from "./agent-effort-slider";
 import { SettingsSwitch } from "./settings-switch";
 export { SettingsSwitch } from "./settings-switch";
 import { useOnboardingStore } from "@/stores/onboarding-store";
@@ -2755,7 +2756,9 @@ export function SettingsWindow() {
                                       id="agent-claude-effort"
                                       title="Effort"
                                     >
-                                      <SettingsDropdown
+                                      <AgentEffortSlider
+                                        provider="claude"
+                                        ariaLabel="Effort"
                                         value={defaultClaudeEffortLevel}
                                         options={claudeEffortOptions}
                                         disabled={
@@ -2772,7 +2775,9 @@ export function SettingsWindow() {
                                   id="agent-codex-reasoning"
                                   title="Reasoning"
                                 >
-                                  <SettingsDropdown
+                                  <AgentEffortSlider
+                                    provider="codex"
+                                    ariaLabel="Reasoning"
                                     value={defaultCodexReasoningEffort}
                                     options={codexReasoningOptions}
                                     onChange={setDefaultCodexReasoningEffort}
@@ -2847,7 +2852,9 @@ export function SettingsWindow() {
                                       id="agent-pi-reasoning"
                                       title="Reasoning"
                                     >
-                                      <SettingsDropdown
+                                      <AgentEffortSlider
+                                        provider="pi"
+                                        ariaLabel="Reasoning"
                                         value={
                                           piEffort ?? defaultPiReasoningEffort
                                         }

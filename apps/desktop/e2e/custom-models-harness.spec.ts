@@ -54,8 +54,9 @@ test("adds custom models, validates input, persists and selects them", async ({
   await expect(
     page
       .locator('[data-settings-row-id="agent-codex-reasoning"]')
-      .getByRole("combobox"),
-  ).toHaveText("Medium");
+      .getByRole("radiogroup", { name: "Reasoning" })
+      .getByRole("radio", { name: "Medium" }),
+  ).toBeChecked();
   await page
     .locator('[data-settings-row-id="agent-provider-tabs"]')
     .evaluate((node) => node.scrollIntoView({ block: "start" }));

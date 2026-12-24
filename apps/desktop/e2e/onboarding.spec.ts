@@ -69,8 +69,10 @@ test("fullscreen onboarding persists choices and enters the full app @core", asy
     .getByRole("combobox", { name: "Default model", exact: true })
     .click();
   await page.getByRole("option", { name: "Sonnet", exact: true }).click();
-  await page.getByRole("combobox", { name: "Thinking level" }).click();
-  await page.getByRole("option", { name: "High", exact: true }).click();
+  await page
+    .getByRole("radiogroup", { name: "Thinking level" })
+    .getByRole("radio", { name: "High", exact: true })
+    .check();
   await saveEvidence(page, {
     path: "test-results/onboarding-dependencies.png",
     fullPage: true,
@@ -247,17 +249,18 @@ test("Antigravity works in onboarding when the other CLIs are missing", async ({
   await expect(model).toHaveText("CLI default");
   await model.click();
   await page.getByRole("option", { name: "Gemini Fixture" }).click();
-  const level = panel.getByRole("combobox", { name: "Thinking level" });
-  await expect(level).toHaveText("Medium");
-  await level.click();
-  await page.getByRole("option", { name: "High", exact: true }).click();
-  await expect(level).toHaveText("High");
+  const level = panel.getByRole("radiogroup", { name: "Thinking level" });
+  await expect(
+    level.getByRole("radio", { name: "Medium", exact: true }),
+  ).toBeChecked();
+  await level.getByRole("radio", { name: "High", exact: true }).check();
+  await expect(
+    level.getByRole("radio", { name: "High", exact: true }),
+  ).toBeChecked();
   await model.click();
   await page.getByRole("option", { name: "Orchestrator (Carbon)" }).click();
-  await expect(level).toHaveText("Default");
-  await level.click();
-  await expect(page.getByRole("option")).toHaveText(["Default"]);
-  await page.getByRole("option", { name: "Default", exact: true }).click();
+  await expect(level.getByRole("radio")).toHaveCount(1);
+  await expect(level.getByRole("radio", { name: "Default" })).toBeChecked();
   const permission = panel.getByRole("combobox", { name: "Agent permission" });
   await expect(permission).toHaveText("Approve for me");
   await permission.click();

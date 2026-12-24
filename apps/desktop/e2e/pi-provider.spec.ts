@@ -1,5 +1,13 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
+
+async function expectEffortLevels(group: Locator, labels: string[]) {
+  const levels = group.getByRole("radio");
+  await expect(levels).toHaveCount(labels.length);
+  for (const [index, label] of labels.entries()) {
+    await expect(levels.nth(index)).toHaveAccessibleName(label);
+  }
+}
 
 test("Pi onboarding shares saved path dropdowns and hides them when disabled", async ({
   page,
@@ -167,13 +175,13 @@ test("opts into installed Pi and chooses provider-qualified models with thinking
   await expect(page.getByTestId("claude-model-selection")).toContainText(
     '["provider-b","reasoning-model"]',
   );
-  await page.getByRole("button", { name: "High", exact: true }).click();
+  const effort = page.getByRole("radiogroup", { name: "Effort", exact: true });
+  await expectEffortLevels(effort, ["Medium", "High", "Extra High", "Max"]);
+  await effort.getByRole("radio", { name: "High", exact: true }).check();
   await expect(page.getByTestId("claude-model-selection")).toContainText(
     "/ high",
   );
-  const effort = page.getByRole("group", { name: "Effort", exact: true });
-  await expect(effort.getByRole("button")).toHaveText(["M", "H", "XH", "Max"]);
-  await effort.getByRole("button", { name: "Max", exact: true }).click();
+  await effort.getByRole("radio", { name: "Max", exact: true }).check();
   await expect(page.getByTestId("claude-model-selection")).toContainText(
     "/ max",
   );
@@ -184,19 +192,17 @@ test("opts into installed Pi and chooses provider-qualified models with thinking
   await page
     .getByRole("button", { name: "reasoning-model — provider-a", exact: true })
     .click();
-  await expect(effort.getByRole("button")).toHaveText(["L", "M", "H"]);
+  await expectEffortLevels(effort, ["Low", "Medium", "High"]);
   await expect(
-    effort.getByRole("button", { name: "High", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+    effort.getByRole("radio", { name: "High", exact: true }),
+  ).toBeChecked();
   await expect(page.getByTestId("claude-model-selection")).toContainText(
     "/ high",
   );
   await page
     .getByRole("button", { name: "fast-model — provider-a", exact: true })
     .click();
-  await expect(
-    page.getByRole("group", { name: "Effort", exact: true }),
-  ).toHaveCount(0);
+  await expect(effort).toHaveCount(0);
   await expect(
     page.getByRole("switch", { name: "Fast mode", exact: true }),
   ).toHaveCount(0);
@@ -234,7 +240,7 @@ test("Pi settings follow each model's supported thinking levels", async ({
     .getByRole("combobox");
   const effort = page
     .locator('[data-settings-row-id="agent-pi-reasoning"]')
-    .getByRole("combobox");
+    .getByRole("radiogroup", { name: "Reasoning" });
   await expect(model).toBeEnabled();
   await expect(model).toHaveText("Reasoning model · provider-a");
   await model.click();
@@ -248,22 +254,16 @@ test("Pi settings follow each model's supported thinking levels", async ({
       exact: true,
     })
     .click();
-  await effort.click();
-  await expect(page.getByRole("option")).toHaveText([
-    "Medium",
-    "High",
-    "Extra High",
-    "Max",
-  ]);
-  await page.getByRole("option", { name: "Max", exact: true }).click();
+  await expectEffortLevels(effort, ["Medium", "High", "Extra High", "Max"]);
+  await effort.getByRole("radio", { name: "Max", exact: true }).check();
   await model.click();
   await page
     .getByRole("option", { name: "Reasoning model · provider-a", exact: true })
     .click();
-  await expect(effort).toHaveText("High");
-  await effort.click();
-  await expect(page.getByRole("option")).toHaveText(["Low", "Medium", "High"]);
-  await page.getByRole("option", { name: "High", exact: true }).click();
+  await expectEffortLevels(effort, ["Low", "Medium", "High"]);
+  await expect(
+    effort.getByRole("radio", { name: "High", exact: true }),
+  ).toBeChecked();
   await model.click();
   await page
     .getByRole("option", { name: "Fast model · provider-a", exact: true })

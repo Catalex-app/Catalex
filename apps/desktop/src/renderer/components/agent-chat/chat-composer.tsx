@@ -3,6 +3,10 @@ import {
   agentRuntimeProject,
 } from "@/lib/agent-runtime-project";
 import { ChatPromptShelf } from "./chat-composer-input";
+import {
+  AgentEffortSlider,
+  effortShortLabel,
+} from "@/components/settings/agent-effort-slider";
 import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
 import type { ReviewStep } from "@/lib/reviewer-workflow";
@@ -425,18 +429,6 @@ export function getMentionFileMatches(
           f.name.toLowerCase().includes(q)),
     )
     .sort(compareMentionFiles);
-}
-
-function effortShortLabel(level: string): string {
-  if (level === "default") return "Default";
-  if (level === "off") return "Off";
-  if (level === "low") return "L";
-  if (level === "medium") return "M";
-  if (level === "xhigh") return "XH";
-  if (level === "high") return "H";
-  if (level === "ultra") return "U";
-  if (level === "max") return "Max";
-  return level.slice(0, 2).toUpperCase();
 }
 
 function providerBadgeClasses(provider: ChatProvider): string {
@@ -876,6 +868,12 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     null,
   );
   const modelPickerOpen = openPicker === "model";
+  const [hoveredEffortLabel, setHoveredEffortLabel] = useState<string | null>(
+    null,
+  );
+  useLayoutEffect(() => {
+    setHoveredEffortLabel(null);
+  }, [selectedProvider, modelPickerOpen]);
   const contextUsage = useAgentChatStore(
     (state) =>
       state.tabs.find((tab) => tab.id === state.activeTabId)?.contextUsage?.[
@@ -3024,66 +3022,53 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
                         Effort
                       </span>
                       <span className="text-muted-foreground text-xs">
-                        {claudeEffortLabel(selectedEffort)}
+                        {hoveredEffortLabel ??
+                          (selectedEffort
+                            ? claudeEffortLabel(selectedEffort)
+                            : "")}
                       </span>
                     </div>
-                    <ButtonGroup
-                      aria-label="Effort"
-                      className="flex flex-wrap gap-1"
-                    >
-                      {effortOptions.map((level) => (
-                        <Hint
-                          content={
-                            selectedProvider === "claude"
-                              ? claudeEffortLabel(level as ClaudeEffortLevel)
-                              : codexEffortLabel(level)
+                    <AgentEffortSlider
+                      key={selectedProvider}
+                      provider={selectedProvider}
+                      ariaLabel="Effort"
+                      labelPlacement="none"
+                      className="w-full"
+                      value={selectedEffort}
+                      options={effortOptions.map((value) => ({
+                        value,
+                        label:
+                          selectedProvider === "claude"
+                            ? claudeEffortLabel(value)
+                            : codexEffortLabel(value),
+                      }))}
+                      onHoverLabelChange={setHoveredEffortLabel}
+                      onChange={(level) => {
+                        if (
+                          selectedProvider === "claude" &&
+                          (level === "low" ||
+                            level === "medium" ||
+                            level === "high" ||
+                            level === "xhigh" ||
+                            level === "max")
+                        ) {
+                          setEffortLevel(level);
+                        } else if (selectedProvider === "pi") {
+                          setSelectedPiReasoningEffort(level);
+                        } else if (isAntigravity) {
+                          if (agyGroup) {
+                            useSettingsStore.setState({
+                              antigravityModel: pickAntigravityModel(
+                                agyGroup,
+                                level,
+                              ),
+                            });
                           }
-                          key={level}
-                        >
-                          <button
-                            aria-pressed={selectedEffort === level}
-                            aria-label={
-                              selectedProvider === "claude"
-                                ? claudeEffortLabel(level as ClaudeEffortLevel)
-                                : codexEffortLabel(level)
-                            }
-                            className={cn(
-                              "min-w-8 flex-1 rounded-md px-1 py-1.5 text-center font-medium text-xs transition-colors",
-                              selectedEffort === level
-                                ? "bg-background text-foreground shadow-sm"
-                                : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                            )}
-                            onClick={() => {
-                              if (
-                                selectedProvider === "claude" &&
-                                (level === "low" ||
-                                  level === "medium" ||
-                                  level === "high" ||
-                                  level === "xhigh" ||
-                                  level === "max")
-                              ) {
-                                setEffortLevel(level);
-                              } else if (selectedProvider === "pi") {
-                                setSelectedPiReasoningEffort(level);
-                              } else if (isAntigravity) {
-                                if (agyGroup) {
-                                  useSettingsStore.setState({
-                                    antigravityModel: pickAntigravityModel(
-                                      agyGroup,
-                                      level,
-                                    ),
-                                  });
-                                }
-                              } else {
-                                setSelectedCodexReasoningEffort(level);
-                              }
-                            }}
-                          >
-                            {effortShortLabel(level)}
-                          </button>
-                        </Hint>
-                      ))}
-                    </ButtonGroup>
+                        } else {
+                          setSelectedCodexReasoningEffort(level);
+                        }
+                      }}
+                    />
                   </div>
                 </>
               )}

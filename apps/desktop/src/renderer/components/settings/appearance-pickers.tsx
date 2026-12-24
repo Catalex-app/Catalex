@@ -9,7 +9,8 @@ import {
   type EditorResolvedTheme,
 } from "@/components/workspace/editor/editor-appearance";
 import { MonitorIcon, MoonIcon, SunIcon, type LucideIcon } from "lucide-react";
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo } from "react";
+import { SteppedSlider } from "@/components/ui/stepped-slider";
 import { cn } from "@/lib/utils";
 import type {
   EditorColorScheme,
@@ -18,7 +19,6 @@ import type {
 import {
   EDITOR_COLOR_SCHEME_OPTIONS,
   SettingsDropdown,
-  SOLAR_MODE_LABELS,
   SOLAR_MODE_OPTIONS,
 } from "./settings-dropdown";
 import "./appearance-pickers.css";
@@ -312,140 +312,20 @@ export function SolarizeSlider({
   value: SolarModeLevel;
   onChange: (level: SolarModeLevel) => void;
 }) {
-  const name = useId();
-  const [hoveredLevel, setHoveredLevel] = useState<SolarModeLevel | null>(null);
-  const [settledLevel, setSettledLevel] = useState<SolarModeLevel | null>(null);
-  const [exitingThumb, setExitingThumb] = useState<{
-    level: SolarModeLevel;
-    key: number;
-  } | null>(null);
-  const exitKeyRef = useRef(0);
-  const displayLevel = hoveredLevel ?? value;
-  const instantSettle = settledLevel === value;
-  const stopPos = (index: number) =>
-    `calc(12px + (100% - 24px) * ${index} / 4)`;
-  const revealClipPath = `inset(0 calc((100% - 24px) * ${(4 - displayLevel) / 4} + 12px) 0 0 round 6px)`;
-
-  const handleSelect = (level: SolarModeLevel) => {
-    if (hoveredLevel === level && level !== value) {
-      exitKeyRef.current += 1;
-      setExitingThumb({ level: value, key: exitKeyRef.current });
-      setSettledLevel(level);
-    } else {
-      setExitingThumb(null);
-      setSettledLevel(null);
-    }
-    onChange(level);
-  };
-
   return (
-    <div className="inline-flex items-center gap-2.5">
-      {showLabel && (
-        <span
-          data-solar-label=""
-          className="inline-block min-w-[30px] text-right text-muted-foreground text-xs tabular-nums"
-        >
-          {SOLAR_MODE_LABELS[displayLevel]}
-        </span>
-      )}
-      <div
-        role="radiogroup"
-        aria-label="Solarize"
-        onMouseLeave={() => {
-          setHoveredLevel(null);
-          setSettledLevel(null);
-        }}
-        data-solar-picker=""
-        className={cn(
-          "solar-slider relative h-8 w-[184px] select-none rounded-lg border border-border/70 bg-muted/55 p-[3px] transition-[border-color] dark:bg-[#161618]",
-          className,
-        )}
-      >
-        <div className="relative h-full w-full">
-          <span
-            aria-hidden="true"
-            data-solar-fill=""
-            data-solar-level={displayLevel}
-            className="solar-capsule-fill pointer-events-none absolute inset-0 rounded-[6px]"
-            style={{
-              clipPath: revealClipPath,
-              opacity: displayLevel === 0 ? 0 : 1,
-            }}
-          />
-
-          {SOLAR_MODE_OPTIONS.map(({ value: level }) => (
-            <span
-              key={level}
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 z-10 size-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/20 dark:bg-white/22"
-              style={{ left: stopPos(level) }}
-            />
-          ))}
-
-          {exitingThumb && (
-            <span
-              key={exitingThumb.key}
-              aria-hidden="true"
-              data-solar-thumb-exit={exitingThumb.level}
-              onAnimationEnd={() =>
-                setExitingThumb((current) =>
-                  current?.key === exitingThumb.key ? null : current,
-                )
-              }
-              className="solar-slider-thumb-exit pointer-events-none absolute top-1/2 z-[14] flex size-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-[6px] border border-border/75 bg-background shadow-xs dark:border-white/12 dark:bg-[#2c2c30]"
-              style={{ left: stopPos(exitingThumb.level) }}
-            >
-              <SolarThumbSun level={exitingThumb.level} />
-            </span>
-          )}
-
-          {hoveredLevel !== null && hoveredLevel !== value && (
-            <span
-              aria-hidden="true"
-              data-solar-hover-preview={hoveredLevel}
-              className="pointer-events-none absolute top-1/2 z-[15] flex size-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-[6px] border border-border/70 bg-background/90 transition-[left,opacity] duration-150 ease-out motion-reduce:transition-none dark:border-white/12 dark:bg-[#232327]"
-              style={{ left: stopPos(hoveredLevel) }}
-            >
-              <span className="opacity-55">
-                <SolarThumbSun level={hoveredLevel} />
-              </span>
-            </span>
-          )}
-
-          <span
-            aria-hidden="true"
-            data-solar-thumb=""
-            data-solar-level={value}
-            data-solar-instant={instantSettle ? "" : undefined}
-            className="solar-slider-thumb pointer-events-none absolute top-1/2 z-20 flex size-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-[6px] border border-border/75 bg-background shadow-xs dark:border-white/12 dark:bg-[#2c2c30]"
-            style={{ left: stopPos(value) }}
-          >
-            <SolarThumbSun level={value} />
-          </span>
-
-          <div className="relative z-30 grid h-full w-full grid-cols-5">
-            {SOLAR_MODE_OPTIONS.map(({ value: level, label }) => (
-              <label
-                key={level}
-                title={label}
-                onMouseEnter={() => setHoveredLevel(level)}
-                className="flex h-full cursor-pointer items-center justify-center"
-              >
-                <input
-                  className="sr-only"
-                  type="radio"
-                  name={name}
-                  value={level}
-                  aria-label={label}
-                  checked={value === level}
-                  onChange={() => handleSelect(level)}
-                />
-              </label>
-            ))}
-          </div>
-        </div>
-      </div>
-    </div>
+    <SteppedSlider
+      ariaLabel="Solarize"
+      options={SOLAR_MODE_OPTIONS}
+      value={value}
+      onChange={onChange}
+      tone="parchment"
+      thumbMode="square"
+      solarAttributes
+      labelPlacement={showLabel ? "left" : "none"}
+      labelClassName="min-w-[30px]"
+      className={className}
+      renderThumb={({ value }) => <SolarThumbSun level={value} />}
+    />
   );
 }
 

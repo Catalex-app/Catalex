@@ -20,88 +20,20 @@
   border-color: color-mix(in srgb, var(--foreground) 85%, transparent);
 }
 
-:root:not([data-input-modality="pointer"]) .picker-option input:focus-visible + .picker-frame {
+:root:not([data-input-modality="pointer"])
+  .picker-option
+  input:focus-visible
+  + .picker-frame {
   border-color: var(--foreground);
 }
 
-:root:not([data-input-modality="pointer"]) .scheme-pill-option input:focus-visible + .scheme-pill {
+:root:not([data-input-modality="pointer"])
+  .scheme-pill-option
+  input:focus-visible
+  + .scheme-pill {
   border-color: transparent;
   outline: 1.5px solid var(--foreground);
   outline-offset: -1.5px;
-}
-
-/* Solarize: revealed Editorial Parchment gradient across Off..Max (1.45× track visibility) */
-.solar-capsule-fill {
-  background-image: linear-gradient(
-    90deg,
-    #ffffff 0%,
-    #fefaf4 25%,
-    #fdf5e9 50%,
-    #fcf0dd 75%,
-    #fbebd2 100%
-  );
-  transition:
-    clip-path 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 180ms ease-out;
-}
-
-html.dark .solar-capsule-fill {
-  background-image: linear-gradient(
-    90deg,
-    #1e1e21 0%,
-    #2b2827 25%,
-    #38322c 50%,
-    #453d32 75%,
-    #524738 100%
-  );
-}
-
-.solar-slider-thumb {
-  transition: left 200ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes solar-thumb-settle {
-  from {
-    opacity: 0.65;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes solar-thumb-exit {
-  from {
-    opacity: 1;
-    transform: scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: scale(0.92);
-  }
-}
-
-.solar-slider-thumb[data-solar-instant] {
-  transition: none;
-  animation: solar-thumb-settle 110ms ease-out;
-}
-
-.solar-slider-thumb[data-solar-instant] .solar-sun-rays,
-.solar-slider-thumb[data-solar-instant] .solar-sun-ray,
-.solar-slider-thumb[data-solar-instant] .solar-sun-core {
-  transition: none;
-}
-
-.solar-slider-thumb-exit {
-  animation: solar-thumb-exit 130ms ease-out forwards;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .solar-slider-thumb[data-solar-instant] {
-    animation: none;
-  }
-  .solar-slider-thumb-exit {
-    display: none;
-  }
 }
 
 .solar-sun-rays {
@@ -119,12 +51,15 @@ html.dark .solar-capsule-fill {
   transition: fill-opacity 200ms ease-out;
 }
 
-:root:not([data-input-modality="pointer"]) .solar-slider:has(input:focus-visible) {
-  border-color: var(--foreground);
+[data-solar-instant] :is(.solar-sun-rays, .solar-sun-ray, .solar-sun-core) {
+  transition: none;
+}
 
-  @media (forced-colors: active) {
-    outline: 1.5px solid Highlight;
-    outline-offset: 1px;
+@media (prefers-reduced-motion: reduce) {
+  .solar-sun-rays,
+  .solar-sun-ray,
+  .solar-sun-core {
+    transition: none;
   }
 }
 

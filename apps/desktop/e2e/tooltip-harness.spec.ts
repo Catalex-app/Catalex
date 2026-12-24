@@ -266,7 +266,10 @@ test("model hints show the current thinking effort for both providers", async ({
     "Thinking effort: Medium",
   );
   await model.click();
-  await page.getByRole("button", { name: "High", exact: true }).click();
+  await popup
+    .getByRole("radiogroup", { name: "Effort" })
+    .getByRole("radio", { name: "High", exact: true })
+    .check();
   await popup.press("Escape");
   await model.hover();
   await expect(page.getByRole("tooltip")).toContainText(
