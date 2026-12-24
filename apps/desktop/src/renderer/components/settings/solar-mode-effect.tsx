@@ -33,7 +33,7 @@ export function applySolarModeLevel(level: SolarModeLevel) {
   document.documentElement.classList.toggle("solar-mode", level > 0);
   document.documentElement.style.setProperty(
     "--solar-mode-opacity",
-    String(level * 0.04),
+    String(Number((level * 0.06).toFixed(2))),
   );
 }
 

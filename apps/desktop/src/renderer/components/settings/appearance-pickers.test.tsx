@@ -14,7 +14,9 @@ import type {
 } from "@/stores/settings-store";
 import {
   AppearancePicker,
+  EditorColorSchemeDropdown,
   EditorColorSchemePicker,
+  EditorColorSchemeSwatch,
   SolarizeSlider,
   type ThemeOption,
 } from "./appearance-pickers";
@@ -110,12 +112,11 @@ it("selects each appearance using the same mini-window geometry and labeled icon
 });
 
 describe("SolarizeSlider", () => {
-  it("grows eight monochrome rays and changes both fill palettes across five stops", () => {
+  it("grows eight monochrome rays and reveals the parchment gradient across five stops", () => {
     renderPicker<SolarModeLevel>(2, (value, onChange) => (
       <SolarizeSlider value={value} onChange={onChange} />
     ));
-    const light = new Set<string>();
-    const dark = new Set<string>();
+    const clipPaths = new Set<string>();
     const sun = container.querySelector("[data-solar-thumb] svg")!;
     expect(sun.classList).toContain("text-foreground/75");
     const rays = sun.querySelectorAll("line");
@@ -134,8 +135,8 @@ describe("SolarizeSlider", () => {
       expect(radio(level).getAttribute("aria-label")).toBe(label);
       const fill = container.querySelector<HTMLElement>("[data-solar-fill]")!;
       expect(fill.dataset.solarLevel).toBe(String(level));
-      light.add(fill.style.getPropertyValue("--solar-fill-light"));
-      dark.add(fill.style.getPropertyValue("--solar-fill-dark"));
+      expect(fill.style.opacity).toBe(level === 0 ? "0" : "1");
+      clipPaths.add(fill.style.clipPath);
       const group = sun.querySelector<SVGGElement>("[data-solar-rays]")!;
       expect(Number(group.dataset.rayProgress)).toBe(
         [0, 0.3, 0.55, 0.78, 1][level],
@@ -148,17 +149,15 @@ describe("SolarizeSlider", () => {
         Number(sun.querySelector("circle")?.getAttribute("fill-opacity")),
       ).toBe([0, 0.06, 0.15, 0.32, 0.5][level]);
     }
-    for (const colors of [light, dark]) {
-      expect(colors.size).toBe(5);
-      expect(colors.has("transparent")).toBe(true);
-      expect(colors.has("")).toBe(false);
-    }
+    expect(clipPaths.size).toBe(5);
   });
 
-  it("shows a ghost thumb on hover without changing the window or broadcasting", () => {
+  it("previews the hover gradient trail and ghost thumb without changing the window or broadcasting", () => {
     const initialMode = document.documentElement.dataset.solarMode;
     const onChange = vi.fn();
     act(() => root.render(<SolarizeSlider value={2} onChange={onChange} />));
+    const fill = () =>
+      container.querySelector<HTMLElement>("[data-solar-fill]")!;
     const hover = (level: number, event: "mouseover" | "mouseout") =>
       act(() => {
         radio(level)
@@ -168,14 +167,29 @@ describe("SolarizeSlider", () => {
 
     hover(2, "mouseover");
     expect(container.querySelector("[data-solar-hover-preview]")).toBeNull();
+    expect(fill().dataset.solarLevel).toBe("2");
+    expect(container.querySelector("[data-solar-label]")?.textContent).toBe(
+      "Med",
+    );
+    const medClip = fill().style.clipPath;
     hover(4, "mouseover");
     expect(
       container.querySelector('[data-solar-hover-preview="4"] svg'),
     ).toBeTruthy();
+    expect(fill().dataset.solarLevel).toBe("4");
+    expect(container.querySelector("[data-solar-label]")?.textContent).toBe(
+      "Max",
+    );
+    expect(fill().style.clipPath).not.toBe(medClip);
     expect(radio(2).checked).toBe(true);
     expect(document.documentElement.dataset.solarMode).toBe(initialMode);
     hover(4, "mouseout");
     expect(container.querySelector("[data-solar-hover-preview]")).toBeNull();
+    expect(fill().dataset.solarLevel).toBe("2");
+    expect(container.querySelector("[data-solar-label]")?.textContent).toBe(
+      "Med",
+    );
+    expect(fill().style.clipPath).toBe(medClip);
     act(() => radio(0).focus());
     expect(document.documentElement.dataset.solarMode).toBe(initialMode);
     expect(onChange).not.toHaveBeenCalled();
@@ -183,7 +197,7 @@ describe("SolarizeSlider", () => {
     expect(broadcastSolarModePreview).not.toHaveBeenCalled();
   });
 
-  it("applies the clicked stop immediately and clears its ghost", () => {
+  it("settles in place and fades out the previous thumb when clicking a hovered stop", () => {
     const changed = vi.fn();
     renderPicker<SolarModeLevel>(1, (value, onChange) => (
       <SolarizeSlider
@@ -194,6 +208,9 @@ describe("SolarizeSlider", () => {
         }}
       />
     ));
+    const thumb = () =>
+      container.querySelector<HTMLElement>("[data-solar-thumb]")!;
+    expect(thumb().hasAttribute("data-solar-instant")).toBe(false);
     act(() => {
       radio(3)
         .closest("label")!
@@ -202,6 +219,18 @@ describe("SolarizeSlider", () => {
     select(3);
     expect(changed).toHaveBeenCalledExactlyOnceWith(3);
     expect(container.querySelector("[data-solar-hover-preview]")).toBeNull();
+    expect(thumb().hasAttribute("data-solar-instant")).toBe(true);
+    const exiting = container.querySelector<HTMLElement>(
+      '[data-solar-thumb-exit="1"]',
+    );
+    expect(exiting).toBeTruthy();
+    act(() => {
+      exiting!.dispatchEvent(new Event("animationend", { bubbles: true }));
+    });
+    expect(container.querySelector("[data-solar-thumb-exit]")).toBeNull();
+    // Selecting another stop without hovering it (e.g. keyboard) restores transitions.
+    select(2);
+    expect(thumb().hasAttribute("data-solar-instant")).toBe(false);
   });
 });
 
@@ -269,4 +298,33 @@ it.each([
     }
   }
   expect(colors.size).toBe(5);
+});
+
+it.each([
+  "light",
+  "dark",
+] as const)("renders the shared swatch triad in EditorColorSchemeDropdown (%s)", (mode) => {
+  theme.resolvedTheme = mode;
+  act(() =>
+    root.render(
+      <>
+        <EditorColorSchemeSwatch scheme="ocean" />
+        <EditorColorSchemeDropdown value="ocean" onChange={() => {}} />
+      </>,
+    ),
+  );
+  const trigger = container.querySelector(
+    '[aria-label="Editor color scheme"]',
+  )!;
+  const dropdownSwatch = trigger.querySelector('[data-scheme-swatch="ocean"]')!;
+  expect(dropdownSwatch).toBeTruthy();
+  const bars = dropdownSwatch.querySelectorAll("span");
+  expect(bars).toHaveLength(3);
+  expect(getComputedStyle(bars[0]).color).toBe(
+    (() => {
+      const sample = document.createElement("span");
+      sample.style.color = oceanKeywordColors[mode];
+      return sample.style.color;
+    })(),
+  );
 });

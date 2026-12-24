@@ -9,13 +9,7 @@ import {
   type EditorResolvedTheme,
 } from "@/components/workspace/editor/editor-appearance";
 import { MonitorIcon, MoonIcon, SunIcon, type LucideIcon } from "lucide-react";
-import {
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useState,
-  type CSSProperties,
-} from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import type {
   EditorColorScheme,
@@ -23,6 +17,8 @@ import type {
 } from "@/stores/settings-store";
 import {
   EDITOR_COLOR_SCHEME_OPTIONS,
+  SettingsDropdown,
+  SOLAR_MODE_LABELS,
   SOLAR_MODE_OPTIONS,
 } from "./settings-dropdown";
 import "./appearance-pickers.css";
@@ -242,50 +238,13 @@ const solarThumbConfig: Record<
     rayOpacity: number;
     rotation: number;
     fillOpacity: number;
-    pillLight: string;
-    pillDark: string;
   }
 > = {
-  0: {
-    rayProgress: 0,
-    rayOpacity: 0,
-    rotation: 0,
-    fillOpacity: 0,
-    pillLight: "transparent",
-    pillDark: "transparent",
-  },
-  1: {
-    rayProgress: 0.3,
-    rayOpacity: 0.72,
-    rotation: 6,
-    fillOpacity: 0.06,
-    pillLight: "#faf6e8",
-    pillDark: "rgba(236, 224, 182, 0.12)",
-  },
-  2: {
-    rayProgress: 0.55,
-    rayOpacity: 0.85,
-    rotation: 12,
-    fillOpacity: 0.15,
-    pillLight: "#f7f0d4",
-    pillDark: "rgba(234, 214, 156, 0.17)",
-  },
-  3: {
-    rayProgress: 0.78,
-    rayOpacity: 0.94,
-    rotation: 18,
-    fillOpacity: 0.32,
-    pillLight: "#f5e8bc",
-    pillDark: "rgba(232, 202, 128, 0.22)",
-  },
-  4: {
-    rayProgress: 1,
-    rayOpacity: 1,
-    rotation: 24,
-    fillOpacity: 0.5,
-    pillLight: "#f2dfa0",
-    pillDark: "rgba(228, 190, 102, 0.27)",
-  },
+  0: { rayProgress: 0, rayOpacity: 0, rotation: 0, fillOpacity: 0 },
+  1: { rayProgress: 0.3, rayOpacity: 0.72, rotation: 6, fillOpacity: 0.06 },
+  2: { rayProgress: 0.55, rayOpacity: 0.85, rotation: 12, fillOpacity: 0.15 },
+  3: { rayProgress: 0.78, rayOpacity: 0.94, rotation: 18, fillOpacity: 0.32 },
+  4: { rayProgress: 1, rayOpacity: 1, rotation: 24, fillOpacity: 0.5 },
 };
 
 function SolarThumbSun({ level }: { level: SolarModeLevel }) {
@@ -346,104 +305,158 @@ export function SolarizeSlider({
   value,
   onChange,
   className,
+  showLabel = true,
 }: {
   className?: string;
+  showLabel?: boolean;
   value: SolarModeLevel;
   onChange: (level: SolarModeLevel) => void;
 }) {
   const name = useId();
   const [hoveredLevel, setHoveredLevel] = useState<SolarModeLevel | null>(null);
-  const cfg = solarThumbConfig[value];
+  const [settledLevel, setSettledLevel] = useState<SolarModeLevel | null>(null);
+  const [exitingThumb, setExitingThumb] = useState<{
+    level: SolarModeLevel;
+    key: number;
+  } | null>(null);
+  const exitKeyRef = useRef(0);
+  const displayLevel = hoveredLevel ?? value;
+  const instantSettle = settledLevel === value;
   const stopPos = (index: number) =>
     `calc(12px + (100% - 24px) * ${index} / 4)`;
+  const revealClipPath = `inset(0 calc((100% - 24px) * ${(4 - displayLevel) / 4} + 12px) 0 0 round 6px)`;
+
+  const handleSelect = (level: SolarModeLevel) => {
+    if (hoveredLevel === level && level !== value) {
+      exitKeyRef.current += 1;
+      setExitingThumb({ level: value, key: exitKeyRef.current });
+      setSettledLevel(level);
+    } else {
+      setExitingThumb(null);
+      setSettledLevel(null);
+    }
+    onChange(level);
+  };
 
   return (
-    <div
-      role="radiogroup"
-      aria-label="Solarize"
-      onMouseLeave={() => setHoveredLevel(null)}
-      data-solar-picker=""
-      className={cn(
-        "solar-slider relative h-8 w-[184px] select-none rounded-lg border border-border/70 bg-muted/55 p-[3px] transition-[border-color] dark:bg-black/30",
-        className,
-      )}
-    >
-      <div className="relative h-full w-full">
+    <div className="inline-flex items-center gap-2.5">
+      {showLabel && (
         <span
-          aria-hidden="true"
-          data-solar-fill=""
-          data-solar-level={value}
-          className="solar-capsule-fill pointer-events-none absolute inset-y-0 left-0 rounded-[6px]"
-          style={
-            {
-              width: value === 0 ? "0px" : stopPos(value),
-              opacity: value === 0 ? 0 : 1,
-              "--solar-fill-light": cfg.pillLight,
-              "--solar-fill-dark": cfg.pillDark,
-            } as CSSProperties
-          }
-        />
-
-        {SOLAR_MODE_OPTIONS.map(({ value: level }) => (
-          <span
-            key={level}
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 z-10 size-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/20 dark:bg-white/22"
-            style={{ left: stopPos(level) }}
-          />
-        ))}
-
-        {hoveredLevel !== null && hoveredLevel !== value && (
-          <span
-            aria-hidden="true"
-            data-solar-hover-preview={hoveredLevel}
-            className="pointer-events-none absolute top-1/2 z-[15] flex size-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-[6px] bg-background/55 ring-1 ring-border/70 transition-[left,opacity] duration-150 ease-out motion-reduce:transition-none dark:bg-white/[0.08] dark:ring-white/15"
-            style={{ left: stopPos(hoveredLevel) }}
-          >
-            <span className="opacity-45">
-              <SolarThumbSun level={hoveredLevel} />
-            </span>
-          </span>
-        )}
-
-        <span
-          aria-hidden="true"
-          data-solar-thumb=""
-          data-solar-level={value}
-          className="solar-slider-thumb pointer-events-none absolute top-1/2 z-20 flex size-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-[6px] bg-background shadow-xs ring-1 ring-border/75 dark:bg-[#2c2c30] dark:ring-white/15"
-          style={{ left: stopPos(value) }}
+          data-solar-label=""
+          className="inline-block min-w-[30px] text-right text-muted-foreground text-xs tabular-nums"
         >
-          <SolarThumbSun level={value} />
+          {SOLAR_MODE_LABELS[displayLevel]}
         </span>
+      )}
+      <div
+        role="radiogroup"
+        aria-label="Solarize"
+        onMouseLeave={() => {
+          setHoveredLevel(null);
+          setSettledLevel(null);
+        }}
+        data-solar-picker=""
+        className={cn(
+          "solar-slider relative h-8 w-[184px] select-none rounded-lg border border-border/70 bg-muted/55 p-[3px] transition-[border-color] dark:bg-[#161618]",
+          className,
+        )}
+      >
+        <div className="relative h-full w-full">
+          <span
+            aria-hidden="true"
+            data-solar-fill=""
+            data-solar-level={displayLevel}
+            className="solar-capsule-fill pointer-events-none absolute inset-0 rounded-[6px]"
+            style={{
+              clipPath: revealClipPath,
+              opacity: displayLevel === 0 ? 0 : 1,
+            }}
+          />
 
-        <div className="relative z-30 grid h-full w-full grid-cols-5">
-          {SOLAR_MODE_OPTIONS.map(({ value: level, label }) => (
-            <label
+          {SOLAR_MODE_OPTIONS.map(({ value: level }) => (
+            <span
               key={level}
-              title={label}
-              onMouseEnter={() => setHoveredLevel(level)}
-              className="flex h-full cursor-pointer items-center justify-center"
-            >
-              <input
-                className="sr-only"
-                type="radio"
-                name={name}
-                value={level}
-                aria-label={label}
-                checked={value === level}
-                onChange={() => onChange(level)}
-              />
-            </label>
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 z-10 size-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/20 dark:bg-white/22"
+              style={{ left: stopPos(level) }}
+            />
           ))}
+
+          {exitingThumb && (
+            <span
+              key={exitingThumb.key}
+              aria-hidden="true"
+              data-solar-thumb-exit={exitingThumb.level}
+              onAnimationEnd={() =>
+                setExitingThumb((current) =>
+                  current?.key === exitingThumb.key ? null : current,
+                )
+              }
+              className="solar-slider-thumb-exit pointer-events-none absolute top-1/2 z-[14] flex size-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-[6px] border border-border/75 bg-background shadow-xs dark:border-white/12 dark:bg-[#2c2c30]"
+              style={{ left: stopPos(exitingThumb.level) }}
+            >
+              <SolarThumbSun level={exitingThumb.level} />
+            </span>
+          )}
+
+          {hoveredLevel !== null && hoveredLevel !== value && (
+            <span
+              aria-hidden="true"
+              data-solar-hover-preview={hoveredLevel}
+              className="pointer-events-none absolute top-1/2 z-[15] flex size-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-[6px] border border-border/70 bg-background/90 transition-[left,opacity] duration-150 ease-out motion-reduce:transition-none dark:border-white/12 dark:bg-[#232327]"
+              style={{ left: stopPos(hoveredLevel) }}
+            >
+              <span className="opacity-55">
+                <SolarThumbSun level={hoveredLevel} />
+              </span>
+            </span>
+          )}
+
+          <span
+            aria-hidden="true"
+            data-solar-thumb=""
+            data-solar-level={value}
+            data-solar-instant={instantSettle ? "" : undefined}
+            className="solar-slider-thumb pointer-events-none absolute top-1/2 z-20 flex size-[24px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-[6px] border border-border/75 bg-background shadow-xs dark:border-white/12 dark:bg-[#2c2c30]"
+            style={{ left: stopPos(value) }}
+          >
+            <SolarThumbSun level={value} />
+          </span>
+
+          <div className="relative z-30 grid h-full w-full grid-cols-5">
+            {SOLAR_MODE_OPTIONS.map(({ value: level, label }) => (
+              <label
+                key={level}
+                title={label}
+                onMouseEnter={() => setHoveredLevel(level)}
+                className="flex h-full cursor-pointer items-center justify-center"
+              >
+                <input
+                  className="sr-only"
+                  type="radio"
+                  name={name}
+                  value={level}
+                  aria-label={label}
+                  checked={value === level}
+                  onChange={() => handleSelect(level)}
+                />
+              </label>
+            ))}
+          </div>
         </div>
       </div>
     </div>
   );
 }
 
+const SCHEME_SWATCH_TOKENS = ["keyword", "macro", "string"] as const;
+
 // Use the editor's cached highlighters for the preview and swatches. This
 // keeps the private EDITOR_COLOR_SCHEME_PALETTES in one place.
-function schemePreview(scheme: EditorColorScheme, theme: EditorResolvedTheme) {
+function buildSchemePreview(
+  scheme: EditorColorScheme,
+  theme: EditorResolvedTheme,
+) {
   const state = EditorState.create({
     extensions: createEditorColorSchemeExtensions(scheme, theme),
   });
@@ -466,6 +479,75 @@ function schemePreview(scheme: EditorColorScheme, theme: EditorResolvedTheme) {
   };
 }
 
+type SchemePreview = ReturnType<typeof buildSchemePreview>;
+const schemePreviewCache = new Map<string, SchemePreview>();
+
+function getSchemePreview(
+  scheme: EditorColorScheme,
+  theme: EditorResolvedTheme,
+): SchemePreview {
+  const key = `${scheme}:${theme}`;
+  const cached = schemePreviewCache.get(key);
+  if (cached) return cached;
+  const built = buildSchemePreview(scheme, theme);
+  schemePreviewCache.set(key, built);
+  return built;
+}
+
+export function EditorColorSchemeSwatch({
+  scheme,
+  className,
+}: {
+  scheme: EditorColorScheme;
+  className?: string;
+}) {
+  const { resolvedTheme } = useTheme();
+  const theme: EditorResolvedTheme =
+    resolvedTheme === "dark" ? "dark" : "light";
+  const preview = getSchemePreview(scheme, theme);
+  useLayoutEffect(() => {
+    StyleModule.mount(document, preview.styles);
+  }, [preview]);
+
+  return (
+    <span
+      aria-hidden="true"
+      data-scheme-swatch={scheme}
+      className={cn("inline-flex shrink-0 items-center gap-[1.5px]", className)}
+    >
+      {SCHEME_SWATCH_TOKENS.map((token) => (
+        <span
+          key={token}
+          className={cn(
+            "h-[10px] w-[2.5px] rounded-[1px] bg-current",
+            preview[token],
+          )}
+        />
+      ))}
+    </span>
+  );
+}
+
+export function EditorColorSchemeDropdown({
+  value,
+  onChange,
+  ariaLabel = "Editor color scheme",
+}: {
+  value: EditorColorScheme;
+  onChange: (scheme: EditorColorScheme) => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <SettingsDropdown
+      ariaLabel={ariaLabel}
+      value={value}
+      options={EDITOR_COLOR_SCHEME_OPTIONS}
+      renderIcon={(scheme) => <EditorColorSchemeSwatch scheme={scheme} />}
+      onChange={onChange}
+    />
+  );
+}
+
 export function EditorColorSchemePicker({
   value,
   onChange,
@@ -475,13 +557,14 @@ export function EditorColorSchemePicker({
 }) {
   const name = useId();
   const { resolvedTheme } = useTheme();
-  const theme = resolvedTheme === "dark" ? "dark" : "light";
+  const theme: EditorResolvedTheme =
+    resolvedTheme === "dark" ? "dark" : "light";
   const schemes = useMemo(
     () =>
       EDITOR_COLOR_SCHEME_OPTIONS.map(({ value, label }) => ({
         scheme: value,
         label,
-        palette: schemePreview(value, theme),
+        palette: getSchemePreview(value, theme),
       })),
     [theme],
   );
@@ -501,7 +584,7 @@ export function EditorColorSchemePicker({
         aria-label="Editor color scheme"
         className="scheme-pill-grid mb-2 grid grid-cols-5 gap-1.5"
       >
-        {schemes.map(({ scheme, label, palette: swatch }) => (
+        {schemes.map(({ scheme, label }) => (
           <label
             key={scheme}
             className="scheme-pill-option relative flex min-w-0 cursor-pointer"
@@ -515,20 +598,7 @@ export function EditorColorSchemePicker({
               onChange={() => onChange(scheme)}
             />
             <span className="scheme-pill flex h-7 w-full min-w-0 items-center justify-center gap-1.5 rounded-lg border border-border/65 bg-background/75 px-1.5 text-muted-foreground text-xs transition-[color,background-color] hover:border-foreground/25 hover:text-foreground peer-checked:border-foreground/80 peer-checked:bg-background peer-checked:font-medium peer-checked:text-foreground peer-checked:shadow-xs dark:bg-white/[0.03] dark:peer-checked:border-foreground/75 dark:peer-checked:bg-white/[0.09]">
-              <span
-                aria-hidden="true"
-                className="flex shrink-0 items-center gap-[1.5px]"
-              >
-                {(["keyword", "macro", "string"] as const).map((token) => (
-                  <span
-                    key={token}
-                    className={cn(
-                      "h-[10px] w-[2.5px] rounded-[1px] bg-current",
-                      swatch[token],
-                    )}
-                  />
-                ))}
-              </span>
+              <EditorColorSchemeSwatch scheme={scheme} />
               <span className="truncate">{label}</span>
             </span>
           </label>

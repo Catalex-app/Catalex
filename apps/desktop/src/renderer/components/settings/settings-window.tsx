@@ -2465,15 +2465,7 @@ export function SettingsWindow() {
                             onChange={setTheme}
                           />
                         </PickerRow>
-                        <SettingsRow
-                          id="appearance-solarize"
-                          title="Solarize"
-                          status={
-                            <span className="inline-block min-w-[30px] text-right">
-                              {SOLAR_MODE_LABELS[solarModeLevel]}
-                            </span>
-                          }
-                        >
+                        <SettingsRow id="appearance-solarize" title="Solarize">
                           <SolarizeSlider
                             value={solarModeLevel}
                             onChange={handleSolarModeChange}

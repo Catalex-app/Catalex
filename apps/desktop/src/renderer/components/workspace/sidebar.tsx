@@ -131,12 +131,12 @@ import {
 } from "@/components/ui/popover";
 import { PopupHeader, PopupSeparator } from "@/components/ui/popup-surface";
 import {
+  EditorColorSchemeDropdown,
   SolarizeSlider,
   THEME_OPTIONS,
 } from "@/components/settings/appearance-pickers";
 import {
   SettingsDropdown,
-  EDITOR_COLOR_SCHEME_OPTIONS,
   UI_THEME_OPTIONS,
   setWorkspaceModeTheme,
 } from "@/components/settings/settings-dropdown";
@@ -303,7 +303,7 @@ export function SidebarUtilityControls({
           collisionPadding={8}
           sideOffset={8}
           aria-label="Appearance"
-          className="w-[272px] p-1"
+          className="w-[280px] p-1"
         >
           <PopupHeader>
             <PaletteIcon className="size-3.5 text-muted-foreground" />
@@ -334,7 +334,7 @@ export function SidebarUtilityControls({
           </div>
           <PopupSeparator />
           <div className="px-2 py-1">
-            <div className="flex h-9 items-center justify-between gap-4 text-xs">
+            <div className="flex h-9 items-center justify-between gap-3 text-xs">
               <span>Solarize</span>
               <SolarizeSlider
                 className="w-[156px]"
@@ -347,10 +347,8 @@ export function SidebarUtilityControls({
             </div>
             <div className="flex h-8 items-center justify-between gap-4 text-xs">
               <span>Editor theme</span>
-              <SettingsDropdown
-                ariaLabel="Editor color scheme"
+              <EditorColorSchemeDropdown
                 value={editorColorScheme}
-                options={EDITOR_COLOR_SCHEME_OPTIONS}
                 onChange={(scheme) => {
                   setEditorColorScheme(scheme);
                   broadcastSettingsChanged();

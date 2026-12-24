@@ -57,8 +57,11 @@ export const SOLAR_MODE_OPTIONS: Array<{
   { value: 4, label: SOLAR_MODE_LABELS[4] },
 ];
 
+// Keep max-width definite (no `min(100%, ...)`): an indefinite percentage inside
+// `min()` falls back to `none` during flexbox intrinsic sizing, causing `flex-wrap`
+// rows like `SettingsRow` to wrap long labels onto a second line before clamping.
 export const SETTINGS_DROPDOWN_TRIGGER_CLASS =
-  "ml-auto h-8 w-auto min-w-0 max-w-[min(100%,16rem)] justify-end rounded-lg border-transparent bg-transparent px-2 font-sans font-normal text-foreground shadow-none hover:bg-background/70 dark:bg-transparent dark:hover:bg-muted/55";
+  "ml-auto h-8 w-auto min-w-0 max-w-64 justify-end rounded-lg border-transparent bg-transparent px-2 font-sans font-normal text-foreground shadow-none hover:bg-background/70 dark:bg-transparent dark:hover:bg-muted/55";
 
 export function SettingsDropdown<T extends string>({
   value,

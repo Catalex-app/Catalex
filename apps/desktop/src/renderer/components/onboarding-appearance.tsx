@@ -11,10 +11,11 @@ import {
   SettingsDropdown,
   EditorFontSizeDropdown,
   THEME_OPTIONS,
-  EDITOR_COLOR_SCHEME_OPTIONS,
 } from "@/components/settings/settings-window";
-import { SolarizeSlider } from "@/components/settings/appearance-pickers";
-import { SOLAR_MODE_LABELS } from "@/components/settings/settings-dropdown";
+import {
+  EditorColorSchemeDropdown,
+  SolarizeSlider,
+} from "@/components/settings/appearance-pickers";
 import { SidebarFiles } from "@/components/workspace/sidebar-files";
 import { WorkspacePanel } from "@/components/workspace/workspace-panel";
 import { HistorySnapshotContent } from "@/components/workspace/history-snapshot-content";
@@ -136,11 +137,6 @@ export function OnboardingAppearance() {
               title="Solarize"
               className="flex-nowrap"
               contentClassName="flex-1 flex-nowrap"
-              status={
-                <span className="inline-block min-w-[30px] text-right">
-                  {SOLAR_MODE_LABELS[settings.solarModeLevel]}
-                </span>
-              }
             >
               <SolarizeSlider
                 value={settings.solarModeLevel}
@@ -154,10 +150,8 @@ export function OnboardingAppearance() {
           </SettingsGroup>
           <SettingsGroup title="Editor">
             <SettingsRow title="Color scheme">
-              <SettingsDropdown
-                ariaLabel="Editor color scheme"
+              <EditorColorSchemeDropdown
                 value={settings.editorColorScheme}
-                options={EDITOR_COLOR_SCHEME_OPTIONS}
                 onChange={settings.setEditorColorScheme}
               />
             </SettingsRow>

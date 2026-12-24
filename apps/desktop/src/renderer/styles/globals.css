@@ -216,7 +216,7 @@ html.solar-mode body::after {
   z-index: 2147483647;
   pointer-events: none;
   content: "";
-  background: rgba(255, 215, 96, var(--solar-mode-opacity, 0.12));
+  background: rgba(244, 198, 126, var(--solar-mode-opacity, 0.12));
   mix-blend-mode: multiply;
 }
 
