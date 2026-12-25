@@ -1,4 +1,5 @@
 import { isChatProvider } from "../../../chat-provider";
+import { CatCompanion } from "@/components/cat-companion";
 import { ProviderIcon } from "@/components/ui/provider-icon";
 import { UpdateButton } from "@/components/update-button";
 import { Toaster } from "@/components/ui/sonner";
@@ -2688,6 +2689,14 @@ export function SettingsWindow() {
 
                 {activeSection === "cat" && (
                   <section>
+                    <SettingsGroup title="Preview">
+                      <div
+                        data-settings-row-id="cat-preview"
+                        className="flex scroll-mt-4 items-center justify-center py-5"
+                      >
+                        <CatCompanion />
+                      </div>
+                    </SettingsGroup>
                     <SettingsGroup title="Cat">
                       <SettingsRow id="cat-display" title="Display">
                         <SettingsDropdown
@@ -2756,9 +2765,6 @@ export function SettingsWindow() {
                           ) : null}
                         </>
                       )}
-                      <SettingsRow id="cat-preview" title="Preview">
-                        <span className="ml-auto truncate">{catPreview}</span>
-                      </SettingsRow>
                     </SettingsGroup>
                   </section>
                 )}

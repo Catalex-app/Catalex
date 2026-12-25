@@ -152,15 +152,17 @@ function MiniWindowCard({
 function AppearanceCatCard({ mode }: { mode: ThemeOption }) {
   if (mode === "system") {
     return (
-      <span className="relative block h-[66px] w-full bg-[#f4f4f5] dark:bg-[#1c1c1f]">
-        <MiniWindowCard
-          theme="light"
-          className="absolute top-[6px] left-[6px] -rotate-[2.5deg]"
-        />
-        <MiniWindowCard
-          theme="dark"
-          className="absolute right-[6px] bottom-[6px] rotate-[2.5deg]"
-        />
+      <span className="flex h-[66px] w-full items-center justify-center bg-[#f4f4f5] dark:bg-[#1c1c1f]">
+        <span className="relative block h-full w-full max-w-[124px]">
+          <MiniWindowCard
+            theme="light"
+            className="absolute top-[6px] left-[6px] -rotate-[2.5deg]"
+          />
+          <MiniWindowCard
+            theme="dark"
+            className="absolute right-[6px] bottom-[6px] rotate-[2.5deg]"
+          />
+        </span>
       </span>
     );
   }

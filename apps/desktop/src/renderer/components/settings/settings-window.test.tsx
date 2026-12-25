@@ -2025,4 +2025,42 @@ describe("SettingsWindow", () => {
       }),
     );
   });
+
+  it("renders the shared CatCompanion preview in Settings → Cat and updates live", async () => {
+    const previous = useSettingsStore.getState();
+    try {
+      await act(async () => clickButton("Cat"));
+      const previewRow = container.querySelector(
+        '[data-settings-row-id="cat-preview"]',
+      );
+      expect(previewRow).not.toBeNull();
+      const cat = previewRow?.querySelector("[data-cat-companion]");
+      expect(cat).not.toBeNull();
+      expect(cat?.querySelector('img[src="/cat-leaf.svg"]')).not.toBeNull();
+
+      act(() =>
+        useSettingsStore.setState({
+          catDisplayMode: "static",
+          catStaticDisplay: "custom",
+          catCustomText: "Meow 2026",
+        }),
+      );
+      expect(cat?.textContent?.replace(/\u00A0/g, " ")).toContain("Meow 2026");
+
+      act(() =>
+        useSettingsStore.setState({
+          catStaticDisplay: "hakimi",
+        }),
+      );
+      expect(cat?.textContent?.replace(/\u00A0/g, " ")).toContain("南北绿豆");
+    } finally {
+      act(() =>
+        useSettingsStore.setState({
+          catDisplayMode: previous.catDisplayMode,
+          catStaticDisplay: previous.catStaticDisplay,
+          catCustomText: previous.catCustomText,
+        }),
+      );
+    }
+  });
 });
