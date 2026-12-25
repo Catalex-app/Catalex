@@ -3,7 +3,11 @@ import { offsetToLineCol, useAgentChatStore } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
 import type { AgentComposerContext } from "@/components/agent-chat/chat-composer";
 import type { MarkdownSelection } from "@/components/workspace/editor/markdown-editor";
-import { isSameSelectionContext, type ChatContextBadge } from "./chat-context";
+import {
+  isSameSelectionContext,
+  isSelectionRangeContextLabel,
+  type ChatContextBadge,
+} from "./chat-context";
 import { PRODUCT_NAME } from "../../branding";
 import type { LibraryPrompt } from "../../prompt-library";
 import type { ReviewStep } from "../../reviewer-guidance";
@@ -90,13 +94,17 @@ export function reviewerComposerContext(
               : "Write your text first",
         };
       const selections = contexts.filter(
-        (badge) => badge.pdf && badge.selectedText.trim(),
+        (badge) =>
+          badge.selectedText.trim() &&
+          (badge.pdf || isSelectionRangeContextLabel(badge.label)),
       );
-      const context =
+      const primary =
         selections.find((badge) => !badge.selectionPinned) ?? selections[0];
-      return prompt.availability === "selection" && !context
-        ? { unavailable: "Select text first" }
-        : { context };
+      if (prompt.availability === "selection" && !primary)
+        return { unavailable: "Select text first" };
+      return contexts.length
+        ? { context: primary ?? contexts[0], contexts }
+        : {};
     },
   };
 }

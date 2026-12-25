@@ -1,7 +1,22 @@
-import { useAgentChatStore, type TabState } from "@/stores/agent-chat-store";
-import { useDocumentStore } from "@/stores/document-store";
-import { isSameSelectionContext, type ChatContextBadge } from "./chat-context";
-import { openChatPanelSnapshot } from "./panel-window-runtime";
+import {
+  offsetToLineCol,
+  useAgentChatStore,
+  type TabState,
+} from "@/stores/agent-chat-store";
+import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
+import { agentRuntimeProject } from "./agent-runtime-project";
+import {
+  captureProposedDraft,
+  isSameSelectionContext,
+  isSelectionRangeContextLabel,
+  type ChatContextBadge,
+} from "./chat-context";
+import { isExtensionChatContext } from "./extensions/chat-context-providers";
+import {
+  getPanelWindowSession,
+  openChatPanelSnapshot,
+} from "./panel-window-runtime";
+import { SELECTION_OWNER_EVENT } from "./workspace-events";
 
 export function selectionChatTargets(
   tabs: TabState[],
@@ -57,6 +72,82 @@ export function pinFileToChat(
     },
     projectRoot,
   );
+}
+
+export function editorSelectionContext(
+  files: readonly ProjectFile[],
+  activeFileId: string | null,
+  selectionRange: { start: number; end: number } | null,
+  draftSessionId: string | null,
+): ChatContextBadge | null {
+  if (!selectionRange) return null;
+  const file = files.find((f) => f.id === activeFileId);
+  if (!file?.content) return null;
+  const start = offsetToLineCol(file.content, selectionRange.start);
+  const end = offsetToLineCol(file.content, selectionRange.end);
+  return {
+    proposedDraft: captureProposedDraft(draftSessionId, file.content),
+    label: `@${file.relativePath}:${start.line}:${start.col}-${end.line}:${end.col}`,
+    filePath: file.relativePath,
+    selectedText: file.content.slice(selectionRange.start, selectionRange.end),
+  };
+}
+
+/**
+ * Clear live Author workspace selections and focused comments matching the
+ * provided chat contexts, leaving open comment cards visible as unselected.
+ */
+export function clearAuthorLiveWorkspaceContexts(
+  contexts: readonly ChatContextBadge[],
+) {
+  const doc = useDocumentStore.getState();
+  doc.setSelectionPreviewRange(null);
+  const currentComment = doc.commentSelectionContext;
+  if (
+    currentComment &&
+    contexts.some(
+      (context) =>
+        context.comment && context.selectionKey === currentComment.selectionKey,
+    )
+  ) {
+    doc.setCommentSelectionContext(null);
+  }
+  const documentEditor = agentRuntimeProject(doc).documentEditor;
+  const currentEditorSelection = documentEditor
+    ? editorSelectionContext(
+        doc.files,
+        doc.activeFileId,
+        doc.selectionRange,
+        doc.agentWorkspaceSessionId,
+      )
+    : null;
+  const currentLiveText = documentEditor
+    ? (doc.markdownSelectionContext ??
+      doc.pdfSelectionContext ??
+      currentEditorSelection)
+    : null;
+  const clearsTextSelection = Boolean(
+    currentLiveText &&
+      contexts.some(
+        (context) =>
+          !isExtensionChatContext(context) &&
+          isSelectionRangeContextLabel(context.label) &&
+          (context.label === currentEditorSelection?.label ||
+            isSameSelectionContext(context, currentLiveText)),
+      ),
+  );
+  if (clearsTextSelection) {
+    doc.setSelectionRange(null);
+    const ownerWindow =
+      getPanelWindowSession() && window.opener && !window.opener.closed
+        ? window.opener
+        : window;
+    ownerWindow.dispatchEvent(
+      new ownerWindow.CustomEvent(SELECTION_OWNER_EVENT, {
+        detail: "none",
+      }),
+    );
+  }
 }
 
 function pinContextToChat(

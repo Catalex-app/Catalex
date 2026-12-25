@@ -161,8 +161,14 @@ test("Fix issues follows editor diagnostics and selection scope, preserving the 
     const store = (await import(path)).useAgentChatStore;
     const send = store.getState().sendPrompt;
     store.setState({
-      sendPrompt: (prompt: string, context: unknown) =>
-        send(prompt, context, false, () => {
+      sendPrompt: (
+        prompt: string,
+        context: unknown,
+        retry?: boolean,
+        onAccepted?: () => void,
+      ) =>
+        send(prompt, context, retry, () => {
+          onAccepted?.();
           const state = store.getState();
           state.pauseExecution(state.activeTabId);
         }),
@@ -181,7 +187,17 @@ test("Fix issues follows editor diagnostics and selection scope, preserving the 
     before.messages,
   );
   expect(after.pausedRequest.context[0].selectedText).toBe("Hello harness");
-  expect(after.draft).toEqual(before.draft);
+  expect(after.draft).toEqual({
+    input: before.draft.input,
+    pinnedContexts: [],
+  });
+  expect(
+    await page.evaluate(
+      () =>
+        window.__getInputTransferHarnessSelectionState?.().selectionRange ??
+        null,
+    ),
+  ).toBeNull();
   await expect(input).toHaveValue("Keep my draft question");
   await suggestions
     .getByRole("button", { name: "Show prompts", exact: true })
@@ -356,8 +372,14 @@ test("mini prompts toggle explicitly, retain drafts/history, and fold after send
     const store = (await import(path)).useAgentChatStore;
     const send = store.getState().sendPrompt;
     store.setState({
-      sendPrompt: (prompt: string, context: unknown) =>
-        send(prompt, context, false, () => {
+      sendPrompt: (
+        prompt: string,
+        context: unknown,
+        retry?: boolean,
+        onAccepted?: () => void,
+      ) =>
+        send(prompt, context, retry, () => {
+          onAccepted?.();
           const state = store.getState();
           state.pauseExecution(state.activeTabId);
         }),
@@ -389,7 +411,21 @@ test("mini prompts toggle explicitly, retain drafts/history, and fold after send
   );
   expect(after.pausedRequest.context[0].selectedText).toBe("Hello harness");
   await expect(input).toHaveValue("Keep my unfinished question");
-  expect(after.draft).toEqual(before.draft);
+  expect(after.draft).toEqual({
+    input: before.draft.input,
+    pinnedContexts: [],
+  });
+  expect(
+    await page.evaluate(
+      () =>
+        window.__getInputTransferHarnessSelectionState?.().selectionRange ??
+        null,
+    ),
+  ).toBeNull();
+  await expect(input).not.toHaveAttribute(
+    "placeholder",
+    "Ask about this selection…",
+  );
   await expect(scroll).toBeHidden();
   await expect(
     suggestions.getByRole("button", { name: "Show prompts", exact: true }),
@@ -516,8 +552,14 @@ test("Mini pin overrides sends and chat defaults, persists, and unpins in one cl
     const store = (await import(path)).useAgentChatStore;
     const send = store.getState().sendPrompt;
     store.setState({
-      sendPrompt: (prompt: string, context: unknown) =>
-        send(prompt, context, false, () => {
+      sendPrompt: (
+        prompt: string,
+        context: unknown,
+        retry?: boolean,
+        onAccepted?: () => void,
+      ) =>
+        send(prompt, context, retry, () => {
+          onAccepted?.();
           const state = store.getState();
           state.pauseExecution(state.activeTabId);
         }),
@@ -890,8 +932,14 @@ test("one prompt pin follows Mini, Half, and Full through sends and unpinning", 
     const store = (await import(path)).useAgentChatStore;
     const send = store.getState().sendPrompt;
     store.setState({
-      sendPrompt: (prompt: string, context: unknown) =>
-        send(prompt, context, false, () => {
+      sendPrompt: (
+        prompt: string,
+        context: unknown,
+        retry?: boolean,
+        onAccepted?: () => void,
+      ) =>
+        send(prompt, context, retry, () => {
+          onAccepted?.();
           const state = store.getState();
           state.pauseExecution(state.activeTabId);
         }),

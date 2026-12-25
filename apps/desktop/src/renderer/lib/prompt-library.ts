@@ -122,11 +122,19 @@ export function resolveLibraryPromptContext(
   draftSessionId: string | null,
   snapshot: PromptDiagnosticSnapshot | null = null,
   projectRoot: string | null = null,
-): { context?: ChatContextBadge; unavailable?: string } {
-  const selection =
-    contexts.find(
-      (context) => isPromptSelection(context) && !context.selectionPinned,
-    ) ?? contexts.find(isPromptSelection);
+): {
+  context?: ChatContextBadge;
+  contexts?: ChatContextBadge[];
+  unavailable?: string;
+} {
+  const liveSelectionIndex = contexts.findIndex(
+    (context) => isPromptSelection(context) && !context.selectionPinned,
+  );
+  const selectionIndex =
+    liveSelectionIndex >= 0
+      ? liveSelectionIndex
+      : contexts.findIndex(isPromptSelection);
+  const selection = selectionIndex >= 0 ? contexts[selectionIndex] : undefined;
   const textFile =
     file &&
     !file.isBinary &&
@@ -134,9 +142,8 @@ export function resolveLibraryPromptContext(
     !["pdf", "image"].includes(file.type)
       ? file
       : undefined;
-  const context: ChatContextBadge | undefined = selection
-    ? { ...selection, selectionPinned: true }
-    : textFile
+  const fallbackFileContext = (): ChatContextBadge | undefined =>
+    textFile
       ? {
           label: `@${textFile.relativePath}`,
           filePath: textFile.relativePath,
@@ -147,17 +154,35 @@ export function resolveLibraryPromptContext(
       : undefined;
   if (prompt.availability === "selection" && !selection)
     return { unavailable: "Select text first" };
-  if (prompt.availability !== "issues") return context ? { context } : {};
+  if (prompt.availability !== "issues") {
+    if (contexts.length > 0) {
+      const resolvedContexts = contexts.map((item, index) =>
+        index === selectionIndex ? { ...item, selectionPinned: true } : item,
+      );
+      return {
+        context:
+          selectionIndex >= 0
+            ? resolvedContexts[selectionIndex]
+            : resolvedContexts[0],
+        contexts: resolvedContexts,
+      };
+    }
+    const fileContext = fallbackFileContext();
+    return fileContext ? { context: fileContext, contexts: [fileContext] } : {};
+  }
   const unavailable = selection
     ? "No issues in this selection"
     : "No issues in this file";
+  const diagnosticTarget = selection
+    ? { ...selection, selectionPinned: true }
+    : fallbackFileContext();
   if (
-    !context ||
+    !diagnosticTarget ||
     !textFile ||
     !snapshot ||
     snapshot.projectRoot !== projectRoot ||
     snapshot.draftSessionId !== draftSessionId ||
-    snapshot.filePath !== context.filePath ||
+    snapshot.filePath !== diagnosticTarget.filePath ||
     snapshot.filePath !== textFile.relativePath ||
     snapshot.content !== textFile.content ||
     (selection &&
@@ -174,14 +199,33 @@ export function resolveLibraryPromptContext(
         (issue.endLine ?? issue.line) >= range.first),
   );
   if (!issues.length) return { unavailable };
-  return {
-    context: {
-      ...context,
-      diagnostics: issues.map(({ line, severity, message }) => ({
-        line,
-        severity,
-        message,
-      })),
-    },
-  };
+  const diagnostics = issues.map(({ line, severity, message }) => ({
+    line,
+    severity,
+    message,
+  }));
+  if (selection) {
+    const context = { ...diagnosticTarget, diagnostics };
+    const resolvedContexts = contexts.map((item, index) =>
+      index === selectionIndex ? context : item,
+    );
+    return { context, contexts: resolvedContexts };
+  }
+  const activeFileIndex = contexts.findIndex(
+    (item) => item.selectionKey === `file:${textFile.relativePath}`,
+  );
+  if (activeFileIndex >= 0) {
+    const existing = contexts[activeFileIndex];
+    const context = {
+      ...diagnosticTarget,
+      ...(existing.selectionPinned ? { selectionPinned: true } : {}),
+      diagnostics,
+    };
+    const resolvedContexts = contexts.map((item, index) =>
+      index === activeFileIndex ? context : item,
+    );
+    return { context, contexts: resolvedContexts };
+  }
+  const context = { ...diagnosticTarget, diagnostics };
+  return { context, contexts: [...contexts, context] };
 }

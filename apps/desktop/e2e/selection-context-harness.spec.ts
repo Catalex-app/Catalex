@@ -242,3 +242,227 @@ test("starting a second selection reuses the live context entry", async ({
     entry.getByRole("button", { name: "Pin selection", exact: true }),
   ).toBeEnabled();
 });
+
+test("sending a prompt clears the live editor selection and does not re-attach it", async ({
+  page,
+}) => {
+  await page.goto("/?debug=input-transfer");
+  await expect(page.locator(".cm-editor")).toBeVisible();
+  await page
+    .locator("[data-input-transfer-harness-overlay]")
+    .evaluate((element) => element.remove());
+  await page.evaluate(async () => {
+    const url = (path: string) =>
+      performance
+        .getEntriesByType("resource")
+        .find((entry) => new URL(entry.name).pathname === path)?.name ?? path;
+    const { useAgentChatStore } = await import(
+      /* @vite-ignore */ url("/src/renderer/stores/agent-chat-store.ts")
+    );
+    const { useCodexSetupStore } = await import(
+      /* @vite-ignore */ url("/src/renderer/stores/codex-setup-store.ts")
+    );
+    useCodexSetupStore.setState({
+      status: "ready",
+      modelsStatus: "ready",
+      models: [
+        {
+          model: "fixture",
+          display_name: "Fixture",
+          description: "",
+          supported_reasoning_efforts: [{ value: "medium", description: "" }],
+          default_reasoning_effort: "medium",
+          is_default: true,
+        },
+      ],
+    });
+    useAgentChatStore.setState({
+      selectedCodexModel: "fixture",
+      sendPrompt: async (
+        prompt: string,
+        context: unknown,
+        _retry = false,
+        onAccepted?: () => void,
+      ) => {
+        document.body.dataset.sentSelectionPrompt = JSON.stringify({
+          prompt,
+          context,
+        });
+        onAccepted?.();
+      },
+    });
+  });
+  expect(
+    await page.evaluate(() =>
+      window.__selectInputTransferHarnessText?.("Hello harness"),
+    ),
+  ).toBe(true);
+  const chips = page.locator(
+    '[data-chat-drawer-panel="true"] [data-selection-chip="true"]:visible',
+  );
+  const input = page.locator(
+    '[data-chat-drawer-panel="true"] textarea:visible',
+  );
+  await expect(chips).toHaveCount(1);
+  await input.fill("Polish this phrase");
+  await input.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => document.body.dataset.sentSelectionPrompt))
+    .toBeTruthy();
+  const sent = await page.evaluate(() =>
+    JSON.parse(document.body.dataset.sentSelectionPrompt!),
+  );
+  expect(sent.prompt).toBe("Polish this phrase");
+  expect(sent.context).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ selectedText: "Hello harness" }),
+    ]),
+  );
+  await expect(chips).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => window.__getInputTransferHarnessSelectionState?.().selectionRange,
+      ),
+    )
+    .toBeNull();
+  // Editing the document or switching tabs must not resurrect the sent selection.
+  await page.evaluate(async () => {
+    const url = (path: string) =>
+      performance
+        .getEntriesByType("resource")
+        .find((entry) => new URL(entry.name).pathname === path)?.name ?? path;
+    const { useDocumentStore } = await import(
+      /* @vite-ignore */ url("/src/renderer/stores/document-store.ts")
+    );
+    const state = useDocumentStore.getState();
+    const file = state.files.find((f: { id: string }) => f.id === "main.tex");
+    state.updateFileContent("main.tex", `${file.content}\n% agent edit`);
+  });
+  await expect(chips).toHaveCount(0);
+});
+
+test("in-flight agent turn shows a neutral traveling gutter beam and minimap marker that tracks live edits and clears on finish", async ({
+  page,
+}) => {
+  await page.goto("/?debug=input-transfer");
+  await expect(page.locator(".cm-editor")).toBeVisible();
+  await page
+    .locator("[data-input-transfer-harness-overlay]")
+    .evaluate((element) => element.remove());
+
+  const gutters = page.locator(".cm-gutters");
+  const lineNumbers = page.locator(".cm-lineNumbers");
+  await expect(page.locator(".cm-gitChangeGutter")).toHaveCount(0);
+  const [guttersBefore, lineNumbersBefore] = await Promise.all([
+    gutters.boundingBox(),
+    lineNumbers.boundingBox(),
+  ]);
+  expect(lineNumbersBefore!.x - guttersBefore!.x).toBeCloseTo(10, 1);
+
+  await page.evaluate(async () => {
+    const url = (path: string) =>
+      performance
+        .getEntriesByType("resource")
+        .find((entry) => new URL(entry.name).pathname === path)?.name ?? path;
+    const { useAgentChatStore } = await import(
+      /* @vite-ignore */ url("/src/renderer/stores/agent-chat-store.ts")
+    );
+    const { useDocumentStore } = await import(
+      /* @vite-ignore */ url("/src/renderer/stores/document-store.ts")
+    );
+    const { extractAgentWorkRanges } = await import(
+      /* @vite-ignore */ url("/src/renderer/lib/agent-work-focus.ts")
+    );
+    const { useSettingsStore } = await import(
+      /* @vite-ignore */ url("/src/renderer/stores/settings-store.ts")
+    );
+    useSettingsStore.setState({ tooltipHoverDelay: false });
+
+    const doc = useDocumentStore.getState();
+    const file = doc.files.find((f: { id: string }) => f.id === "main.tex")!;
+    const start = file.content!.indexOf("Hello harness");
+    const end = start + "Hello harness".length;
+    const ranges = extractAgentWorkRanges(
+      [
+        {
+          label: "@main.tex:5:1-5:14",
+          filePath: "main.tex",
+          selectedText: file.content!.slice(start, end),
+        },
+      ],
+      doc.files,
+      null,
+    );
+    const chat = useAgentChatStore.getState();
+    const tabId = chat.activeTabId;
+    useAgentChatStore.setState({
+      isStreaming: true,
+      tabs: chat.tabs.map((tab: any) =>
+        tab.id === tabId
+          ? {
+              ...tab,
+              title: "Polish introduction",
+              provider: "codex",
+              isStreaming: true,
+              activeWorkRanges: ranges,
+            }
+          : tab,
+      ),
+    });
+  });
+
+  const bar = page.locator("[data-agent-work-bar]");
+  await expect(bar).toHaveCount(1);
+  await expect(bar).toHaveAttribute("data-agent-work-lines", "5-5");
+  await expect(bar).toHaveAttribute(
+    "aria-label",
+    "Codex · Polish introduction",
+  );
+  await expect(page.locator(".cm-gitChangeGutter")).toHaveCount(0);
+  const [guttersDuring, lineNumbersDuring, visualBarBox] = await Promise.all([
+    gutters.boundingBox(),
+    lineNumbers.boundingBox(),
+    bar.locator(".cm-agentWorkBar").boundingBox(),
+  ]);
+  expect(lineNumbersDuring!.x).toBeCloseTo(lineNumbersBefore!.x, 1);
+  expect(visualBarBox!.x - guttersDuring!.x).toBeCloseTo(4, 1);
+  expect(visualBarBox!.width).toBeCloseTo(4, 1);
+
+  const minimapMark = page.locator('[data-minimap-marker="working"]');
+  await expect(minimapMark).toHaveCount(1);
+  await expect(minimapMark).toHaveAttribute("data-minimap-line", "5");
+
+  // Hovering the 4px gutter bar reveals the concise 1-line tooltip.
+  await bar.hover();
+  await expect(
+    page.getByRole("tooltip", { name: "Codex · Polish introduction" }),
+  ).toBeVisible();
+  await saveEvidence(page, test.info().outputPath("agent-work-beam-light.png"));
+  await page.evaluate(() => document.documentElement.classList.add("dark"));
+  await saveEvidence(page, test.info().outputPath("agent-work-beam-dark.png"));
+  await page.evaluate(() => document.documentElement.classList.remove("dark"));
+
+  // Inserting a line above slides both the beam and minimap marker down live.
+  const content = page.locator(".cm-content");
+  await content.click({ position: { x: 20, y: 10 } });
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Enter");
+  await expect(bar).toHaveAttribute("data-agent-work-lines", "6-6");
+  await expect(minimapMark).toHaveAttribute("data-minimap-line", "6");
+
+  // Finishing the turn removes both the gutter beam and minimap marker cleanly.
+  await page.evaluate(async () => {
+    const url = (path: string) =>
+      performance
+        .getEntriesByType("resource")
+        .find((entry) => new URL(entry.name).pathname === path)?.name ?? path;
+    const { useAgentChatStore } = await import(
+      /* @vite-ignore */ url("/src/renderer/stores/agent-chat-store.ts")
+    );
+    const chat = useAgentChatStore.getState();
+    chat._setStreaming(chat.activeTabId, false);
+  });
+  await expect(bar).toHaveCount(0);
+  await expect(minimapMark).toHaveCount(0);
+});

@@ -1,0 +1,73 @@
+@keyframes cm-agentWorkBeam {
+  0% {
+    transform: translateY(-100%);
+  }
+  100% {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes cm-agentWorkEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.cm-agentWorkHit {
+  position: absolute;
+  display: flex;
+  justify-content: center;
+  pointer-events: auto;
+  z-index: 2;
+  animation: cm-agentWorkEnter 160ms ease-out;
+}
+
+.cm-agentWorkBar {
+  position: relative;
+  overflow: hidden;
+  width: var(--editor-change-bar-width, 4px);
+  height: 100%;
+  border-radius: 999px;
+  pointer-events: none;
+  background-color: color-mix(in oklab, var(--muted-foreground) 28%, transparent);
+}
+
+.dark .cm-agentWorkBar {
+  background-color: color-mix(in oklab, var(--muted-foreground) 32%, transparent);
+}
+
+.cm-agentWorkBar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    transparent 16%,
+    color-mix(in oklab, var(--foreground) 76%, var(--muted-foreground)) 46%,
+    color-mix(in oklab, var(--foreground) 76%, var(--muted-foreground)) 54%,
+    transparent 84%
+  );
+  will-change: transform;
+  animation: cm-agentWorkBeam 1.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cm-agentWorkHit {
+    animation: none;
+  }
+  .cm-agentWorkBar::after {
+    display: none;
+  }
+  .cm-agentWorkBar {
+    background-image: repeating-linear-gradient(
+      180deg,
+      color-mix(in oklab, var(--foreground) 58%, var(--muted-foreground)) 0px,
+      color-mix(in oklab, var(--foreground) 58%, var(--muted-foreground)) 5px,
+      transparent 5px,
+      transparent 9px
+    );
+  }
+}

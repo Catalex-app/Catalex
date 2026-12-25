@@ -127,6 +127,74 @@ describe("prompt library", () => {
     ).toEqual({});
   });
 
+  it("preserves all composer badges and only falls back to the active file when empty", () => {
+    const comment = {
+      label: "Comment #1",
+      filePath: "main.tex",
+      selectedText: "Hello",
+      selectionKey: "comment:main.tex:c-1",
+      comment: { id: "c-1", agent: false, text: "Tighten this" },
+    };
+    const otherFile = {
+      label: "@notes.tex",
+      filePath: "notes.tex",
+      selectedText: "Extra notes",
+      selectionKey: "file:notes.tex",
+    };
+    const zotero = {
+      label: "Zotero · ref",
+      filePath: "zotero://user/ABC",
+      selectedText: "Paper",
+      selectionKey: "zotero:user:ABC",
+      attachment: true,
+      zotero: {
+        libraryId: "user",
+        itemKey: "ABC",
+        citekey: "ref",
+        title: "Paper",
+        bibtex: "@book{ref}",
+      },
+    };
+
+    const withSelection = resolveLibraryPromptContext(
+      DEFAULT_PROMPT_LIBRARY[0],
+      [selection, comment, otherFile, zotero],
+      file,
+      null,
+    );
+    expect(withSelection.context).toEqual({
+      ...selection,
+      selectionPinned: true,
+    });
+    expect(withSelection.contexts).toEqual([
+      { ...selection, selectionPinned: true },
+      comment,
+      otherFile,
+      zotero,
+    ]);
+
+    const commentOnly = resolveLibraryPromptContext(
+      DEFAULT_PROMPT_LIBRARY[0],
+      [comment, otherFile],
+      file,
+      null,
+    );
+    expect(commentOnly.context).toEqual(comment);
+    expect(commentOnly.contexts).toEqual([comment, otherFile]);
+
+    const empty = resolveLibraryPromptContext(
+      DEFAULT_PROMPT_LIBRARY[0],
+      [],
+      file,
+      "draft",
+    );
+    expect(empty.contexts).toEqual([empty.context]);
+    expect(empty.context).toMatchObject({
+      label: "@main.tex",
+      selectionKey: "file:main.tex",
+    });
+  });
+
   it("keeps custom legacy prompts and translates their availability without restoring deleted defaults", () => {
     const legacy = {
       id: "custom",
@@ -378,7 +446,36 @@ describe("issue prompt availability", () => {
       ...clean,
       comment: { id: "c", text: "Comment", agent: false },
     };
-    expect(resolveIssues([comment]).context?.diagnostics).toHaveLength(3);
+    const withComment = resolveIssues([comment]);
+    expect(withComment.context?.diagnostics).toHaveLength(3);
+    expect(withComment.contexts).toEqual([comment, withComment.context]);
+
+    const withSelectionAndComment = resolveIssues([selectedIssue, comment]);
+    expect(withSelectionAndComment.contexts).toEqual([
+      withSelectionAndComment.context,
+      comment,
+    ]);
+
+    const attachedMain = {
+      label: "@main.tex",
+      filePath: "main.tex",
+      selectedText: "Stale earlier content",
+      selectionKey: "file:main.tex",
+      selectionPinned: true,
+      proposedDraft: { sessionId: "old-draft" },
+    };
+    const withAttachedFile = resolveIssues([attachedMain, comment]);
+    expect(withAttachedFile.contexts).toHaveLength(2);
+    expect(withAttachedFile.contexts?.[0]).toEqual({
+      label: "@main.tex",
+      filePath: "main.tex",
+      selectedText: issueFile.content,
+      selectionKey: "file:main.tex",
+      selectionPinned: true,
+      proposedDraft: undefined,
+      diagnostics: withAttachedFile.context?.diagnostics,
+    });
+    expect(withAttachedFile.contexts?.[1]).toEqual(comment);
   });
 });
 

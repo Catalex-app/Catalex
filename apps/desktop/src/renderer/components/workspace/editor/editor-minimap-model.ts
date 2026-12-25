@@ -1,6 +1,10 @@
 import type { Text } from "@codemirror/state";
 import type { ThreeWayRegion } from "./three-way-merge-extension";
 import type { Chunk } from "@codemirror/merge";
+import {
+  formatAgentWorkTooltip,
+  type MergedAgentWorkBlock,
+} from "@/lib/agent-work-focus";
 import { computeLineDiffOps, type GitLineChange } from "./git-line-changes";
 import {
   commentLabel,
@@ -20,6 +24,7 @@ export type MinimapKind =
   | "add"
   | "modify"
   | "delete"
+  | "working"
   | "human"
   | "agent"
   | "error"
@@ -82,6 +87,7 @@ export function buildMinimapMarkers(
   comments: readonly InlineEditorComment[],
   diagnostics: readonly DiagnosticItem[],
   review?: MinimapReview,
+  agentWorkBlocks: readonly MergedAgentWorkBlock[] = [],
 ): MinimapMarker[] {
   const markers: MinimapMarker[] = [];
   let region: MinimapMarker | undefined;
@@ -226,6 +232,20 @@ export function buildMinimapMarkers(
 
   if (review) return markers;
 
+  for (const block of agentWorkBlocks) {
+    const from = clampPosition(doc, block.from);
+    markers.push({
+      id: `working:${block.startLine}:${block.endLine}`,
+      layer: "changes",
+      kind: "working",
+      from,
+      line: block.startLine,
+      endLine: block.endLine,
+      title: "Agent working",
+      detail: formatAgentWorkTooltip(block.tabs),
+    });
+  }
+
   for (const comment of comments) {
     if (comment.resolved) continue;
     const from = clampPosition(doc, comment.from);
@@ -305,6 +325,7 @@ export function clusterMinimapMarkers(
     if (
       marker.kind !== "review" &&
       marker.kind !== "conflict" &&
+      marker.kind !== "working" &&
       !layers[marker.layer]
     )
       continue;

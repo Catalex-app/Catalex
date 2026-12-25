@@ -783,3 +783,100 @@ for (const action of ["Resolve comment", "Delete comment"]) {
     await expect(chips).toHaveCount(0);
   });
 }
+
+test("sending a prompt detaches a focused comment from chat while keeping the card open", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/?debug=comment-workspace");
+  const editor = page.locator(".cm-editor").first();
+  await expect(editor).toBeVisible();
+  const card = editor.locator(
+    '.cm-inlineCommentCard[data-inline-comment-id="A-7"]',
+  );
+  const drawer = page.locator('[data-chat-drawer-panel="true"]');
+  const chips = drawer.locator('[data-comment-chip="true"]');
+
+  await card
+    .getByRole("button", { name: "Add comment A-7 to chat", exact: true })
+    .click();
+  await expect(card).toHaveClass(/cm-inlineCommentSelected/);
+  await expect(chips).toHaveCount(1);
+
+  await page.evaluate(async () => {
+    const url = (path: string) =>
+      performance
+        .getEntriesByType("resource")
+        .find((entry) => new URL(entry.name).pathname === path)?.name ?? path;
+    const { useAgentChatStore } = await import(
+      /* @vite-ignore */ url("/src/renderer/stores/agent-chat-store.ts")
+    );
+    const { useCodexSetupStore } = await import(
+      /* @vite-ignore */ url("/src/renderer/stores/codex-setup-store.ts")
+    );
+    useCodexSetupStore.setState({
+      status: "ready",
+      modelsStatus: "ready",
+      models: [
+        {
+          model: "fixture",
+          display_name: "Fixture",
+          description: "",
+          supported_reasoning_efforts: [{ value: "medium", description: "" }],
+          default_reasoning_effort: "medium",
+          is_default: true,
+        },
+      ],
+    });
+    useAgentChatStore.setState({
+      selectedCodexModel: "fixture",
+      sendPrompt: async (
+        prompt: string,
+        context: unknown,
+        _retry = false,
+        onAccepted?: () => void,
+      ) => {
+        document.body.dataset.sentFocusedComment = JSON.stringify({
+          prompt,
+          context,
+        });
+        onAccepted?.();
+      },
+    });
+  });
+
+  await drawer.locator("textarea").fill("Please address this comment");
+  await drawer.locator("textarea").press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => document.body.dataset.sentFocusedComment))
+    .toBeTruthy();
+  const sent = await page.evaluate(() =>
+    JSON.parse(document.body.dataset.sentFocusedComment!),
+  );
+  expect(sent.context).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        comment: expect.objectContaining({ id: "A-7" }),
+      }),
+    ]),
+  );
+
+  await expect(chips).toHaveCount(0);
+  await expect(card).toBeVisible();
+  await expect(card).not.toHaveClass(/cm-inlineCommentSelected/);
+  await expect(
+    card.getByRole("button", { name: "Add comment A-7 to chat", exact: true }),
+  ).toBeVisible();
+  // Switching chat tabs must not resurrect the sent focused comment.
+  await page.evaluate(async () => {
+    const url = (path: string) =>
+      performance
+        .getEntriesByType("resource")
+        .find((entry) => new URL(entry.name).pathname === path)?.name ?? path;
+    const { useAgentChatStore } = await import(
+      /* @vite-ignore */ url("/src/renderer/stores/agent-chat-store.ts")
+    );
+    useAgentChatStore.getState().createTab();
+  });
+  await expect(chips).toHaveCount(0);
+});

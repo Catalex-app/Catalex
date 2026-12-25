@@ -44,6 +44,15 @@ import {
   type GitLineChangeKind,
 } from "./git-line-changes";
 import { EditorMinimap, editorMinimapUpdateListener } from "./editor-minimap";
+import {
+  AgentWorkGutterOverlay,
+  agentWorkOwnsLine,
+  agentWorkRangesField,
+  agentWorkUpdateListener,
+  collectMappedAgentWorkRanges,
+  setAgentWorkRangesEffect,
+} from "./agent-work-gutter";
+import type { AgentWorkTabRange } from "@/lib/agent-work-focus";
 import { EditorPanelContent, EditorTextHost } from "./editor-panel-content";
 import type { MarkdownView } from "./markdown-view-switch";
 import { MarkdownPreview } from "../preview/markdown-preview";
@@ -413,9 +422,12 @@ function createGitLineChangeGutter(changes: GitLineChange[]) {
   return gutter({
     class: "cm-gitChangeGutter",
     lineMarkerChange: (update) =>
-      getChunks(update.startState)?.chunks !== getChunks(update.state)?.chunks,
+      getChunks(update.startState)?.chunks !==
+        getChunks(update.state)?.chunks ||
+      update.startState.field(agentWorkRangesField, false) !==
+        update.state.field(agentWorkRangesField, false),
     lineMarker(view, line) {
-      // Pending review changes own this visual lane until accepted/rejected.
+      // Pending review changes and active agent work own this visual lane.
       const review = getChunks(view.state);
       if (
         review?.chunks.some(
@@ -423,7 +435,9 @@ function createGitLineChangeGutter(changes: GitLineChange[]) {
         )
       )
         return null;
-      const kind = changeMap.get(view.state.doc.lineAt(line.from).number);
+      const lineNo = view.state.doc.lineAt(line.from).number;
+      if (agentWorkOwnsLine(view.state, lineNo)) return null;
+      const kind = changeMap.get(lineNo);
       return kind ? gitLineChangeMarkers[kind] : null;
     },
     initialSpacer() {
@@ -922,6 +936,29 @@ export function LatexEditor({
   const selectedCommentIds = useMemo<string[]>(
     () => JSON.parse(selectedCommentIdsJson),
     [selectedCommentIdsJson],
+  );
+  const activeFileWorkRangesJson = useAgentChatStore((state) => {
+    const filePath = activeFile?.relativePath;
+    if (!filePath) return "[]";
+    const entries: AgentWorkTabRange[] = [];
+    for (const tab of state.tabs) {
+      if (!tab.isStreaming || tab.pauseState || !tab.activeWorkRanges?.length)
+        continue;
+      for (const range of tab.activeWorkRanges) {
+        if (range.filePath !== filePath) continue;
+        entries.push({
+          ...range,
+          tabId: tab.id,
+          tabTitle: tab.title,
+          provider: tab.provider,
+        });
+      }
+    }
+    return JSON.stringify(entries);
+  });
+  const activeFileWorkRanges = useMemo<AgentWorkTabRange[]>(
+    () => JSON.parse(activeFileWorkRangesJson),
+    [activeFileWorkRangesJson],
   );
   const requestDrawerCollapse = useAgentChatStore(
     (s) => s.requestDrawerCollapse,
@@ -2927,6 +2964,8 @@ export function LatexEditor({
         createScrollbarSelectionGuard(),
         mergeCompartmentRef.current.of([]),
         gitGutterCompartmentRef.current.of([]),
+        agentWorkRangesField,
+        agentWorkUpdateListener,
         inlineCommentsCompartmentRef.current.of(
           createInlineCommentExtension([]),
         ),
@@ -4834,6 +4873,44 @@ export function LatexEditor({
     return computeGitLineChanges(gitHeadContent, activeFileContent);
   }, [activeFileContent, gitHeadContent, isTextFile]);
 
+  const showAgentWork =
+    isTextFile &&
+    !isReviewDisplay &&
+    !reviewingSnapshot &&
+    !reviewerSource &&
+    activeFileWorkRanges.length > 0;
+
+  useEffect(() => {
+    const view = viewRef.current;
+    const filePath = activeFile?.relativePath;
+    if (!view || !isTextFile || !filePath) return;
+    const next = showAgentWork ? activeFileWorkRanges : [];
+    const current = view.state.field(agentWorkRangesField, false) ?? [];
+    if (current.length === 0 && next.length === 0) return;
+    view.dispatch({
+      effects: setAgentWorkRangesEffect.of(next),
+      annotations: Transaction.addToHistory.of(false),
+    });
+  }, [
+    activeFile?.relativePath,
+    activeFileWorkRanges,
+    editorReadyRevision,
+    isTextFile,
+    showAgentWork,
+  ]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    const filePath = activeFile?.relativePath;
+    if (!view || !isTextFile || !filePath) return;
+    return () => {
+      const mapped = collectMappedAgentWorkRanges(view.state);
+      if (mapped.size > 0) {
+        useAgentChatStore.getState().syncActiveWorkRanges(filePath, mapped);
+      }
+    };
+  }, [activeFileId, activeFile?.relativePath, editorReadyRevision, isTextFile]);
+
   useEffect(() => {
     const view = viewRef.current;
     if (
@@ -4851,7 +4928,7 @@ export function LatexEditor({
         changes.length > 0 ? createGitLineChangeGutter(changes) : [],
       ),
     });
-  }, [activeFileChange, gitLineChanges, gitHeadContent]);
+  }, [activeFileChange, editorReadyRevision, gitLineChanges, gitHeadContent]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -5825,6 +5902,12 @@ export function LatexEditor({
                       }
                     />
                   )}
+                {showAgentWork && viewRef.current && (
+                  <AgentWorkGutterOverlay
+                    key={`${activeFileId}:${editorReadyRevision}`}
+                    view={viewRef.current}
+                  />
+                )}
                 <EditorTextHost
                   hostRef={containerRef}
                   hidden={!!reviewingSnapshot}

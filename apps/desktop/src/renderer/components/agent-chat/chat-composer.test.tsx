@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useZoteroStore } from "@/stores/zotero-store";
+import { invoke } from "@/lib/desktop/core";
 import { open as openExternal } from "@/lib/desktop/shell";
 import type { ZoteroStatus } from "@/lib/zotero-api";
 import { describe, expect, it, vi } from "vitest";
@@ -13,12 +14,18 @@ import {
   parseSelectionContextLabel,
   resolveSelectionContextTarget,
 } from "@/components/agent-chat/chat-composer";
+import { PromptSuggestions } from "@/components/agent-chat/prompt-suggestions";
 import { commandSyntaxForProvider } from "@/components/agent-chat/slash-command-picker";
+import { useSettingsStore } from "@/stores/settings-store";
+import { reviewerComposerContext } from "@/lib/reviewer-agent-runtime";
+import { DEFAULT_REVIEWER_PROMPTS } from "../../../prompt-library";
 import { type ProjectFile, useDocumentStore } from "@/stores/document-store";
 import {
   captureProposedDraft,
   createZoteroContextBadge,
 } from "@/lib/chat-context";
+import { commentChatContext } from "@/lib/comment-chat-context";
+import { SELECTION_OWNER_EVENT } from "@/lib/workspace-events";
 
 function makeFile(
   relativePath: string,
@@ -352,4 +359,617 @@ it("keeps saved references interactive and removable and asks before sending an 
       .click(),
   );
   expect(useAgentChatStore.getState().tabs[0].draft.pinnedContexts).toEqual([]);
+});
+
+it("clears Author live text selection and focused comment on accepted send without clobbering newer selections", async ({
+  onTestFinished,
+}) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const codex = useCodexSetupStore.getState();
+  useCodexSetupStore.setState({
+    status: "ready",
+    checkStatus: async () => {},
+    modelsStatus: "ready",
+    models: [
+      {
+        model: "local",
+        display_name: "Local",
+        description: "",
+        supported_reasoning_efforts: [],
+        default_reasoning_effort: "medium",
+        is_default: true,
+      },
+    ],
+  });
+  const original = useAgentChatStore.getState();
+  const doc = useDocumentStore.getState();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const selectionOwnerEvents: unknown[] = [];
+  const onSelectionOwner = (event: Event) => {
+    selectionOwnerEvents.push((event as CustomEvent).detail);
+  };
+  window.addEventListener(SELECTION_OWNER_EVENT, onSelectionOwner);
+  onTestFinished(() => {
+    window.removeEventListener(SELECTION_OWNER_EVENT, onSelectionOwner);
+    act(() => root.unmount());
+    host.remove();
+    useCodexSetupStore.setState(codex, true);
+    useAgentChatStore.setState(original, true);
+    useDocumentStore.setState(doc, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  let acceptNext = true;
+  let deferredAccept: (() => void) | null = null;
+  const sendPrompt = vi.fn(
+    async (
+      _prompt: string,
+      _context?: unknown,
+      _retry?: boolean,
+      onAccepted?: () => void,
+    ) => {
+      if (acceptNext) onAccepted?.();
+      else deferredAccept = onAccepted ?? null;
+    },
+  );
+  const file = {
+    ...makeFile("main.tex", "tex"),
+    content: "Alpha paragraph\nBeta paragraph",
+  };
+  const projectComment = {
+    id: "c-1",
+    number: 1,
+    from: 0,
+    to: 5,
+    line: 1,
+    text: "Tighten this phrase",
+  };
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "read_project_comments_anchored") {
+      return {
+        files: { "main.tex": [projectComment] },
+        sources: {},
+        documents: {},
+        counters: [1, 0],
+      };
+    }
+    return undefined;
+  });
+  useDocumentStore.setState({
+    projectRoot: "/proj-send-clear",
+    projectRole: "author",
+    files: [file],
+    activeFileId: file.id,
+    openFileIds: [file.id],
+    selectionRange: { start: 0, end: 5 },
+    commentSelectionContext: null,
+    markdownSelectionContext: null,
+    pdfSelectionContext: null,
+    pdfSelectionAnchor: null,
+  });
+  useAgentChatStore.setState({
+    selectedProvider: "codex",
+    selectedCodexModel: "local",
+    chatProjectRoot: "/proj-send-clear",
+    pendingAttachments: [],
+    sendPrompt,
+  });
+  await act(async () => root.render(<ChatComposer isOpen />));
+
+  const textarea = () => host.querySelector<HTMLTextAreaElement>("textarea")!;
+  const typeAndSend = async (text: string) => {
+    await act(async () => {
+      const el = textarea();
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!.set!;
+      setter.call(el, text);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      textarea().dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  };
+
+  const presentChips = (selector: string) =>
+    host.querySelectorAll(`[data-context-presence="present"] ${selector}`);
+
+  // 1. Live editor text selection clears on accepted send and stays gone after file updates.
+  expect(presentChips('[data-selection-chip="true"]')).toHaveLength(1);
+  await typeAndSend("Rewrite alpha");
+  expect(sendPrompt).toHaveBeenCalledOnce();
+  expect(useDocumentStore.getState().selectionRange).toBeNull();
+  expect(selectionOwnerEvents).toEqual(["none"]);
+  expect(presentChips('[data-selection-chip="true"]')).toHaveLength(0);
+  expect(useAgentChatStore.getState().tabs[0].draft.pinnedContexts).toEqual([]);
+  await act(async () => {
+    useDocumentStore.setState({
+      files: [{ ...file, content: "Alpha revised\nBeta paragraph" }],
+    });
+  });
+  expect(presentChips('[data-selection-chip="true"]')).toHaveLength(0);
+
+  // 2. Live focused comment clears commentSelectionContext on send without dispatching SELECTION_OWNER_EVENT.
+  selectionOwnerEvents.length = 0;
+  const commentBadge = commentChatContext("main.tex", projectComment);
+  await act(async () => {
+    useDocumentStore.getState().setCommentSelectionContext(commentBadge);
+  });
+  expect(presentChips('[data-comment-chip="true"]')).toHaveLength(1);
+  await typeAndSend("Address this comment");
+  expect(useDocumentStore.getState().commentSelectionContext).toBeNull();
+  expect(selectionOwnerEvents).toEqual([]);
+  expect(presentChips('[data-comment-chip="true"]')).toHaveLength(0);
+  expect(useAgentChatStore.getState().tabs[0].draft.pinnedContexts).toEqual([]);
+
+  // 3. Unaccepted send preserves live selection, and a newer selection made before async accept is not clobbered.
+  acceptNext = false;
+  await act(async () => {
+    useDocumentStore.getState().setSelectionRange({ start: 0, end: 5 });
+  });
+  expect(presentChips('[data-selection-chip="true"]')).toHaveLength(1);
+  await typeAndSend("First request");
+  expect(useDocumentStore.getState().selectionRange).toEqual({
+    start: 0,
+    end: 5,
+  });
+  await act(async () => {
+    useDocumentStore.getState().setSelectionRange({ start: 14, end: 18 });
+  });
+  await act(async () => {
+    deferredAccept?.();
+  });
+  expect(useDocumentStore.getState().selectionRange).toEqual({
+    start: 14,
+    end: 18,
+  });
+});
+
+it("predefined prompts send all attached badges, clear badges and live selection, preserve typed input, and honor send guards", async ({
+  onTestFinished,
+}) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const codex = useCodexSetupStore.getState();
+  useCodexSetupStore.setState({
+    status: "ready",
+    checkStatus: async () => {},
+    modelsStatus: "ready",
+    models: [
+      {
+        model: "local",
+        display_name: "Local",
+        description: "",
+        supported_reasoning_efforts: [],
+        default_reasoning_effort: "medium",
+        is_default: true,
+      },
+    ],
+  });
+  const original = useAgentChatStore.getState();
+  const doc = useDocumentStore.getState();
+  const zotero = useZoteroStore.getState();
+  const settings = useSettingsStore.getState();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const selectionOwnerEvents: unknown[] = [];
+  const onSelectionOwner = (event: Event) => {
+    selectionOwnerEvents.push((event as CustomEvent).detail);
+  };
+  window.addEventListener(SELECTION_OWNER_EVENT, onSelectionOwner);
+  onTestFinished(() => {
+    window.removeEventListener(SELECTION_OWNER_EVENT, onSelectionOwner);
+    act(() => root.unmount());
+    host.remove();
+    useCodexSetupStore.setState(codex, true);
+    useAgentChatStore.setState(original, true);
+    useDocumentStore.setState(doc, true);
+    useZoteroStore.setState(zotero, true);
+    useSettingsStore.setState(settings, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const sendPrompt = vi.fn(
+    async (
+      _prompt: string,
+      _context?: unknown,
+      _retry?: boolean,
+      onAccepted?: () => void,
+    ) => {
+      onAccepted?.();
+    },
+  );
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const file = {
+    ...makeFile("main.tex", "tex"),
+    content: "Alpha paragraph\nBeta paragraph",
+  };
+  const noteFile = {
+    label: "@notes.tex",
+    filePath: "notes.tex",
+    selectedText: "Extra notes",
+    selectionKey: "file:notes.tex",
+  };
+  const savedZotero = createZoteroContextBadge({
+    libraryId: "user",
+    itemKey: "ABC",
+    citekey: "ref",
+    title: "Saved paper",
+    bibtex: "@book{ref}",
+  });
+  const projectComment = {
+    id: "c-2",
+    number: 1,
+    from: 0,
+    to: 5,
+    line: 1,
+    text: "Check wording",
+  };
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "read_project_comments_anchored") {
+      return {
+        files: { "main.tex": [projectComment] },
+        sources: {},
+        documents: {},
+        counters: [1, 0],
+      };
+    }
+    return undefined;
+  });
+
+  useZoteroStore.setState({
+    status: { extensionEnabled: true } as ZoteroStatus,
+  });
+  useDocumentStore.setState({
+    projectRoot: "/proj-prompt-library",
+    projectRole: "author",
+    files: [file],
+    activeFileId: file.id,
+    openFileIds: [file.id],
+    selectionRange: { start: 0, end: 5 },
+    commentSelectionContext: null,
+    markdownSelectionContext: null,
+    pdfSelectionContext: null,
+    pdfSelectionAnchor: null,
+  });
+  useAgentChatStore.setState({
+    selectedProvider: "codex",
+    selectedCodexModel: "local",
+    chatProjectRoot: "/proj-prompt-library",
+    pendingAttachments: [noteFile, savedZotero],
+    sendPrompt,
+  });
+  const tabId = useAgentChatStore.getState().activeTabId;
+  useAgentChatStore.getState().saveDraft(tabId, {
+    input: "Keep my typed draft",
+    pinnedContexts: [],
+  });
+
+  await act(async () => root.render(<ChatComposer isOpen />));
+
+  const improveButton = () =>
+    host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Improve writing"]',
+    )!;
+  const textarea = () => host.querySelector<HTMLTextAreaElement>("textarea")!;
+
+  expect(textarea().value).toBe("Keep my typed draft");
+  expect(improveButton().disabled).toBe(false);
+
+  // Unavailable extension snapshot asks for confirmation before sending.
+  await act(async () => {
+    useZoteroStore.setState({
+      status: { extensionEnabled: false } as ZoteroStatus,
+    });
+  });
+  await act(async () => improveButton().click());
+  expect(confirm).toHaveBeenCalledWith(
+    expect.stringContaining("saved snapshot"),
+  );
+  expect(sendPrompt).not.toHaveBeenCalled();
+  expect(useDocumentStore.getState().selectionRange).toEqual({
+    start: 0,
+    end: 5,
+  });
+
+  // Confirming sends ALL composer badges (file + zotero + live selection + overlapping comment),
+  // clears badges & live selection, and preserves unfinished typed draft text.
+  confirm.mockReturnValue(true);
+  await act(async () => improveButton().click());
+  expect(sendPrompt).toHaveBeenCalledOnce();
+  const sentContexts = sendPrompt.mock.calls[0]?.[1] as Array<{
+    label: string;
+    selectionKey?: string;
+    selectionPinned?: boolean;
+  }>;
+  expect(sentContexts).toHaveLength(4);
+  expect(sentContexts.map((item) => item.label)).toEqual([
+    "@notes.tex",
+    "Zotero · ref",
+    "@main.tex:1:1-1:6",
+    "H-1 · main.tex",
+  ]);
+  expect(sentContexts[2].selectionPinned).toBe(true);
+  expect(useDocumentStore.getState().selectionRange).toBeNull();
+  expect(selectionOwnerEvents).toEqual(["none"]);
+  expect(useAgentChatStore.getState().tabs[0].draft).toEqual({
+    input: "Keep my typed draft",
+    pinnedContexts: [],
+  });
+  expect(textarea().value).toBe("Keep my typed draft");
+
+  // Disabled provider blocks predefined prompts just like manual Send,
+  // and while streaming leaves Stop clickable while marking Send blocked.
+  await act(async () => {
+    useSettingsStore.setState({
+      enabledProviders: {
+        ...settings.enabledProviders,
+        claude: false,
+        codex: false,
+        pi: false,
+        antigravity: false,
+      },
+    });
+  });
+  expect(improveButton().disabled).toBe(true);
+  sendPrompt.mockClear();
+  await act(async () => improveButton().click());
+  expect(sendPrompt).not.toHaveBeenCalled();
+
+  const submitButton = () =>
+    host.querySelector<HTMLButtonElement>("[data-composer-submit]")!;
+  await act(async () => {
+    useAgentChatStore.setState({ isStreaming: true });
+  });
+  expect(submitButton().getAttribute("aria-disabled")).toBe("true");
+  expect(submitButton().disabled).toBe(false);
+  await act(async () => {
+    useAgentChatStore.getState().saveDraft(tabId, {
+      input: "",
+      pinnedContexts: [],
+    });
+  });
+  expect(submitButton().getAttribute("aria-disabled")).toBe("false");
+  expect(submitButton().disabled).toBe(false);
+  await act(async () => {
+    useAgentChatStore.setState({ isStreaming: false });
+  });
+
+  // Reviewer prompt library clears live Reviewer selection & badges while preserving typed text,
+  // and prompt-only mode does not wipe unsent draft badges.
+  await act(async () => {
+    useSettingsStore.setState({ enabledProviders: settings.enabledProviders });
+  });
+  const onRemoveLiveContext = vi.fn();
+  const liveStageBadge = {
+    label: "@Summary:1:1-1:6",
+    filePath: "summary.md",
+    selectedText: "Alpha",
+  };
+  const reviewerLib = reviewerComposerContext(
+    "summary",
+    DEFAULT_REVIEWER_PROMPTS,
+    {
+      liveContexts: [liveStageBadge],
+      onRemoveLiveContext,
+      onActivateContext: () => {},
+      onPreviewContext: () => {},
+    },
+    true,
+  );
+  useAgentChatStore.getState().saveDraft(tabId, {
+    input: "Reviewer draft stays",
+    pinnedContexts: [liveStageBadge, noteFile],
+  });
+  await act(async () =>
+    root.render(<PromptSuggestions compact promptLibrary={reviewerLib} />),
+  );
+  const checkDraft = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="Check my draft"]',
+  )!;
+  await act(async () => checkDraft.click());
+  expect(sendPrompt).toHaveBeenCalledOnce();
+  expect(sendPrompt.mock.calls[0]?.[1]).toEqual([liveStageBadge, noteFile]);
+  expect(onRemoveLiveContext).toHaveBeenCalledWith(liveStageBadge);
+  expect(useAgentChatStore.getState().tabs[0].draft).toEqual({
+    input: "Reviewer draft stays",
+    pinnedContexts: [],
+  });
+
+  // Nano / prompt-only mode passes [] to resolvePrompt and leaves unsent draft badges untouched.
+  sendPrompt.mockClear();
+  onRemoveLiveContext.mockClear();
+  useAgentChatStore.getState().saveDraft(tabId, {
+    input: "Keep unsent badge",
+    pinnedContexts: [noteFile],
+  });
+  await act(async () =>
+    root.render(
+      <PromptSuggestions
+        compact
+        promptLibrary={{
+          ...reviewerLib,
+          resolvePrompt: (prompt) => reviewerLib.resolvePrompt(prompt, []),
+        }}
+      />,
+    ),
+  );
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('button[aria-label="Check my draft"]')!
+      .click(),
+  );
+  expect(sendPrompt).toHaveBeenCalledOnce();
+  expect(sendPrompt.mock.calls[0]?.[1]).toBeUndefined();
+  expect(onRemoveLiveContext).not.toHaveBeenCalled();
+  expect(useAgentChatStore.getState().tabs[0].draft).toEqual({
+    input: "Keep unsent badge",
+    pinnedContexts: [noteFile],
+  });
+});
+
+it("removes only sent badges added before deferred acceptance and preserves an open @mention picker", async ({
+  onTestFinished,
+}) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const codex = useCodexSetupStore.getState();
+  useCodexSetupStore.setState({
+    status: "ready",
+    checkStatus: async () => {},
+    modelsStatus: "ready",
+    models: [
+      {
+        model: "local",
+        display_name: "Local",
+        description: "",
+        supported_reasoning_efforts: [],
+        default_reasoning_effort: "medium",
+        is_default: true,
+      },
+    ],
+  });
+  const original = useAgentChatStore.getState();
+  const doc = useDocumentStore.getState();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const originalAnimate = HTMLElement.prototype.animate;
+  HTMLElement.prototype.animate = () =>
+    ({ cancel() {}, finished: Promise.resolve() }) as unknown as Animation;
+  onTestFinished(async () => {
+    act(() => root.unmount());
+    await Promise.resolve();
+    HTMLElement.prototype.animate = originalAnimate;
+    host.remove();
+    useCodexSetupStore.setState(codex, true);
+    useAgentChatStore.setState(original, true);
+    useDocumentStore.setState(doc, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  let deferredAccept: (() => void) | null = null;
+  const sendPrompt = vi.fn(
+    async (
+      _prompt: string,
+      _context?: unknown,
+      _retry?: boolean,
+      onAccepted?: () => void,
+    ) => {
+      deferredAccept = onAccepted ?? null;
+    },
+  );
+  const mainFile = {
+    ...makeFile("main.tex", "tex"),
+    content: "Alpha paragraph",
+  };
+  const notesFile = {
+    ...makeFile("notes.tex", "tex"),
+    content: "Notes body",
+  };
+  const firstBadge = {
+    label: "@main.tex",
+    filePath: "main.tex",
+    selectedText: "Alpha paragraph",
+    selectionKey: "file:main.tex",
+  };
+  const addedLaterBadge = {
+    label: "@notes.tex",
+    filePath: "notes.tex",
+    selectedText: "Notes body",
+    selectionKey: "file:notes.tex",
+  };
+  vi.mocked(invoke).mockResolvedValue(undefined);
+  useDocumentStore.setState({
+    projectRoot: "/proj-deferred-badges",
+    projectRole: "author",
+    files: [mainFile, notesFile],
+    activeFileId: mainFile.id,
+    openFileIds: [mainFile.id],
+    selectionRange: null,
+    commentSelectionContext: null,
+    markdownSelectionContext: null,
+    pdfSelectionContext: null,
+    pdfSelectionAnchor: null,
+  });
+  useAgentChatStore.setState({
+    selectedProvider: "codex",
+    selectedCodexModel: "local",
+    chatProjectRoot: "/proj-deferred-badges",
+    pendingAttachments: [firstBadge],
+    sendPrompt,
+  });
+  await act(async () => root.render(<ChatComposer isOpen />));
+
+  // Open an @mention picker while the initial badge is attached, then trigger a predefined prompt.
+  const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )!.set!;
+    setter.call(textarea, "Check @not");
+    textarea.selectionStart = textarea.selectionEnd = "Check @not".length;
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(
+    document.body.querySelector('[data-ui-surface="popover"]'),
+  ).not.toBeNull();
+
+  const improve = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="Improve writing"]',
+  )!;
+  await act(async () => improve.click());
+  expect(sendPrompt).toHaveBeenCalledOnce();
+
+  // Attach another badge while acceptance is pending; accepting removes only the sent badge
+  // and keeps both the new badge and the open @mention picker.
+  await act(async () => {
+    useAgentChatStore.setState({ pendingAttachments: [addedLaterBadge] });
+  });
+  await act(async () => {
+    deferredAccept?.();
+  });
+  expect(useAgentChatStore.getState().tabs[0].draft).toEqual({
+    input: "Check @not",
+    pinnedContexts: [addedLaterBadge],
+  });
+  expect(
+    document.body.querySelector('[data-ui-surface="popover"]'),
+  ).not.toBeNull();
 });

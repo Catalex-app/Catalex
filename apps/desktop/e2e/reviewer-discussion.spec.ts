@@ -99,7 +99,7 @@ test("Free Discussion presets use paper selections", async ({ page }) => {
   await expect(pane.getByText(/method across several datasets/)).toBeVisible();
   await expect(sent).toContainText("PDF p.1 · @paper.pdf");
   await expect(sent.getByRole("button", { name: badgeName })).toHaveCount(0);
-  await expect(badge).toHaveAttribute("data-selection-pinned", "true");
+  await expect(badge).toHaveCount(0);
   await expect
     .poll(() =>
       page.evaluate(() =>
@@ -127,8 +127,6 @@ test("Free Discussion presets use paper selections", async ({ page }) => {
   expect(request.prompt).toContain("PDF page: 1");
   expect(request.prompt).toContain("Your abstract here.");
   expect(request.prompt).toContain(explanation);
-
-  await badge.getByRole("button", { name: "Remove context" }).click();
 
   await pane.getByRole("button", { name: "Show reference 1" }).click();
   await expect(page.locator("[data-pdf-reference-highlight]")).toBeVisible();

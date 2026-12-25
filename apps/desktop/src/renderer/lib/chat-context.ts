@@ -226,3 +226,154 @@ export function isEarlierDraftContext(
             draft.contentVersion !== draftContentVersion(content)))),
   );
 }
+
+export function pinnedContextsEqual(
+  a: readonly ChatContextBadge[],
+  b: readonly ChatContextBadge[],
+): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((context, index) => {
+    const other = b[index];
+    return (
+      context.label === other?.label &&
+      context.filePath === other.filePath &&
+      context.selectedText === other.selectedText &&
+      context.imageDataUrl === other.imageDataUrl &&
+      context.selectionPinned === other.selectionPinned &&
+      context.selectionKey === other.selectionKey &&
+      JSON.stringify(context.pdf) === JSON.stringify(other.pdf) &&
+      JSON.stringify(context.proposedDraft) ===
+        JSON.stringify(other.proposedDraft) &&
+      context.comment?.id === other.comment?.id &&
+      context.comment?.agent === other.comment?.agent &&
+      JSON.stringify(context.comment) === JSON.stringify(other.comment) &&
+      (!(isExtensionChatContext(context) || isExtensionChatContext(other)) ||
+        JSON.stringify(context) === JSON.stringify(other))
+    );
+  });
+}
+
+export function confirmUnavailableContextSnapshots(
+  contexts: readonly ChatContextBadge[],
+): boolean {
+  const unavailable = contexts.filter(
+    (context) => resolveChatContextProvider(context)?.isAvailable() === false,
+  );
+  if (!unavailable.length) return true;
+  return window.confirm(
+    `Extension unavailable for ${unavailable.map((context) => context.label).join(", ")}. Send the saved snapshot${unavailable.length > 1 ? "s" : ""} to the agent? Cancel to remove or review the attachments.`,
+  );
+}
+
+/** Remove sent context instances once each, preserving badges added mid-flight. */
+export function removeSentContexts(
+  current: readonly ChatContextBadge[],
+  sent: readonly ChatContextBadge[],
+): ChatContextBadge[] {
+  if (!current.length || !sent.length) return [...current];
+  const remaining = [...sent];
+  return current.filter((item) => {
+    const index = remaining.findIndex(
+      (candidate) =>
+        candidate === item || isSameSelectionContext(candidate, item),
+    );
+    if (index < 0) return true;
+    remaining.splice(index, 1);
+    return false;
+  });
+}
+
+export interface SelectionContextLabelParts {
+  filePath: string;
+  startLine: number;
+  startCol: number;
+  endLine: number;
+  endCol: number;
+}
+
+export interface SelectionContextTarget {
+  fileId: string;
+  filePath: string;
+  start: number;
+  end: number;
+}
+
+export function parseSelectionContextLabel(
+  label: string,
+): SelectionContextLabelParts | null {
+  const match = label.match(
+    /^(?:PDF p\.\d+ · )?@(.+):(\d+):(\d+)-(\d+):(\d+)(?: · PDF p\.\d+)?$/,
+  );
+  if (!match) return null;
+
+  const [, filePath, startLine, startCol, endLine, endCol] = match;
+  return {
+    filePath,
+    startLine: Number(startLine),
+    startCol: Number(startCol),
+    endLine: Number(endLine),
+    endCol: Number(endCol),
+  };
+}
+
+function lineColToOffset(
+  content: string,
+  lineNumber: number,
+  colNumber: number,
+): number | null {
+  const lines = content.split("\n");
+  const lineIndex = lineNumber - 1;
+  const line = lines[lineIndex];
+  if (line === undefined) return null;
+  const colIndex = colNumber - 1;
+  if (colIndex < 0 || colIndex > line.length) return null;
+  let offset = colIndex;
+  for (let index = 0; index < lineIndex; index += 1) {
+    offset += lines[index].length + 1;
+  }
+  return offset;
+}
+
+export function resolveSelectionContextTargetInFiles(
+  context: Pick<ChatContextBadge, "label" | "filePath"> &
+    Partial<ChatContextBadge>,
+  files: ReadonlyArray<{ id: string; relativePath: string; content?: string }>,
+  draftSessionId: string | null = null,
+): SelectionContextTarget | null {
+  if (isExtensionChatContext(context)) return null;
+  const parsed = parseSelectionContextLabel(context.label);
+  if (!parsed) return null;
+
+  const file = files.find(
+    (candidate) =>
+      candidate.relativePath === parsed.filePath ||
+      candidate.relativePath === context.filePath ||
+      candidate.id === parsed.filePath ||
+      candidate.id === context.filePath,
+  );
+  if (!file?.content) return null;
+  if (
+    context.proposedDraft &&
+    isEarlierDraftContext(
+      context as ChatContextBadge,
+      draftSessionId,
+      file.content,
+    )
+  )
+    return null;
+
+  const start = lineColToOffset(
+    file.content,
+    parsed.startLine,
+    parsed.startCol,
+  );
+  const end = lineColToOffset(file.content, parsed.endLine, parsed.endCol);
+  if (start === null || end === null || start >= end) return null;
+
+  return {
+    fileId: file.id,
+    filePath: file.relativePath,
+    start,
+    end,
+  };
+}

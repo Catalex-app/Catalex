@@ -15,6 +15,8 @@ import {
   type MinimapMarker,
   type MinimapCluster,
 } from "./editor-minimap-model";
+import { agentWorkRangesField } from "./agent-work-gutter";
+import { mergeAgentWorkBlocks } from "@/lib/agent-work-focus";
 import { threeWayMergeField } from "./three-way-merge-extension";
 
 const UPDATE_EVENT = "catalex:minimap-update";
@@ -26,7 +28,9 @@ export const editorMinimapUpdateListener = EditorView.updateListener.of(
       getChunks(update.startState)?.chunks !==
         getChunks(update.state)?.chunks ||
       update.startState.field(threeWayMergeField, false)?.regions !==
-        update.state.field(threeWayMergeField, false)?.regions
+        update.state.field(threeWayMergeField, false)?.regions ||
+      update.startState.field(agentWorkRangesField, false) !==
+        update.state.field(agentWorkRangesField, false)
     ) {
       update.view.dom.dispatchEvent(new Event(UPDATE_EVENT));
     }
@@ -46,6 +50,7 @@ function readSnapshot(view: EditorView) {
     chunks: review?.chunks,
     regions: view.state.field(threeWayMergeField, false)?.regions,
     original: review ? getOriginalDoc(view.state) : undefined,
+    agentWorkRanges: view.state.field(agentWorkRangesField, false) ?? [],
   };
 }
 
@@ -99,7 +104,8 @@ export function EditorMinimap({
             current.doc === next.doc &&
             current.chunks === next.chunks &&
             current.original === next.original &&
-            current.regions === next.regions
+            current.regions === next.regions &&
+            current.agentWorkRanges === next.agentWorkRanges
               ? current
               : next,
           );
@@ -213,6 +219,9 @@ export function EditorMinimap({
                   regions: snapshot.regions,
                 }
               : undefined,
+            isReview
+              ? []
+              : mergeAgentWorkBlocks(snapshot.doc, snapshot.agentWorkRanges),
           ),
     [snapshot, gitChanges, comments, diagnostics, isConflict, isReview],
   );

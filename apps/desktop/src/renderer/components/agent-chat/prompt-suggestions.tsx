@@ -1,5 +1,6 @@
 import { usePromptLibrary } from "@/stores/prompt-library-store";
 import { useLibraryPromptsExpanded } from "@/hooks/use-library-prompts-expanded";
+import { useChatSendUnavailable } from "@/hooks/use-chat-send-unavailable";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,7 +13,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Hint } from "@/components/ui/tooltip";
 import { invoke } from "@/lib/desktop/core";
-import type { ChatContextBadge } from "@/lib/chat-context";
+import {
+  confirmUnavailableContextSnapshots,
+  isSameSelectionContext,
+  pinnedContextsEqual,
+  removeSentContexts,
+  type ChatContextBadge,
+} from "@/lib/chat-context";
+import { clearAuthorLiveWorkspaceContexts } from "@/lib/selection-chat";
 import {
   resolveLibraryPromptContext,
   visiblePromptLibrary,
@@ -45,11 +53,18 @@ interface PromptSuggestionsController {
 }
 export interface ChatPromptLibrary {
   prompts: LibraryPrompt[];
+  liveContexts?: ChatContextBadge[];
+  prepareContexts?: (contexts: ChatContextBadge[]) => ChatContextBadge[];
+  onRemoveLiveContext?: (context: ChatContextBadge) => void;
   onAccepted?: () => void;
   resolvePrompt: (
     prompt: LibraryPrompt,
     contexts: ChatContextBadge[],
-  ) => { context?: ChatContextBadge; unavailable?: string };
+  ) => {
+    context?: ChatContextBadge;
+    contexts?: ChatContextBadge[];
+    unavailable?: string;
+  };
 }
 interface PromptSuggestionsProps {
   collapsible?: boolean;
@@ -98,7 +113,7 @@ function AuthorPromptSuggestions(props: PromptSuggestionsProps) {
   );
 }
 
-/** Send in the current conversation without consuming its composer draft. */
+/** Send a saved prompt with all attached contexts while keeping typed draft text. */
 function SharedPromptSuggestions({
   collapsible,
   compact = false,
@@ -115,6 +130,7 @@ function SharedPromptSuggestions({
   );
   const draft = activeTab?.draft;
   const folded = !useLibraryPromptsExpanded(activeTab, pinned);
+  const { unavailable: sendUnavailable } = useChatSendUnavailable();
   const setExpanded = (expanded: boolean) => {
     if (compact && onCompactExpandedChange) onCompactExpandedChange(expanded);
     else if (activeTab)
@@ -125,16 +141,71 @@ function SharedPromptSuggestions({
   const { prompts, resolvePrompt } = promptLibrary;
   const resolve = (prompt: LibraryPrompt) =>
     resolvePrompt(prompt, draft?.pinnedContexts ?? []);
+  const unavailable = (prompt: LibraryPrompt) =>
+    !draft
+      ? "Open a chat first"
+      : (sendUnavailable ?? resolve(prompt).unavailable);
   const send = (prompt: LibraryPrompt) => {
+    if (unavailable(prompt)) return;
+    const draftContexts = draft?.pinnedContexts ?? [];
     const result = resolve(prompt);
     if (result.unavailable) return;
+    const resolvedContexts =
+      result.contexts ?? (result.context ? [result.context] : []);
+    const preparedContexts =
+      promptLibrary.prepareContexts?.(resolvedContexts) ?? resolvedContexts;
+    if (!confirmUnavailableContextSnapshots(preparedContexts)) return;
+    const sentDraftContexts = draftContexts.filter((context) =>
+      resolvedContexts.some(
+        (sent) => sent === context || isSameSelectionContext(context, sent),
+      ),
+    );
+    const tabId = activeTab?.id;
     void useAgentChatStore
       .getState()
       .sendPrompt(
         prompt.prompt,
-        result.context ? [result.context] : [],
+        preparedContexts.length ? preparedContexts : undefined,
         false,
-        promptLibrary.onAccepted,
+        () => {
+          if (sentDraftContexts.length > 0) {
+            if (promptLibrary.onRemoveLiveContext) {
+              for (const live of promptLibrary.liveContexts ?? []) {
+                if (
+                  sentDraftContexts.some((context) =>
+                    isSameSelectionContext(context, live),
+                  )
+                ) {
+                  promptLibrary.onRemoveLiveContext(live);
+                }
+              }
+            } else {
+              clearAuthorLiveWorkspaceContexts(sentDraftContexts);
+            }
+            if (tabId) {
+              const chat = useAgentChatStore.getState();
+              const currentTab = chat.tabs.find((tab) => tab.id === tabId);
+              if (currentTab) {
+                const nextContexts = removeSentContexts(
+                  currentTab.draft.pinnedContexts,
+                  sentDraftContexts,
+                );
+                if (
+                  !pinnedContextsEqual(
+                    currentTab.draft.pinnedContexts,
+                    nextContexts,
+                  )
+                ) {
+                  chat.saveDraft(tabId, {
+                    ...currentTab.draft,
+                    pinnedContexts: nextContexts,
+                  });
+                }
+              }
+            }
+          }
+          promptLibrary.onAccepted?.();
+        },
       )
       .catch((error) => toast.error(`Could not send prompt: ${String(error)}`));
   };
@@ -151,8 +222,7 @@ function SharedPromptSuggestions({
         pinned,
         setExpanded,
         setPinned,
-        unavailable: (prompt) =>
-          !draft ? "Open a chat first" : resolve(prompt).unavailable,
+        unavailable,
         send,
       }}
     />

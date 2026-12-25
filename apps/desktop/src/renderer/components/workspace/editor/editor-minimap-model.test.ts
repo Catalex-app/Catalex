@@ -211,6 +211,54 @@ describe("editor minimap", () => {
     );
     expect(normalizeMinimapLayers(undefined)).toEqual(DEFAULT_MINIMAP_LAYERS);
   });
+
+  it("shows neutral working markers while streaming even if git changes layer is off, and hides them during review", () => {
+    const text = doc("one\ntwo\nthree\nfour\nfive");
+    const blocks = [
+      {
+        startLine: 2,
+        endLine: 4,
+        from: text.line(2).from,
+        to: text.line(4).to,
+        tabs: [
+          {
+            tabId: "tab-1",
+            tabTitle: "Improve writing",
+            provider: "claude" as const,
+          },
+        ],
+      },
+    ];
+    const markers = buildMinimapMarkers(text, [], [], [], undefined, blocks);
+    expect(markers).toMatchObject([
+      {
+        layer: "changes",
+        kind: "working",
+        line: 2,
+        endLine: 4,
+        title: "Agent working",
+        detail: "Claude · Improve writing",
+      },
+    ]);
+    const clusters = clusterMinimapMarkers(markers, text.lines, 300, {
+      ...DEFAULT_MINIMAP_LAYERS,
+      changes: false,
+    });
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0].markers[0].kind).toBe("working");
+
+    const original = doc("one\ntwo\nthree\nfour\nfive");
+    const proposed = doc("one\nTWO\nthree\nfour\nfive");
+    const inReview = buildMinimapMarkers(
+      proposed,
+      [],
+      [],
+      [],
+      { chunks: Chunk.build(original, proposed), original },
+      blocks,
+    );
+    expect(inReview.some((marker) => marker.kind === "working")).toBe(false);
+  });
 });
 
 describe("review version stacks", () => {

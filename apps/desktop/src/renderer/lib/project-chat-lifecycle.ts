@@ -88,7 +88,7 @@ async function writeProjectChats(chat: ChatState) {
     projectRoot: chat.chatProjectRoot,
     snapshot: {
       ...snapshot,
-      tabs: snapshot.tabs.map((savedTab) => {
+      tabs: snapshot.tabs.map(({ activeWorkRanges: _work, ...savedTab }) => {
         const tab = {
           ...savedTab,
           lastCommunicationProvider: lastCommunicationProvider(savedTab),

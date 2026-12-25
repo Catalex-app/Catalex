@@ -38,6 +38,10 @@ import {
   type ChatContextBadge,
   type ChatPromptContext,
 } from "@/lib/chat-context";
+import {
+  type AgentWorkRange,
+  extractAgentWorkRanges,
+} from "@/lib/agent-work-focus";
 import { formatChatPrompt } from "@/lib/chat-prompt";
 import { SHARED_SESSION_SAVED_EVENT } from "@/lib/workspace-events";
 import { mergeClaudeModels } from "@/lib/custom-models";
@@ -367,6 +371,8 @@ export interface TabState {
     prompt: string;
     context?: ChatPromptContext;
   } | null;
+  /** Transient live-mapped text ranges targeted by the current streaming turn. */
+  activeWorkRanges?: AgentWorkRange[];
 }
 
 export function lastCommunicationDetails(tab: TabState | undefined) {
@@ -532,6 +538,15 @@ function applyTabUpdate(
   )
     updates = { ...updates, providerStatus: null };
   if (updates.error) updates = { ...updates, promptQueuePaused: true };
+  if (
+    old?.activeWorkRanges &&
+    (updates.isStreaming === false ||
+      updates.pauseState ||
+      updates.cancelledByUser ||
+      updates.error)
+  ) {
+    updates = { ...updates, activeWorkRanges: undefined };
+  }
   if (
     updates.isStreaming === false &&
     old?.roundTiming &&
@@ -900,6 +915,10 @@ interface AgentChatState {
   setActiveTab: (tabId: string, finishSessionLoad?: boolean) => void;
   setMiniPromptsExpanded: (tabId: string, expanded: boolean) => void;
   saveDraft: (tabId: string, draft: TabDraft) => void;
+  syncActiveWorkRanges: (
+    filePath: string,
+    mappedById: ReadonlyMap<string, { start: number; end: number } | null>,
+  ) => void;
 
   /** True when any tab is streaming */
   anyStreaming: () => boolean;
@@ -1381,6 +1400,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       Reflect.deleteProperty(tab, "selectedCodexExecutionMode");
       Reflect.deleteProperty(tab, "selectedPiExecutionMode");
       Reflect.deleteProperty(tab, "pendingClaudeExecutionMode");
+      Reflect.deleteProperty(tab, "activeWorkRanges");
     }
     const paused = tabs.filter(
       (tab) => !tab.archived && tab.pauseState === "paused",
@@ -2246,6 +2266,13 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           }
         }
       } else messages.push(userMessage);
+      const activeWorkRanges = runtime.documentEditor
+        ? extractAgentWorkRanges(
+            chatContextItems(contextOverride),
+            docState.files,
+            docState.agentWorkspaceSessionId,
+          )
+        : [];
       const tabUpdates: Partial<TabState> = {
         modelSelection: selection,
         promptQueuePaused: false,
@@ -2257,6 +2284,9 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
           effort: requestEffort,
         },
         isStreaming: true,
+        activeWorkRanges: activeWorkRanges.length
+          ? activeWorkRanges
+          : undefined,
         roundTiming: {
           elapsedMs: 0,
           runningSince: Date.now(),
@@ -3740,6 +3770,46 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     void showDocumentWorkspaceForTab(targetTab).then(() =>
       get()._runNextQueuedPrompt(tabId),
     );
+  },
+
+  syncActiveWorkRanges: (filePath, mappedById) => {
+    if (!mappedById.size) return;
+    set((state) => {
+      let changed = false;
+      const tabs = state.tabs.map((tab) => {
+        if (!tab.isStreaming || !tab.activeWorkRanges?.length) return tab;
+        let tabChanged = false;
+        const nextRanges: AgentWorkRange[] = [];
+        for (const range of tab.activeWorkRanges) {
+          if (range.filePath !== filePath || !mappedById.has(range.id)) {
+            nextRanges.push(range);
+            continue;
+          }
+          const mapped = mappedById.get(range.id);
+          if (!mapped || mapped.start >= mapped.end) {
+            tabChanged = true;
+            continue;
+          }
+          if (mapped.start !== range.start || mapped.end !== range.end) {
+            tabChanged = true;
+            nextRanges.push({
+              ...range,
+              start: mapped.start,
+              end: mapped.end,
+            });
+          } else {
+            nextRanges.push(range);
+          }
+        }
+        if (!tabChanged) return tab;
+        changed = true;
+        return {
+          ...tab,
+          activeWorkRanges: nextRanges.length ? nextRanges : undefined,
+        };
+      });
+      return changed ? { tabs } : state;
+    });
   },
 
   saveDraft: (tabId: string, draft: TabDraft) => {

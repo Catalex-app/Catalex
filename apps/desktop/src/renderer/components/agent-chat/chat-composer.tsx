@@ -11,6 +11,7 @@ import {
 import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
 import type { ReviewStep } from "@/lib/reviewer-workflow";
+import { useChatSendUnavailable } from "@/hooks/use-chat-send-unavailable";
 import { useLibraryPromptsExpanded } from "@/hooks/use-library-prompts-expanded";
 import {
   type ChatPromptLibrary,
@@ -70,16 +71,29 @@ import { ChatErrorPanel } from "./chat-error-panel";
 import { ChatErrorRecovery } from "./chat-error-recovery";
 import { CodexSessionRecovery } from "./codex-session-recovery";
 import { ComposerErrorPreviewContext } from "./composer-error-preview-context";
-import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 import {
   captureProposedDraft,
+  confirmUnavailableContextSnapshots,
   isEarlierDraftContext,
   isSelectionRangeContextLabel,
   isSameSelectionContext,
   mergePendingAttachments,
+  pinnedContextsEqual,
+  removeSentContexts,
+  resolveSelectionContextTargetInFiles,
   type PdfSelectionAnchor,
+  type SelectionContextTarget,
 } from "@/lib/chat-context";
-export { isSelectionRangeContextLabel } from "@/lib/chat-context";
+import {
+  clearAuthorLiveWorkspaceContexts,
+  editorSelectionContext,
+} from "@/lib/selection-chat";
+export {
+  isSelectionRangeContextLabel,
+  parseSelectionContextLabel,
+  type SelectionContextLabelParts,
+  type SelectionContextTarget,
+} from "@/lib/chat-context";
 import {
   resolveChatContextProvider,
   isExtensionChatContext,
@@ -165,7 +179,6 @@ import {
   type CodexModelId,
   type CodexReasoningEffort,
   type ChatProvider,
-  offsetToLineCol,
 } from "@/stores/agent-chat-store";
 import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
 import {
@@ -189,10 +202,7 @@ import {
   type SlashCommand,
 } from "./slash-command-picker";
 import { createLogger } from "@/lib/debug/logger";
-import {
-  SELECTION_OWNER_EVENT,
-  PDF_COMMENT_NAVIGATE_EVENT,
-} from "@/lib/workspace-events";
+import { PDF_COMMENT_NAVIGATE_EVENT } from "@/lib/workspace-events";
 import {
   AgentQuestionPrompt,
   useActiveAgentQuestion,
@@ -206,120 +216,15 @@ export type { SlashCommand };
 
 type PinnedContext = ChatContextBadge;
 
-export interface SelectionContextLabelParts {
-  filePath: string;
-  startLine: number;
-  startCol: number;
-  endLine: number;
-  endCol: number;
-}
-
-export interface SelectionContextTarget {
-  fileId: string;
-  filePath: string;
-  start: number;
-  end: number;
-}
-
-function pinnedContextsEqual(a: PinnedContext[], b: PinnedContext[]): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((context, index) => {
-    const other = b[index];
-    return (
-      context.label === other?.label &&
-      context.filePath === other.filePath &&
-      context.selectedText === other.selectedText &&
-      context.imageDataUrl === other.imageDataUrl &&
-      context.selectionPinned === other.selectionPinned &&
-      context.selectionKey === other.selectionKey &&
-      JSON.stringify(context.pdf) === JSON.stringify(other.pdf) &&
-      JSON.stringify(context.proposedDraft) ===
-        JSON.stringify(other.proposedDraft) &&
-      context.comment?.id === other.comment?.id &&
-      context.comment?.agent === other.comment?.agent &&
-      JSON.stringify(context.comment) === JSON.stringify(other.comment) &&
-      (!(isExtensionChatContext(context) || isExtensionChatContext(other)) ||
-        JSON.stringify(context) === JSON.stringify(other))
-    );
-  });
-}
-
-export function parseSelectionContextLabel(
-  label: string,
-): SelectionContextLabelParts | null {
-  const match = label.match(
-    /^(?:PDF p\.\d+ · )?@(.+):(\d+):(\d+)-(\d+):(\d+)(?: · PDF p\.\d+)?$/,
-  );
-  if (!match) return null;
-
-  const [, filePath, startLine, startCol, endLine, endCol] = match;
-  return {
-    filePath,
-    startLine: Number(startLine),
-    startCol: Number(startCol),
-    endLine: Number(endLine),
-    endCol: Number(endCol),
-  };
-}
-
-function lineColToOffset(
-  content: string,
-  lineNumber: number,
-  colNumber: number,
-): number | null {
-  const lines = content.split("\n");
-  const lineIndex = lineNumber - 1;
-  const line = lines[lineIndex];
-  if (line === undefined) return null;
-  const colIndex = colNumber - 1;
-  if (colIndex < 0 || colIndex > line.length) return null;
-  let offset = colIndex;
-  for (let index = 0; index < lineIndex; index += 1) {
-    offset += lines[index].length + 1;
-  }
-  return offset;
-}
-
 export function resolveSelectionContextTarget(
   context: Pick<PinnedContext, "label" | "filePath"> & Partial<PinnedContext>,
   files: Pick<ProjectFile, "id" | "relativePath" | "content">[],
 ): SelectionContextTarget | null {
-  if (isExtensionChatContext(context)) return null;
-  const parsed = parseSelectionContextLabel(context.label);
-  if (!parsed) return null;
-
-  const file = files.find(
-    (candidate) =>
-      candidate.relativePath === parsed.filePath ||
-      candidate.relativePath === context.filePath ||
-      candidate.id === parsed.filePath ||
-      candidate.id === context.filePath,
+  return resolveSelectionContextTargetInFiles(
+    context,
+    files,
+    useDocumentStore.getState().agentWorkspaceSessionId,
   );
-  if (!file?.content) return null;
-  if (
-    context.proposedDraft &&
-    isEarlierDraftContext(
-      context as PinnedContext,
-      useDocumentStore.getState().agentWorkspaceSessionId,
-      file.content,
-    )
-  )
-    return null;
-
-  const start = lineColToOffset(
-    file.content,
-    parsed.startLine,
-    parsed.startCol,
-  );
-  const end = lineColToOffset(file.content, parsed.endLine, parsed.endCol);
-  if (start === null || end === null || start >= end) return null;
-
-  return {
-    fileId: file.id,
-    filePath: file.relativePath,
-    start,
-    end,
-  };
 }
 
 function getFileIcon(file: ProjectFile) {
@@ -470,20 +375,16 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   const composerError = useAgentChatStore((s) => s.error);
   const { question: activeQuestion } = useActiveAgentQuestion();
   const sendPrompt = useAgentChatStore((s) => s.sendPrompt);
-  const reviewEntries = useAgentReviewQueueStore((s) => s.entries);
-  const sendBlockedReason = useAgentChatStore((s) => {
-    const tab = s.tabs.find((item) => item.id === s.activeTabId);
-    if (s.isLeavingProject) return "Wait for the project to finish closing.";
-    if (tab?.isStreaming || tab?.isSettling || tab?.turnPhase) return null;
-    if (tab?.agentWorkspace && tab.agentWorkspace.status !== "active") {
-      const entry = reviewEntries.find(
-        (entry) => entry.session.sessionId === tab.agentWorkspace?.sessionId,
-      );
-      if (entry?.phase !== "review")
-        return "This draft is waiting in the review queue or needs a source check.";
-    }
-    return null;
-  });
+  const {
+    sendBlockedReason,
+    providerDisabled,
+    noProvidersEnabled,
+    providerDisabledMessage,
+    modelSelectionBlocked,
+    modelSendBlocked,
+    messageSendBlocked,
+    unavailable: controlsUnavailable,
+  } = useChatSendUnavailable();
   const cancelExecution = useAgentChatStore((s) => s.cancelExecution);
   const continueExecution = useAgentChatStore((s) => s.continueExecution);
   const pauseState = useAgentChatStore(
@@ -659,11 +560,9 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     (s) => agentRuntimeProject(s).documentEditor,
   );
   const enabledProviders = useSettingsStore((s) => s.enabledProviders);
-  const providerDisabled = !enabledProviders[selectedProvider];
   const enabledList = PROVIDER_ORDER.filter(
     (provider) => enabledProviders[provider],
   );
-  const noProvidersEnabled = enabledList.length === 0;
   const multipleProvidersEnabled = enabledList.length > 1;
   const iconsOnly = enabledList.length >= 4;
   const providerReady = {
@@ -675,10 +574,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   const alternativeProvider = (Object.keys(HARNESSES) as ChatProvider[]).find(
     (provider) => provider !== selectedProvider && enabledProviders[provider],
   );
-  const providerName = HARNESSES[selectedProvider].shortLabel;
-  const providerDisabledMessage = noProvidersEnabled
-    ? "No AI provider enabled"
-    : `${providerName} is disabled`;
   const visibleError = providerDisabled
     ? null
     : (composerError ?? setupError ?? modelError);
@@ -702,13 +597,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     (model) => model.model === selectedCodexModel,
   );
   const codexModelsReady = !!selectedCodexModelInfo;
-  const modelSelectionBlocked = isAntigravity
-    ? antigravity.status !== "ready" || agyModelUnavailable
-    : selectedProvider === "pi"
-      ? !piModelsReady
-      : selectedProvider === "claude"
-        ? !claudeModelsReady
-        : !codexModelsReady;
   const codexPickerLabel =
     codexModelsStatus === "error" && !codexModelsReady
       ? "Model loading failed"
@@ -1018,11 +906,15 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         pinnedContextsEqual(local.pinnedContexts, draft.pinnedContexts)
       )
         return;
+      const inputChanged = local.input !== draft.input;
       restoringDraftRef.current = true;
-      setInput(draft.input);
+      if (inputChanged) {
+        setInput(draft.input);
+        setMentionQuery(null);
+        setSlashQuery(null);
+        slashRangeRef.current = null;
+      }
       setPinnedContexts(draft.pinnedContexts);
-      setMentionQuery(null);
-      setSlashQuery(null);
     });
   }, [activeTabId, acceptPendingAttachments]);
 
@@ -1629,26 +1521,40 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     setTimeout(() => textareaRef.current?.focus(), 0);
   }, [acceptPendingAttachments, pendingAttachments, consumePendingAttachments]);
 
-  const editorSelection = useMemo(() => {
-    if (!documentEditor || !selectionRange) return null;
-    const file = files.find((f) => f.id === activeFileId);
-    if (!file?.content) return null;
-    const start = offsetToLineCol(file.content, selectionRange.start);
-    const end = offsetToLineCol(file.content, selectionRange.end);
-    return {
-      proposedDraft: captureProposedDraft(draftSessionId, file.content),
-      label: `@${file.relativePath}:${start.line}:${start.col}-${end.line}:${end.col}`,
-      filePath: file.relativePath,
-      selectedText: file.content.slice(
-        selectionRange.start,
-        selectionRange.end,
-      ),
-    };
-  }, [documentEditor, draftSessionId, selectionRange, activeFileId, files]);
+  const editorSelection = useMemo(
+    () =>
+      documentEditor
+        ? editorSelectionContext(
+            files,
+            activeFileId,
+            selectionRange,
+            draftSessionId,
+          )
+        : null,
+    [documentEditor, draftSessionId, selectionRange, activeFileId, files],
+  );
   const liveTextSelection = documentEditor
     ? (markdownSelectionContext ?? pdfSelectionContext ?? editorSelection)
     : null;
   const roleLiveContexts = composerContext?.liveContexts;
+
+  const clearLiveWorkspaceContexts = useCallback(
+    (contexts: readonly PinnedContext[]) => {
+      if (composerContext) {
+        composerContext.onPreviewContext();
+        for (const live of roleLiveContexts ?? []) {
+          if (
+            contexts.some((context) => isSameSelectionContext(context, live))
+          ) {
+            composerContext.onRemoveLiveContext(live);
+          }
+        }
+        return;
+      }
+      clearAuthorLiveWorkspaceContexts(contexts);
+    },
+    [composerContext, roleLiveContexts],
+  );
 
   const handlePinnedContextMouseEnter = useCallback(
     (context: PinnedContext) => {
@@ -1670,54 +1576,12 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   const handlePinnedContextRemove = useCallback(
     (index: number) => {
       const context = pinnedContexts[index];
-      if (composerContext) {
-        composerContext.onPreviewContext();
-        const live =
-          context &&
-          roleLiveContexts?.find((item) =>
-            isSameSelectionContext(context, item),
-          );
-        if (live) composerContext.onRemoveLiveContext(live);
-        setPinnedContexts((prev) => prev.filter((_, i) => i !== index));
-        return;
-      }
-      // Removing a hovered chip unmounts it before mouseleave can clear the
-      // editor preview, so reset the preview as part of the removal itself.
-      setSelectionPreviewRange(null);
-      if (
-        context?.comment &&
-        context.selectionKey === commentSelectionContext?.selectionKey
-      ) {
-        useDocumentStore.getState().setCommentSelectionContext(null);
-      }
-      if (
-        context &&
-        !isExtensionChatContext(context) &&
-        isSelectionRangeContextLabel(context.label) &&
-        (!context.selectionPinned ||
-          context.label === editorSelection?.label ||
-          (liveTextSelection &&
-            isSameSelectionContext(context, liveTextSelection)))
-      ) {
-        setSelectionRange(null);
-        window.dispatchEvent(
-          new CustomEvent(SELECTION_OWNER_EVENT, { detail: "none" }),
-        );
-      }
+      if (context) clearLiveWorkspaceContexts([context]);
       setPinnedContexts((prev) =>
         prev.filter((_, contextIndex) => contextIndex !== index),
       );
     },
-    [
-      pinnedContexts,
-      editorSelection?.label,
-      liveTextSelection,
-      commentSelectionContext,
-      composerContext,
-      roleLiveContexts,
-      setSelectionRange,
-      setSelectionPreviewRange,
-    ],
+    [pinnedContexts, clearLiveWorkspaceContexts],
   );
 
   const handleContextRemoveMouseDown = useCallback(
@@ -2239,13 +2103,9 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
           Boolean(context.filePath)),
     );
 
-  const modelSendBlocked =
-    modelSelectionBlocked &&
-    (!isBusy || (isAntigravity && agyModelUnavailable));
-  const messageSendBlocked = modelSendBlocked || Boolean(sendBlockedReason);
   const handleSend = useCallback(() => {
     const trimmed = input.trim();
-    if (!hasMessageInput || messageSendBlocked) return;
+    if (!hasMessageInput || providerDisabled || messageSendBlocked) return;
 
     // Resolve slash commands: if input starts with /command, find the command and substitute $ARGUMENTS
     // Skills are passed through as provider-native markers: /skill for Claude, $skill for Codex.
@@ -2274,46 +2134,32 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     // Clear only once the store accepts or safely queues this prompt.
     const contexts =
       composerContext?.prepareContexts?.(pinnedContexts) ?? pinnedContexts;
-    const unavailable = contexts.filter(
-      (context) => resolveChatContextProvider(context)?.isAvailable() === false,
-    );
-    if (
-      unavailable.length &&
-      !window.confirm(
-        `Extension unavailable for ${unavailable.map((context) => context.label).join(", ")}. Send the saved snapshot${unavailable.length > 1 ? "s" : ""} to the agent? Cancel to remove or review the attachments.`,
-      )
-    )
-      return;
+    if (!confirmUnavailableContextSnapshots(contexts)) return;
     void sendPrompt(
       finalPrompt,
       contexts.length ? contexts : undefined,
       false,
       () => {
-        for (const live of composerContext?.liveContexts ?? []) {
-          if (
-            pinnedContexts.some((context) =>
-              isSameSelectionContext(context, live),
-            )
-          )
-            composerContext?.onRemoveLiveContext(live);
-        }
+        clearLiveWorkspaceContexts(pinnedContexts);
         setInput((current) => (current === input ? "" : current));
         setMentionQuery(null);
         setSlashQuery(null);
         slashRangeRef.current = null;
         if (textareaRef.current) textareaRef.current.style.height = "auto";
         setPinnedContexts((current) =>
-          current === pinnedContexts ? [] : current,
+          removeSentContexts(current, pinnedContexts),
         );
       },
     );
   }, [
     input,
     hasMessageInput,
+    providerDisabled,
     messageSendBlocked,
     sendPrompt,
     pinnedContexts,
     composerContext,
+    clearLiveWorkspaceContexts,
     slashCommands,
     selectedProvider,
   ]);
@@ -2462,6 +2308,10 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     pauseState === "paused" ? queueTab?.agentWorkspace?.mode : undefined;
   const isStopping = pauseState === "pausing" || !!queueTab?.cancelledByUser;
   const showStop = isStreaming && !hasMessageInput;
+  const submitBlockedReason = showStop
+    ? null
+    : (sendBlockedReason ??
+      (providerDisabled ? providerDisabledMessage : null));
   const submitControl = (
     <TooltipIconButton
       data-composer-submit
@@ -2470,7 +2320,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
           ? isStopping
             ? "Stopping…"
             : "Stop"
-          : (sendBlockedReason ?? (showContinue ? "Continue" : "Send"))
+          : (submitBlockedReason ?? (showContinue ? "Continue" : "Send"))
       }
       side="top"
       variant={showStop ? "secondary" : "default"}
@@ -2479,15 +2329,15 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       onClick={
         showStop
           ? () => void cancelExecution()
-          : sendBlockedReason
+          : submitBlockedReason
             ? undefined
             : showContinue
               ? continueExecution
               : handleSend
       }
-      aria-disabled={!!sendBlockedReason}
+      aria-disabled={!!submitBlockedReason}
       disabled={
-        !sendBlockedReason &&
+        !submitBlockedReason &&
         ((showStop && isStopping) ||
           (!showStop &&
             (modelSendBlocked || (!showContinue && !hasMessageInput))))
@@ -2499,7 +2349,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         ) : (
           <SquareIcon className="size-3 fill-current" />
         )
-      ) : sendBlockedReason ? (
+      ) : submitBlockedReason ? (
         <LockKeyholeIcon className="size-3.5" />
       ) : showContinue ? (
         <PlayIcon className="size-3.5 fill-current" />
@@ -2590,12 +2440,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     />
   );
 
-  const controlsUnavailable = providerDisabled
-    ? providerDisabledMessage
-    : messageSendBlocked
-      ? (sendBlockedReason ??
-        (modelSendBlocked ? pickerLabel : "Wait for the current action"))
-      : undefined;
   return (
     <div
       ref={renderControlsOnly ? undefined : composerRef}

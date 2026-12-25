@@ -18,7 +18,7 @@
 .editor-minimap-mark { position: absolute; left: 50%; width: 24px; transform: translateX(-50%); display: flex; align-items: center; justify-content: center; min-height: 10px; border-radius: 3px; cursor: pointer; z-index: 1; }
 .editor-minimap-colors { display: flex; flex-direction: row; width: 20px; height: 3px; gap: 1px; pointer-events: none; }
 .editor-minimap-stroke { flex: 1 1 0; min-width: 0; height: 3px; border-radius: 1px; background: var(--minimap-color); opacity: .8; transition: opacity 120ms, transform 120ms; }
-.editor-minimap-stroke:is([data-kind="add"], [data-kind="modify"], [data-kind="delete"]) { order: 0; }
+.editor-minimap-stroke:is([data-kind="add"], [data-kind="modify"], [data-kind="delete"], [data-kind="working"]) { order: 0; }
 .editor-minimap-stroke[data-kind="human"] { order: 1; }
 .editor-minimap-stroke[data-kind="agent"] { order: 2; }
 .editor-minimap-stroke[data-kind="error"] { order: 3; }
@@ -26,6 +26,7 @@
 .editor-minimap-mark:hover .editor-minimap-stroke, .editor-minimap-mark:focus-visible .editor-minimap-stroke { opacity: 1; transform: scaleX(1.18); }
 :is(.editor-minimap, .editor-minimap-card) [data-kind="add"] { --minimap-color: #22c55e; }
 :is(.editor-minimap, .editor-minimap-card) [data-kind="modify"] { --minimap-color: #3b82f6; }
+:is(.editor-minimap, .editor-minimap-card) [data-kind="working"] { --minimap-color: var(--muted-foreground); }
 :is(.editor-minimap, .editor-minimap-card) :is([data-kind="delete"], [data-kind="error"]) { --minimap-color: #ef4444; }
 :is(.editor-minimap, .editor-minimap-card) [data-kind="human"] { --minimap-color: #d49a00; }
 :is(.editor-minimap, .editor-minimap-card) [data-kind="agent"] { --minimap-color: #7352b3; }

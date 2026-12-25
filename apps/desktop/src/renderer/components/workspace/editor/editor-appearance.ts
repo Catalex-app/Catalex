@@ -88,25 +88,33 @@ const editorSurfaceTheme = EditorView.theme({
       "color-mix(in oklch, var(--muted-foreground) 70%, transparent)",
   },
   ".cm-gutters": {
+    "--editor-change-bar-inset": "4px",
     "--editor-change-bar-width": "4px",
     "--editor-change-bar-gap": "2px",
     paddingRight: "4px",
     transition: "width 320ms ease-out, min-width 320ms ease-out",
   },
+  // Keep the shared 4px change-bar lane reserved when no diff gutter is mounted
+  // so line numbers stay horizontally stable across clean, dirty, and working states.
+  ".cm-gutters:not(:has(> :is(.cm-gitChangeGutter, .cm-changeGutter)))": {
+    paddingLeft:
+      "calc(var(--editor-change-bar-inset) + var(--editor-change-bar-width) + var(--editor-change-bar-gap))",
+  },
   // CodeMirror registers the change gutters after the line numbers.
   ".cm-gutters > :is(.cm-gitChangeGutter, .cm-changeGutter)": {
     order: "-1",
-    marginLeft: "4px",
+    marginLeft: "var(--editor-change-bar-inset)",
     paddingLeft: "0",
     width: "var(--editor-change-bar-width)",
     minWidth: "var(--editor-change-bar-width)",
     marginRight: "var(--editor-change-bar-gap)",
   },
   // Merge widget markers and Git line markers share one visual lane.
-  ".cm-gutters > .cm-gitChangeGutter ~ .cm-changeGutter": {
-    marginLeft:
-      "calc(0px - var(--editor-change-bar-width) - var(--editor-change-bar-gap))",
-  },
+  ".cm-gutters > :is(.cm-gitChangeGutter, .cm-changeGutter) ~ :is(.cm-gitChangeGutter, .cm-changeGutter)":
+    {
+      marginLeft:
+        "calc(0px - var(--editor-change-bar-width) - var(--editor-change-bar-gap))",
+    },
   ".dark & .cm-gutters": {
     backgroundColor: "color-mix(in oklab, var(--muted) 50%, var(--background))",
     borderRight: "1px solid var(--border)",
