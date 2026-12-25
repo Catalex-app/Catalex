@@ -10,6 +10,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { isDesktop } from "@/lib/desktop/bridge";
 import { getCurrentWebview } from "@/lib/desktop/webview";
@@ -26,12 +27,14 @@ import {
   CircleIcon,
   RefreshCwIcon,
 } from "lucide-react";
-import { useSettingsStore } from "@/stores/settings-store";
+import { type ChatProvider, useSettingsStore } from "@/stores/settings-store";
+import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
 import { useProjectStore } from "@/stores/project-store";
 import { useNewProjectDialogStore } from "@/stores/new-project-dialog-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
+import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -249,11 +252,7 @@ export function ProjectPicker() {
 
   const enabledProviders = useSettingsStore((s) => s.enabledProviders);
   const claudeStatus = useClaudeSetupStore((s) => s.status);
-  const checkClaudeStatus = useClaudeSetupStore((s) => s.checkStatus);
   const codexStatus = useCodexSetupStore((s) => s.status);
-  const checkCodexStatus = useCodexSetupStore((s) => s.checkStatus);
-  const piStatus = usePiSetupStore((s) => s.status);
-  const checkPiStatus = usePiSetupStore((s) => s.checkStatus);
   const claudeGuidance = useSetupGuidance(claudeStatus);
   const codexGuidance = useSetupGuidance(codexStatus);
 
@@ -299,9 +298,9 @@ export function ProjectPicker() {
     const enabled = useSettingsStore.getState().enabledProviders;
     try {
       await Promise.allSettled([
-        ...(enabled.claude ? [checkClaudeStatus()] : []),
-        ...(enabled.codex ? [checkCodexStatus()] : []),
-        ...(enabled.pi ? [checkPiStatus()] : []),
+        ...PROVIDER_ORDER.flatMap((provider) =>
+          enabled[provider] ? [PROVIDER_ENVIRONMENT[provider].refresh()] : [],
+        ),
         detectTexlive()
           .then(setTexliveStatus)
           .catch(() => {
@@ -313,7 +312,7 @@ export function ProjectPicker() {
       environmentCheckInFlight.current = false;
       setEnvironmentChecking(false);
     }
-  }, [checkClaudeStatus, checkCodexStatus, checkPiStatus]);
+  }, []);
   const [latexGuidance, setLatexGuidance] = useState<TexliveStatus | null>(
     null,
   );
@@ -336,11 +335,11 @@ export function ProjectPicker() {
     latexGuidance &&
       (environmentChecking || texliveCheckFailed || !effectiveLatex?.available),
   );
-  const environmentBusy =
-    environmentChecking ||
-    (enabledProviders.claude && claudeStatus === "checking") ||
-    (enabledProviders.codex && codexStatus === "checking") ||
-    (enabledProviders.pi && piStatus === "checking");
+  const anyProviderChecking = useSyncExternalStore(
+    subscribeProviderEnvironment,
+    isAnyEnabledProviderChecking,
+  );
+  const environmentBusy = environmentChecking || anyProviderChecking;
 
   useEffect(() => {
     void refreshEnvironment();
@@ -745,6 +744,89 @@ export function ProjectPicker() {
 
 // ─── Environment Status ───
 
+interface ProviderEnvironmentAdapter {
+  store: {
+    getState: () => { status: string };
+    subscribe: (listener: () => void) => () => void;
+  };
+  readyDetail: () => string;
+  refresh: () => Promise<void>;
+}
+
+// Exhaustive over ChatProvider so adding a new provider fails typechecking
+// until it is wired into Welcome -> Environment.
+const PROVIDER_ENVIRONMENT = {
+  codex: {
+    store: useCodexSetupStore,
+    readyDetail: () => {
+      const { version, accountLabel } = useCodexSetupStore.getState();
+      return [version, accountLabel].filter(Boolean).join(" · ");
+    },
+    refresh: () => useCodexSetupStore.getState().checkStatus(),
+  },
+  claude: {
+    store: useClaudeSetupStore,
+    readyDetail: () => {
+      const { version, accountEmail } = useClaudeSetupStore.getState();
+      return [version, accountEmail].filter(Boolean).join(" · ");
+    },
+    refresh: () => useClaudeSetupStore.getState().checkStatus(),
+  },
+  antigravity: {
+    store: useAntigravitySetupStore,
+    readyDetail: () => useAntigravitySetupStore.getState().version ?? "Ready",
+    refresh: () => useAntigravitySetupStore.getState().refreshModels(),
+  },
+  pi: {
+    store: usePiSetupStore,
+    readyDetail: () => usePiSetupStore.getState().version ?? "Ready",
+    refresh: () => usePiSetupStore.getState().checkStatus(),
+  },
+} satisfies Record<ChatProvider, ProviderEnvironmentAdapter>;
+
+function subscribeProviderEnvironment(onStoreChange: () => void) {
+  const unsubscribes = [
+    useSettingsStore.subscribe(onStoreChange),
+    ...PROVIDER_ORDER.map((provider) =>
+      PROVIDER_ENVIRONMENT[provider].store.subscribe(onStoreChange),
+    ),
+  ];
+  return () => {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+  };
+}
+
+function isAnyEnabledProviderChecking() {
+  const enabled = useSettingsStore.getState().enabledProviders;
+  return PROVIDER_ORDER.some(
+    (provider) =>
+      enabled[provider] &&
+      PROVIDER_ENVIRONMENT[provider].store.getState().status === "checking",
+  );
+}
+
+function ProviderStatusRow({ provider }: { provider: ChatProvider }) {
+  const entry = PROVIDER_ENVIRONMENT[provider];
+  const status = useSyncExternalStore(
+    entry.store.subscribe,
+    () => entry.store.getState().status,
+  );
+  const readyDetail = useSyncExternalStore(
+    entry.store.subscribe,
+    entry.readyDetail,
+  );
+  const ok = status === "ready";
+  return (
+    <StatusRow
+      ok={ok}
+      label={HARNESSES[provider].label}
+      detail={
+        ok ? readyDetail : status === "checking" ? "Checking" : "Unavailable"
+      }
+    />
+  );
+}
+
 function EnvironmentStatus({
   installationName,
   savedInstallationMissing,
@@ -759,17 +841,6 @@ function EnvironmentStatus({
   texliveChecking: boolean;
 }) {
   const enabledProviders = useSettingsStore((s) => s.enabledProviders);
-  const claudeVersion = useClaudeSetupStore((s) => s.version);
-  const claudeEmail = useClaudeSetupStore((s) => s.accountEmail);
-  const claudeStatus = useClaudeSetupStore((s) => s.status);
-  const claudeReady = claudeStatus === "ready";
-  const codexVersion = useCodexSetupStore((s) => s.version);
-  const codexAccount = useCodexSetupStore((s) => s.accountLabel);
-  const codexStatus = useCodexSetupStore((s) => s.status);
-  const codexReady = codexStatus === "ready";
-  const piVersion = usePiSetupStore((s) => s.version);
-  const piStatus = usePiSetupStore((s) => s.status);
-  const piReady = piStatus === "ready";
 
   const texliveReady = Boolean(texliveStatus?.available);
   const texliveDetail = texliveChecking
@@ -787,45 +858,11 @@ function EnvironmentStatus({
   return (
     <div className="flex w-full flex-col gap-2">
       <StatusRow ok={texliveReady} label="LaTeXmk" detail={texliveDetail} />
-
-      {enabledProviders.claude && (
-        <StatusRow
-          ok={claudeReady}
-          label="Claude Code"
-          detail={
-            claudeReady
-              ? [claudeVersion, claudeEmail].filter(Boolean).join(" · ")
-              : claudeStatus === "checking"
-                ? "Checking"
-                : "Unavailable"
-          }
-        />
-      )}
-      {enabledProviders.codex && (
-        <StatusRow
-          ok={codexReady}
-          label="Codex"
-          detail={
-            codexReady
-              ? [codexVersion, codexAccount].filter(Boolean).join(" · ")
-              : codexStatus === "checking"
-                ? "Checking"
-                : "Unavailable"
-          }
-        />
-      )}
-      {enabledProviders.pi && (
-        <StatusRow
-          ok={piReady}
-          label="Pi"
-          detail={
-            piReady
-              ? (piVersion ?? "Ready")
-              : piStatus === "checking"
-                ? "Checking"
-                : "Unavailable"
-          }
-        />
+      {PROVIDER_ORDER.map(
+        (provider) =>
+          enabledProviders[provider] && (
+            <ProviderStatusRow key={provider} provider={provider} />
+          ),
       )}
     </div>
   );

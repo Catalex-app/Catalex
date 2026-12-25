@@ -360,7 +360,10 @@ pub(crate) async fn dispatch(
             result(antigravity::cancel(window, argument(&args, "tabId")?).await)
         }
         "check_codex_status" => result(codex::check_codex_status().await),
-        "list_codex_models" => result(codex::list_codex_models(window).await),
+        "list_codex_models" => result(codex::list_codex_models(
+            window,
+            args.get("forceRefresh").and_then(Value::as_bool).unwrap_or(false),
+        ).await),
         "verify_codex_model" => {
             result(codex::verify_codex_model(argument(&args, "modelId")?).await)
         }

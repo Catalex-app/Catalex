@@ -374,17 +374,31 @@ pub async fn read_antigravity_subscription_usage(binary_path: String) -> Result<
     parse_usage(&output.stdout).filter(|usage| usage.groups.iter().any(|group| !group.buckets.is_empty())).ok_or(UNAVAILABLE)
 }
 
+async fn cli_version(binary: &Path, directory: &Path) -> Option<String> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(5),
+        Command::new(binary).arg("--version").current_dir(directory).kill_on_drop(true).output(),
+    ).await.ok()?.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let combined = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    combined.lines().rev().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned)
+}
+
 pub async fn check_status(binary_path: String) -> Result<Value, String> {
-    let Ok(binary) = binary(&binary_path) else { return Ok(json!({"installed":false})); };
+    let Ok(binary) = binary(&binary_path) else { return Ok(json!({"installed":false,"version":null})); };
     let directory = tempfile::tempdir().map_err(|_| "Could not prepare Antigravity setup.")?;
     let mut acp = Acp::spawn(&binary, directory.path(), None)?;
     let result = acp.initialize().await;
     acp.shutdown().await?;
     result?;
-    let catalog = tokio::time::timeout(
-        Duration::from_secs(15),
-        Command::new(&binary).arg("models").current_dir(directory.path()).kill_on_drop(true).output(),
-    ).await;
+    let (version, catalog) = tokio::join!(cli_version(&binary, directory.path()), async {
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            Command::new(&binary).arg("models").current_dir(directory.path()).kill_on_drop(true).output(),
+        ).await
+    });
     let models: Vec<_> = match catalog {
         Ok(Ok(output)) if output.status.success() => String::from_utf8_lossy(&output.stdout)
             .lines().filter_map(|line| {
@@ -395,7 +409,7 @@ pub async fn check_status(binary_path: String) -> Result<Value, String> {
             }).collect(),
         _ => Vec::new(),
     };
-    Ok(json!({"installed":true,"models":models}))
+    Ok(json!({"installed":true,"version":version,"models":models}))
 }
 
 fn output(window: &WindowContext, event: &str, tab: &str, fields: Value) {
@@ -925,6 +939,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn version_reads_last_nonempty_line_only_on_success() {
+        let directory = tempfile::tempdir().unwrap();
+        let fake = directory.path().join("agy");
+        for (script, expected) in [
+            ("echo banner; echo ' agy 1.0 '; echo", Some("agy 1.0")),
+            ("echo banner; echo ' agy 2.0 ' >&2; echo >&2", Some("agy 2.0")),
+            ("echo failed; exit 1", None),
+            ("echo '   '", None),
+        ] {
+            fs::write(&fake, format!("#!/bin/sh\n{script}\n")).unwrap();
+            fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(cli_version(&fake, directory.path()).await.as_deref(), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn usage_rejects_nonzero_exit_even_with_valid_stdout() {
         let directory = tempfile::tempdir().unwrap();
         let fake = directory.path().join("custom agy");
@@ -968,6 +998,7 @@ mod tests {
             &fake,
             r#"#!/bin/sh
 case " $* " in *' --dangerously-skip-permissions '*) exit 13;; esac
+if [ "$1" = --version ]; then printf 'banner\n'; printf '  agy 2.1  \n\n' >&2; exit 0; fi
 if [ "$1" = models ]; then printf 'Model ID\tName\n\nfixture-medium\tFixture Model\n'; exit 0; fi
 while IFS= read -r line; do
   case "$line" in
@@ -1059,6 +1090,7 @@ done
         };
         let status = check_status(fake.to_string_lossy().into()).await.unwrap();
         assert_eq!(status["installed"], true);
+        assert_eq!(status["version"], "agy 2.1");
         assert_eq!(binary(root.join("missing-agy").to_str().unwrap()), binary(""));
         assert_eq!(status["models"], json!([{"value":"fixture-medium","label":"Fixture Model"}]));
 

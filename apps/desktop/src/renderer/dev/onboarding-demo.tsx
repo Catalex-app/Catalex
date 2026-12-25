@@ -6,6 +6,7 @@ import { browserHarness } from "@/lib/desktop/bridge";
 import { useOnboardingStore } from "@/stores/onboarding-store";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
+import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import {
   type AgentStreamMessage,
@@ -638,9 +639,12 @@ export function initializeOnboardingDemo() {
       };
     }
     if (
-      ["check_claude_status", "check_codex_status", "check_pi_status"].includes(
-        command,
-      )
+      [
+        "check_claude_status",
+        "check_codex_status",
+        "check_antigravity_status",
+        "check_pi_status",
+      ].includes(command)
     ) {
       if (scenario === "error") throw new Error("Demo provider check failed");
       const missing =
@@ -649,6 +653,24 @@ export function initializeOnboardingDemo() {
         (scenario === "missing-claude" && command === "check_claude_status") ||
         (scenario === "missing-codex" && command === "check_codex_status") ||
         (scenario === "missing-pi" && command === "check_pi_status");
+      if (command === "check_antigravity_status") {
+        return {
+          installed: !missing,
+          version: missing ? null : "1.6.4",
+          models: missing
+            ? []
+            : [
+                {
+                  value: "gemini-fixture-medium",
+                  label: "Gemini Fixture (Medium)",
+                },
+                {
+                  value: "gemini-fixture-high",
+                  label: "Gemini Fixture (High)",
+                },
+              ],
+        };
+      }
       if (command === "check_pi_status") {
         const config = (
           args as
@@ -904,6 +926,7 @@ export function OnboardingDemo({ onReady }: { onReady: () => void }) {
             else {
               void useClaudeSetupStore.getState().checkStatus();
               void useCodexSetupStore.getState().checkStatus();
+              void useAntigravitySetupStore.getState().refreshModels();
               void usePiSetupStore.getState().checkStatus();
             }
           }}

@@ -2,6 +2,7 @@ use crate::branding::PRODUCT_NAME;
 use crate::workspace_mcp::WorkspaceCapabilities;
 use crate::verification::VerificationContext;
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -24,6 +25,8 @@ use std::os::windows::process::CommandExt;
 pub struct CodexProcessState {
     app_servers: Arc<Mutex<HashMap<String, Arc<CodexAppServerHandle>>>>,
     admission: Arc<Mutex<()>>,
+    // Usage and model discovery share a process. Let its current RPC finish before a refresh.
+    discovery: Arc<Mutex<()>>,
 }
 
 impl Default for CodexProcessState {
@@ -31,6 +34,7 @@ impl Default for CodexProcessState {
         Self {
             app_servers: Arc::new(Mutex::new(HashMap::new())),
             admission: Arc::new(Mutex::new(())),
+            discovery: Arc::new(Mutex::new(())),
         }
     }
 }
@@ -62,7 +66,35 @@ impl CodexPermission {
     }
 }
 
+const MODEL_DISCOVERY: &str = "__model-discovery";
+
+#[derive(Debug, PartialEq, Eq)]
+struct CodexBinaryFingerprint {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl CodexBinaryFingerprint {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let metadata = fs::metadata(&path).ok()?;
+        Some(Self {
+            path,
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            identity: (metadata.dev(), metadata.ino()),
+        })
+    }
+}
+
 struct CodexAppServerHandle {
+    binary_fingerprint: Option<CodexBinaryFingerprint>,
     owner_token: i64,
     stdin: Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
@@ -82,6 +114,7 @@ impl CodexAppServerHandle {
     fn new(stdin: ChildStdin, child: Child, catalex_skills_root: PathBuf) -> Self {
         let (notifications, _) = broadcast::channel(512);
         Self {
+            binary_fingerprint: None,
             owner_token: NEXT_OWNER_TOKEN.fetch_add(1, Ordering::Relaxed),
             stdin: Mutex::new(Some(stdin)),
             child: Mutex::new(Some(child)),
@@ -610,18 +643,28 @@ async fn ensure_codex_app_server(
     let process_key = format!("{}:{}", window_label, tab_id);
     let codex_state = &window.service.codex;
 
-    if let Some(handle) = codex_state
-        .app_servers
-        .lock()
-        .await
-        .get(&process_key)
-        .cloned()
-    {
-        return Ok(handle);
+    let codex_path = find_codex_binary()?;
+    let current_fp = CodexBinaryFingerprint::read(Path::new(&codex_path));
+    let cached = codex_state.app_servers.lock().await.get(&process_key).cloned();
+    if let Some(handle) = cached {
+        if handle.binary_fingerprint == current_fp
+            || (tab_id != MODEL_DISCOVERY && handle.active_turn_id.lock().await.is_some())
+        {
+            return Ok(handle);
+        }
+        let stale = remove_app_server_handle_if_current(
+            &mut *codex_state.app_servers.lock().await, &process_key, &handle,
+        );
+        if let Some(stale) = stale {
+            if tab_id == MODEL_DISCOVERY {
+                let _ = kill_app_server_handle(stale).await;
+            } else {
+                kill_app_server_handle(stale).await?;
+            }
+        }
     }
 
     let catalex_skills_root = crate::builtin_skills::resolve_root(window)?.join("skills");
-    let codex_path = find_codex_binary()?;
     let args = vec![
         "app-server".to_string(),
         "--listen".to_string(),
@@ -635,8 +678,11 @@ async fn ensure_codex_app_server(
     let stderr = child.stderr.take().ok_or("Failed to capture stderr")?;
     let stdin = child.stdin.take().ok_or("Failed to capture stdin")?;
 
-    let handle = Arc::new(CodexAppServerHandle::new(stdin, child, catalex_skills_root.clone()));
-    *handle.permission.lock().await = permission;
+    let handle = Arc::new(CodexAppServerHandle {
+        binary_fingerprint: current_fp,
+        permission: Mutex::new(permission),
+        ..CodexAppServerHandle::new(stdin, child, catalex_skills_root.clone())
+    });
 
     {
         let mut app_servers = codex_state.app_servers.lock().await;
@@ -2081,7 +2127,12 @@ pub async fn read_codex_subscription_usage(window: WindowContext) -> Result<Valu
     let project_path = std::env::current_dir()
         .map_err(|error| format!("Could not resolve the current directory: {error}"))?;
     let project_path = project_path.to_string_lossy().to_string();
-    let handle = ensure_codex_app_server(&window, &project_path, "__model-discovery", CodexPermission::default()).await?;
+    let _discovery = window.service.codex.discovery.lock().await;
+    let handle = ensure_codex_app_server(&window, &project_path, MODEL_DISCOVERY, CodexPermission::default()).await?;
+    read_account_usage(handle).await
+}
+
+async fn read_account_usage(handle: Arc<CodexAppServerHandle>) -> Result<Value, String> {
     let usage = app_server_request(&handle, "account/rateLimits/read", json!({}), Duration::from_secs(30)).await?;
     fn quota(bucket: &Value) -> Option<Value> {
         let mut result = serde_json::Map::new();
@@ -2110,11 +2161,19 @@ pub async fn read_codex_subscription_usage(window: WindowContext) -> Result<Valu
         .ok_or_else(|| "Codex subscription usage is unavailable.".to_string())
 }
 
-pub async fn list_codex_models(window: WindowContext) -> Result<Vec<CodexModelInfo>, String> {
+pub async fn list_codex_models(window: WindowContext, force_refresh: bool) -> Result<Vec<CodexModelInfo>, String> {
     let project_path = std::env::current_dir()
         .map_err(|error| format!("Could not resolve the current directory: {error}"))?;
     let project_path = project_path.to_string_lossy().to_string();
-    let handle = ensure_codex_app_server(&window, &project_path, "__model-discovery", CodexPermission::default()).await?;
+    let _discovery = window.service.codex.discovery.lock().await;
+    if force_refresh {
+        let key = format!("{}:{MODEL_DISCOVERY}", window.label());
+        let stale = window.service.codex.app_servers.lock().await.remove(&key);
+        if let Some(stale) = stale {
+            let _ = kill_app_server_handle(stale).await;
+        }
+    }
+    let handle = ensure_codex_app_server(&window, &project_path, MODEL_DISCOVERY, CodexPermission::default()).await?;
 
     let mut models = Vec::new();
     let mut cursor: Option<String> = None;
@@ -2671,17 +2730,94 @@ mod tests {
         assert_eq!(active.lock().await.as_deref(), Some("new"));
     }
 
+    #[test]
+    fn fingerprint_tracks_path_and_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("codex");
+        assert!(CodexBinaryFingerprint::read(&path).is_none());
+        fs::write(&path, "v1").unwrap();
+        let first = CodexBinaryFingerprint::read(&path).unwrap();
+        assert_eq!(first.path, path.canonicalize().unwrap());
+        assert_eq!(Some(&first), CodexBinaryFingerprint::read(&path).as_ref());
+        let alias = dir.path().join("other");
+        fs::hard_link(&path, &alias).unwrap();
+        assert_ne!(first, CodexBinaryFingerprint::read(&alias).unwrap());
+        fs::write(&path, "v2.0").unwrap();
+        assert_ne!(first, CodexBinaryFingerprint::read(&path).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refresh_restarts_only_discovery_and_upgrades_idle_servers() {
+        use std::os::unix::fs::PermissionsExt;
+        // Isolate PATH so concurrent tests never see this fake installation.
+        let Some(bin) = std::env::var_os("CATALEX_TEST_CODEX_BIN") else {
+            let dir = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env("CATALEX_TEST_CODEX_BIN", dir.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+                .output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        };
+        let root = PathBuf::from(bin);
+        let window = WindowContext {
+            service: crate::host::ServiceState::with_storage(
+                root.clone(), root.clone(), Path::new(env!("CARGO_MANIFEST_DIR")).join("resources"),
+            ),
+            id: "fixture".into(),
+        };
+        let skills_root = crate::builtin_skills::resolve_root(&window).unwrap().join("skills");
+        let skills: Vec<_> = crate::builtin_skills::NAMES.iter().map(|name| json!({
+            "name": name, "enabled": true, "path": skills_root.join(name).join("SKILL.md"),
+        })).collect();
+        let install = |version: &str| {
+            let file = root.join("new");
+            let script = r#"#!/bin/sh
+while IFS= read -r line; do
+    id=$(printf '%s\n' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+    case "$line" in
+        *'"skills/list"'*) result='SKILLS' ;;
+        *'"account/rateLimits/read"'*) result='{"rateLimits":{"primary":{"usedPercent":10}}}' ;;
+        *'"model/list"'*) result='{"data":[{"model":"VERSION","defaultReasoningEffort":"high"}]}' ;;
+        *) result='{}' ;;
+    esac
+    printf '{"id":%s,"result":%s}\n' "$id" "$result"
+done
+"#.replace("VERSION", version).replace("SKILLS", &json!({"data":[{"skills":skills}]}).to_string());
+            fs::write(&file, script).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::rename(file, root.join("codex")).unwrap();
+        };
+        let tab = || ensure_codex_app_server(&window, root.to_str().unwrap(), "chat", CodexPermission::Never);
+        let discovery = || ensure_codex_app_server(&window, root.to_str().unwrap(), MODEL_DISCOVERY, CodexPermission::Never);
+        install("v1");
+        let chat = tab().await.unwrap();
+        *chat.active_turn_id.lock().await = Some("stream".into());
+        let first = discovery().await.unwrap();
+        let usage = read_codex_subscription_usage(window.clone()).await.unwrap();
+        assert_eq!(usage["rateLimits"]["primary"]["usedPercent"], 10);
+        assert_eq!(list_codex_models(window.clone(), false).await.unwrap()[0].model, "v1");
+        assert!(Arc::ptr_eq(&first, &discovery().await.unwrap()));
+        list_codex_models(window.clone(), true).await.unwrap();
+        let second = discovery().await.unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(first.child.lock().await.is_none());
+        install("v2");
+        assert_eq!(list_codex_models(window.clone(), false).await.unwrap()[0].model, "v2");
+        assert!(second.child.lock().await.is_none());
+        assert!(Arc::ptr_eq(&chat, &tab().await.unwrap()));
+        assert!(chat.child.lock().await.is_some());
+        *chat.active_turn_id.lock().await = None;
+        assert!(!Arc::ptr_eq(&chat, &tab().await.unwrap()));
+        assert!(chat.child.lock().await.is_none());
+        kill_process_for_window(&window.service.codex, window.label()).await;
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn subscription_usage_reads_account_without_starting_a_turn() {
-        let directory = tempfile::tempdir().unwrap();
-        let service = crate::host::ServiceState::with_storage(
-            directory.path().into(), directory.path().into(), directory.path().into(),
-        );
-        let window = WindowContext {
-            service: service.clone(),
-            id: "usage-test".into(),
-        };
         let mut child = create_command_with_piped_stdin("/bin/cat", &[], None)
             .spawn()
             .unwrap();
@@ -2691,19 +2827,13 @@ mod tests {
             child,
             PathBuf::new(),
         ));
-        service
-            .codex
-            .app_servers
-            .lock()
-            .await
-            .insert("usage-test:__model-discovery".into(), handle.clone());
         let mut lines = BufReader::new(stdout).lines();
         let payload = json!({"rateLimits": null, "rateLimitsByLimitId": {"codex": {"planType": "pro", "primary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 123456}}}});
         for response in [
             json!({"result": payload}),
             json!({"error": {"code": -32000, "message": "Unavailable"}}),
         ] {
-            let request = tokio::spawn(read_codex_subscription_usage(window.clone()));
+            let request = tokio::spawn(read_account_usage(handle.clone()));
             let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
                 .await
                 .unwrap()

@@ -1,4 +1,5 @@
 import { createPanelStore } from "@/lib/panel-window-runtime";
+import { connectProviderSync } from "./provider-sync";
 import { useSettingsStore } from "./settings-store";
 import { invoke } from "@/lib/desktop/core";
 import { sortClaudeModels, type ClaudeModelInfo } from "@/lib/claude-models";
@@ -123,18 +124,21 @@ function discoverModels(): Promise<ClaudeModelInfo[]> {
   return modelDiscoveryRequest;
 }
 
+const emptySetup = {
+  version: null,
+  accountEmail: null,
+  error: null,
+  models: [],
+  modelsStatus: "idle",
+  modelsError: null,
+} satisfies Partial<ClaudeSetupState>;
+
 const create = createPanelStore("claude");
 export const useClaudeSetupStore = create<ClaudeSetupState>((set, get) => ({
   status: "checking",
   isInstalling: false,
   isLoggingIn: false,
-  error: null,
-  version: null,
-  accountEmail: null,
-  models: [],
-  modelsStatus: "idle",
-  modelsError: null,
-
+  ...emptySetup,
   installSteps: [],
   installLogs: [],
   installLogsVisible: false,
@@ -143,9 +147,11 @@ export const useClaudeSetupStore = create<ClaudeSetupState>((set, get) => ({
 
   checkStatus: async () => {
     if (!useSettingsStore.getState().enabledProviders.claude) {
-      set({ status: "disabled" });
+      modelDiscoveryRequest = null;
+      sync.publish({ ...emptySetup, status: "disabled" });
       return;
     }
+    const token = sync.start();
     set({ status: "checking", error: null });
     try {
       const result = await invoke<ClaudeStatus>("check_claude_status");
@@ -153,62 +159,60 @@ export const useClaudeSetupStore = create<ClaudeSetupState>((set, get) => ({
       if (!useSettingsStore.getState().enabledProviders.claude) return;
       // On Windows, Git for Windows is required before anything else
       if (result.missing_git) {
-        set({
-          status: "missing-git",
-          version: null,
-          accountEmail: null,
-          models: [],
-          modelsStatus: "idle",
-          modelsError: null,
-        });
+        sync.publish({ ...emptySetup, status: "missing-git" }, token);
         return;
       }
 
-      if (!useSettingsStore.getState().enabledProviders.claude) return;
       if (!result.installed) {
-        set({
-          status: "not-installed",
-          version: null,
-          accountEmail: null,
-          models: [],
-          modelsStatus: "idle",
-          modelsError: null,
-        });
+        sync.publish({ ...emptySetup, status: "not-installed" }, token);
         return;
       }
 
       if (!result.authenticated) {
-        set({
-          status: "not-authenticated",
-          version: result.version,
-          accountEmail: null,
-          models: [],
-          modelsStatus: "idle",
-          modelsError: null,
-        });
+        sync.publish(
+          {
+            ...emptySetup,
+            status: "not-authenticated",
+            version: result.version,
+          },
+          token,
+        );
         return;
       }
 
-      set({
-        status: "ready",
-        version: result.version,
-        accountEmail: result.account_email,
-      });
-      await get().refreshModels();
+      if (
+        sync.publish(
+          {
+            error: null,
+            status: "ready",
+            version: result.version,
+            accountEmail: result.account_email,
+          },
+          token,
+        )
+      ) {
+        await get().refreshModels();
+      }
     } catch (err: any) {
       if (!useSettingsStore.getState().enabledProviders.claude) return;
-      set({
-        status: "error",
-        error: err?.message || String(err),
-      });
+      sync.publish(
+        {
+          ...emptySetup,
+          status: "error",
+          error: err?.message || String(err),
+        },
+        token,
+      );
     }
   },
 
   refreshModels: async () => {
     if (!useSettingsStore.getState().enabledProviders.claude) {
-      set({ status: "disabled" });
+      modelDiscoveryRequest = null;
+      sync.publish({ ...emptySetup, status: "disabled" });
       return;
     }
+    const token = sync.start();
     set({ modelsStatus: "loading", modelsError: null });
     try {
       const models = sortClaudeModels(
@@ -221,14 +225,17 @@ export const useClaudeSetupStore = create<ClaudeSetupState>((set, get) => ({
         throw new Error(
           "Claude returned no available models. Update Claude Code and retry.",
         );
-      set({ models, modelsStatus: "ready", modelsError: null });
+      sync.publish({ models, modelsStatus: "ready", modelsError: null }, token);
     } catch (error) {
       if (!useSettingsStore.getState().enabledProviders.claude) return;
-      set({
-        models: [],
-        modelsStatus: "error",
-        modelsError: error instanceof Error ? error.message : String(error),
-      });
+      sync.publish(
+        {
+          models: [],
+          modelsStatus: "error",
+          modelsError: error instanceof Error ? error.message : String(error),
+        },
+        token,
+      );
     }
   },
 
@@ -387,13 +394,16 @@ export const useClaudeSetupStore = create<ClaudeSetupState>((set, get) => ({
   },
 }));
 
+const sync = connectProviderSync<ClaudeSetupState>(
+  "claude",
+  useClaudeSetupStore,
+);
+
 const unsubscribeProviderSetting = useSettingsStore.subscribe(
   (state, previous) => {
     if (state.enabledProviders.claude === previous.enabledProviders.claude)
       return;
-    if (state.enabledProviders.claude)
-      void useClaudeSetupStore.getState().checkStatus();
-    else useClaudeSetupStore.setState({ status: "disabled" });
+    void useClaudeSetupStore.getState().checkStatus();
   },
 );
 

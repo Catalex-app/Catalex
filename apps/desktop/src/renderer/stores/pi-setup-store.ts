@@ -1,6 +1,7 @@
 import { createPanelStore } from "@/lib/panel-window-runtime";
 import { invoke } from "@/lib/desktop/core";
 import { initialPiModelValue, type PiModelInfo } from "@/lib/pi-models";
+import { connectProviderSync } from "./provider-sync";
 import { useSettingsStore } from "./settings-store";
 
 interface PiStatus {
@@ -39,20 +40,25 @@ let discovery: { generation: number; promise: Promise<PiModelInfo[]> } | null =
 const current = (request: number) =>
   request === generation && useSettingsStore.getState().enabledProviders.pi;
 
-const create = createPanelStore("pi");
-export const usePiSetupStore = create<PiSetupState>((set, get) => ({
-  status: "disabled",
-  error: null,
+const emptySetup = {
   version: null,
   binaryPath: null,
   configDirectory: null,
+  error: null,
   models: [],
   modelsStatus: "idle",
   modelsError: null,
+} satisfies Partial<PiSetupState>;
+
+const create = createPanelStore("pi");
+export const usePiSetupStore = create<PiSetupState>((set, get) => ({
+  status: "disabled",
+  ...emptySetup,
   checkStatus: async () => {
     const request = ++generation;
     if (!useSettingsStore.getState().enabledProviders.pi) {
-      set({ status: "disabled" });
+      discovery = null;
+      sync.publish({ ...emptySetup, status: "disabled" });
       return;
     }
     const settings = useSettingsStore.getState();
@@ -60,14 +66,9 @@ export const usePiSetupStore = create<PiSetupState>((set, get) => ({
       settings.piBinaryPaths?.length === 0 ||
       settings.piConfigDirectories?.length === 0
     ) {
-      set({
+      sync.publish({
+        ...emptySetup,
         status: "not-installed",
-        version: null,
-        binaryPath: null,
-        configDirectory: null,
-        models: [],
-        modelsStatus: "idle",
-        modelsError: null,
         error:
           settings.piBinaryPaths?.length === 0
             ? "Add a Pi installation to continue."
@@ -75,16 +76,8 @@ export const usePiSetupStore = create<PiSetupState>((set, get) => ({
       });
       return;
     }
-    set({
-      status: "checking",
-      error: null,
-      version: null,
-      binaryPath: null,
-      configDirectory: null,
-      models: [],
-      modelsStatus: "idle",
-      modelsError: null,
-    });
+    let token = sync.start();
+    set({ ...emptySetup, status: "checking" });
     try {
       const result = await invoke<PiStatus>("check_pi_status", {
         piConfig: piConfigFromSettings(),
@@ -110,29 +103,52 @@ export const usePiSetupStore = create<PiSetupState>((set, get) => ({
             }
           : {}),
       };
-      if (Object.keys(detected).length) useSettingsStore.setState(detected);
+      if (Object.keys(detected).length) {
+        useSettingsStore.setState(detected);
+        token = { ...token, scope: piScope() };
+      }
       if (!current(request)) return;
-      set({
+      const paths = {
         binaryPath: result.binary_path,
         configDirectory: result.config_directory,
-      });
+      };
       if (!result.installed || result.error) {
-        set({
-          status: result.installed ? "error" : "not-installed",
-          error:
-            result.error ?? "Install Pi in your terminal, then check again.",
-          version: result.version,
-        });
+        sync.publish(
+          {
+            ...emptySetup,
+            ...paths,
+            status: result.installed ? "error" : "not-installed",
+            error:
+              result.error ?? "Install Pi in your terminal, then check again.",
+            version: result.version,
+          },
+          token,
+        );
         return;
       }
-      set({ status: "ready", version: result.version });
-      await get().refreshModels();
+      if (
+        sync.publish(
+          {
+            ...paths,
+            status: "ready",
+            error: null,
+            version: result.version,
+          },
+          token,
+        )
+      ) {
+        await get().refreshModels();
+      }
     } catch (error) {
       if (!current(request)) return;
-      set({
-        status: "error",
-        error: error instanceof Error ? error.message : String(error),
-      });
+      // A catalog may have arrived from another window while checking.
+      sync.publish(
+        {
+          status: "error",
+          error: error instanceof Error ? error.message : String(error),
+        },
+        token,
+      );
     }
   },
   refreshModels: async () => {
@@ -143,6 +159,7 @@ export const usePiSetupStore = create<PiSetupState>((set, get) => ({
     )
       return;
     const request = generation;
+    const token = sync.start();
     set({ modelsStatus: "loading", modelsError: null });
     try {
       if (discovery?.generation !== request) {
@@ -171,17 +188,32 @@ export const usePiSetupStore = create<PiSetupState>((set, get) => ({
       if (!settings.defaultPiModel || settings.defaultPiModel === "default") {
         settings.setDefaultPiModel(initialPiModelValue(models));
       }
-      set({ models, modelsStatus: "ready" });
+      sync.publish({ models, modelsStatus: "ready", modelsError: null }, token);
     } catch (error) {
       if (!current(request)) return;
-      set({
-        models: [],
-        modelsStatus: "error",
-        modelsError: error instanceof Error ? error.message : String(error),
-      });
+      sync.publish(
+        {
+          models: [],
+          modelsStatus: "error",
+          modelsError: error instanceof Error ? error.message : String(error),
+        },
+        token,
+      );
     }
   },
 }));
+
+function piScope() {
+  const s = useSettingsStore.getState();
+  return JSON.stringify([
+    s.piBinaryPath,
+    s.piConfigDirectory,
+    s.piBinaryPaths?.length === 0,
+    s.piConfigDirectories?.length === 0,
+  ]);
+}
+
+const sync = connectProviderSync<PiSetupState>("pi", usePiSetupStore, piScope);
 
 const unsubscribe = useSettingsStore.subscribe((state, previous) => {
   const pathsChanged =
@@ -195,19 +227,6 @@ const unsubscribe = useSettingsStore.subscribe((state, previous) => {
   // Explicit path actions clear the prior model in settings-store. Hydration
   // from another window already contains its matching model selection; never
   // erase it or write a blank value back into shared application settings.
-  if (state.enabledProviders.pi) void usePiSetupStore.getState().checkStatus();
-  else {
-    ++generation;
-    usePiSetupStore.setState({
-      status: "disabled",
-      version: null,
-      binaryPath: null,
-      configDirectory: null,
-      models: [],
-      modelsStatus: "idle",
-      modelsError: null,
-      error: null,
-    });
-  }
+  void usePiSetupStore.getState().checkStatus();
 });
 if (import.meta.hot) import.meta.hot.dispose(unsubscribe);

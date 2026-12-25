@@ -14,6 +14,7 @@ import { useProposedChangesStore } from "@/stores/proposed-changes-store";
 import { usePausedReviewStore } from "@/stores/paused-review-store";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
+import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import {
   useDocumentStore,
@@ -94,6 +95,7 @@ export function openPanelWindow(
       paused: usePausedReviewStore,
       claude: useClaudeSetupStore,
       codex: useCodexSetupStore,
+      antigravity: useAntigravitySetupStore,
       pi: usePiSetupStore,
     },
     pdf: getPdfBytes,
@@ -231,6 +233,7 @@ export function openReviewerPanelWindow(
         settings: useSettingsStore,
         claude: useClaudeSetupStore,
         codex: useCodexSetupStore,
+        antigravity: useAntigravitySetupStore,
         pi: usePiSetupStore,
       },
       pdf: getPdfBytes,

@@ -2890,7 +2890,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
                         antigravity: antigravity.refreshModels,
                         pi: pi.refreshModels,
                         claude: refreshClaudeModels,
-                        codex: refreshCodexModels,
+                        codex: () => refreshCodexModels({ force: true }),
                       }[selectedProvider]()
                     }
                     className="hover:text-foreground disabled:opacity-50"
