@@ -1,3 +1,4 @@
+import { ProviderIcon } from "@/components/ui/provider-icon";
 import { ZoteroDialog, type ZoteroDialogTab } from "./zotero-dialog";
 import { ZoteroApiKeyDialog } from "./zotero-panel";
 import { useZoteroStore } from "@/stores/zotero-store";
@@ -9,7 +10,6 @@ import { ReviewerWorkflowPanel } from "../reviewer-workflow";
 import { ReferenceLinks } from "../agent-chat/markdown-renderer";
 import { REVIEW_PAGES } from "@/lib/reviewer-workflow";
 import { ArrowUpRightIcon, MessagesSquareIcon } from "lucide-react";
-import { cn } from "@/lib/utils";
 import {
   useAgentChatStore,
   lastCommunicationProvider,
@@ -210,21 +210,15 @@ function PanelContent() {
           className="ml-3 flex min-w-0 items-center gap-2 font-medium text-sm"
           title={windowTitle}
         >
-          {session.kind === "chat" && (
-            <MessagesSquareIcon
-              aria-hidden="true"
-              className={cn(
-                "size-3.5 shrink-0",
-                provider === "codex"
-                  ? "text-blue-500"
-                  : provider === "claude"
-                    ? "text-amber-500"
-                    : provider === "pi"
-                      ? "text-emerald-500"
-                      : "text-muted-foreground",
-              )}
-            />
-          )}
+          {session.kind === "chat" &&
+            (provider ? (
+              <ProviderIcon provider={provider} />
+            ) : (
+              <MessagesSquareIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-muted-foreground"
+              />
+            ))}
           <span className="truncate">{windowTitle}</span>
         </span>
       </TrafficLightSafeHeader>

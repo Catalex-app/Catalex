@@ -1,3 +1,4 @@
+import { ProviderIcon } from "@/components/ui/provider-icon";
 import {
   agentProjectRoot,
   agentRuntimeProject,
@@ -103,7 +104,10 @@ import {
   PopupHeader,
   PopupSeparator,
 } from "@/components/ui/popup-surface";
-import { ButtonGroup } from "@/components/ui/button-group";
+import {
+  ButtonGroup,
+  buttonGroupItemClass,
+} from "@/components/ui/button-group";
 import { OverlappingIcon } from "@/components/ui/overlapping-icon";
 import {
   Popover,
@@ -132,6 +136,7 @@ import {
 import { createPortal } from "react-dom";
 import {
   ArrowUpIcon,
+  BotMessageSquareIcon,
   ZapIcon,
   LockKeyholeIcon,
   SquareIcon,
@@ -150,7 +155,6 @@ import {
   PlusIcon,
   ShieldCheckIcon,
   Settings2Icon,
-  BotMessageSquareIcon,
 } from "lucide-react";
 import { getCurrentWebview } from "@/lib/desktop/webview";
 import { invoke } from "@/lib/desktop/core";
@@ -171,6 +175,8 @@ import {
   type ClaudeEffortLevel,
   type ClaudeModelInfo,
 } from "@/lib/claude-models";
+import { useStore } from "zustand";
+import { PROVIDER_SETUP_STORES } from "@/stores/provider-stores";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { isNativeDropPointInsideElement } from "@/lib/desktop/native-drop";
@@ -348,7 +354,7 @@ function llmConfigLabel(
   claudeModels: ClaudeModelInfo[] = [],
   piModel?: string | null,
 ): string {
-  if (provider === "antigravity") return "Antigravity";
+  if (provider === "antigravity") return HARNESSES[provider].shortLabel;
   if (provider === "pi") return piModelLabel(piModel ?? null);
   const base =
     provider === "claude"
@@ -429,14 +435,6 @@ export function getMentionFileMatches(
           f.name.toLowerCase().includes(q)),
     )
     .sort(compareMentionFiles);
-}
-
-function providerBadgeClasses(provider: ChatProvider): string {
-  return provider === "pi"
-    ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300"
-    : provider === "codex"
-      ? "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300"
-      : "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300";
 }
 
 export interface AgentComposerContext extends ChatPromptLibrary {
@@ -551,7 +549,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   const codexReady = useCodexSetupStore((s) => s.status === "ready");
   const discoveredClaudeModels = useClaudeModels();
   const claudeModelsStatus = useClaudeSetupStore((s) => s.modelsStatus);
-  const claudeModelsError = useClaudeSetupStore((s) => s.modelsError);
   const refreshClaudeModels = useClaudeSetupStore((s) => s.refreshModels);
   const claudeModelOptions = useMemo(() => {
     return discoveredClaudeModels.map((model) => ({
@@ -580,12 +577,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   );
   const discoveredCodexModels = useCodexModels();
   const codexModelsStatus = useCodexSetupStore((s) => s.modelsStatus);
-  const codexModelsError = useCodexSetupStore((s) => s.modelsError);
   const refreshCodexModels = useCodexSetupStore((s) => s.refreshModels);
-  const claudeSetupError = useClaudeSetupStore((s) => s.error);
-  const codexSetupError = useCodexSetupStore((s) => s.error);
-  const claudeSetupStatus = useClaudeSetupStore((s) => s.status);
-  const codexSetupStatus = useCodexSetupStore((s) => s.status);
   const pi = usePiSetupStore();
   const antigravity = useAntigravitySetupStore();
   const antigravityEnabled = useSettingsStore(
@@ -648,38 +640,19 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     if (!checking || value) heldErrors.current[key] = value;
     return value ?? (checking ? heldErrors.current[key] : null) ?? null;
   };
+  const setup = useStore(PROVIDER_SETUP_STORES[selectedProvider]);
   const setupError = holdError(
     `${selectedProvider}:setup`,
-    isAntigravity
-      ? antigravity.error
-      : selectedProvider === "pi"
-        ? pi.error
-        : selectedProvider === "claude"
-          ? claudeSetupError
-          : codexSetupError,
-    (isAntigravity
-      ? antigravity.status
-      : selectedProvider === "pi"
-        ? pi.status
-        : selectedProvider === "claude"
-          ? claudeSetupStatus
-          : codexSetupStatus) === "checking",
+    setup.error,
+    setup.status === "checking",
   );
-  const modelLoading = {
-    antigravity: antigravity.status === "checking",
-    pi: pi.modelsStatus === "loading",
-    claude: claudeModelsStatus === "loading",
-    codex: codexModelsStatus === "loading",
-  }[selectedProvider];
+  const modelLoading =
+    "modelsStatus" in setup
+      ? setup.modelsStatus === "loading"
+      : setup.status === "checking";
   const modelError = holdError(
     `${selectedProvider}:models`,
-    isAntigravity
-      ? null
-      : selectedProvider === "pi"
-        ? pi.modelsError
-        : selectedProvider === "claude"
-          ? claudeModelsError
-          : codexModelsError,
+    "modelsError" in setup ? setup.modelsError : null,
     modelLoading,
   );
   const documentEditor = useDocumentStore(
@@ -687,9 +660,12 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   );
   const enabledProviders = useSettingsStore((s) => s.enabledProviders);
   const providerDisabled = !enabledProviders[selectedProvider];
-  const noProvidersEnabled = !Object.values(enabledProviders).some(Boolean);
-  const multipleProvidersEnabled =
-    Object.values(enabledProviders).filter(Boolean).length > 1;
+  const enabledList = PROVIDER_ORDER.filter(
+    (provider) => enabledProviders[provider],
+  );
+  const noProvidersEnabled = enabledList.length === 0;
+  const multipleProvidersEnabled = enabledList.length > 1;
+  const iconsOnly = enabledList.length >= 4;
   const providerReady = {
     codex: codexReady,
     claude: claudeReady,
@@ -699,13 +675,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   const alternativeProvider = (Object.keys(HARNESSES) as ChatProvider[]).find(
     (provider) => provider !== selectedProvider && enabledProviders[provider],
   );
-  const providerName = isAntigravity
-    ? "Antigravity"
-    : selectedProvider === "pi"
-      ? "Pi"
-      : selectedProvider === "claude"
-        ? "Claude"
-        : "Codex";
+  const providerName = HARNESSES[selectedProvider].shortLabel;
   const providerDisabledMessage = noProvidersEnabled
     ? "No AI provider enabled"
     : `${providerName} is disabled`;
@@ -1302,9 +1272,9 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         className="flex h-7 min-w-6 items-center justify-center gap-1 rounded-md px-1 text-muted-foreground text-xs transition-colors hover:bg-muted hover:text-foreground"
       >
         {isCollapsed && (
-          <BotMessageSquareIcon
-            className="@min-[360px]/mini-composer:hidden size-3.5 shrink-0"
-            aria-hidden="true"
+          <ProviderIcon
+            provider={selectedProvider}
+            className="@min-[360px]/mini-composer:hidden"
           />
         )}
         <span
@@ -1313,6 +1283,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
             isCollapsed ? "@min-[360px]/mini-composer:flex hidden" : "flex",
           )}
         >
+          <ProviderIcon provider={selectedProvider} />
           {selectedProvider === "codex" && selectedCodexFastMode && (
             <ZapIcon
               aria-label="Fast mode enabled"
@@ -2724,28 +2695,31 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
                   Provider
                 </div>
                 <ButtonGroup aria-label="Provider" className="flex gap-1">
-                  {PROVIDER_ORDER.filter(
-                    (provider) => enabledProviders[provider],
-                  ).map((provider) => (
-                    <button
-                      key={provider}
-                      aria-pressed={selectedProvider === provider}
-                      className={cn(
-                        "flex-1 rounded-md px-2 py-1.5 font-medium text-xs transition-colors motion-reduce:transition-none",
-                        !providerReady[provider] &&
-                          "cursor-not-allowed opacity-50",
-                        selectedProvider === provider
-                          ? "bg-background text-foreground shadow-sm"
-                          : "text-muted-foreground hover:bg-background/70 hover:text-foreground",
-                      )}
-                      disabled={!providerReady[provider]}
-                      onClick={() => setProvider(provider)}
-                    >
-                      {provider === "claude"
-                        ? "Claude"
-                        : HARNESSES[provider].label}
-                    </button>
-                  ))}
+                  {enabledList.map((provider) => {
+                    const { label, shortLabel } = HARNESSES[provider];
+                    const selected = selectedProvider === provider;
+                    return (
+                      <Hint
+                        key={provider}
+                        content={iconsOnly ? label : undefined}
+                      >
+                        <button
+                          type="button"
+                          aria-label={iconsOnly ? label : undefined}
+                          aria-pressed={selected}
+                          className={cn(
+                            "flex flex-1 items-center justify-center gap-1.5 rounded-md px-1.5 py-1.5 font-medium text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none",
+                            buttonGroupItemClass(selected),
+                          )}
+                          disabled={!providerReady[provider]}
+                          onClick={() => setProvider(provider)}
+                        >
+                          <ProviderIcon provider={provider} />
+                          {!iconsOnly && shortLabel}
+                        </button>
+                      </Hint>
+                    );
+                  })}
                 </ButtonGroup>
               </div>
             ) : null}
@@ -3357,7 +3331,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
               ...(alternativeProvider
                 ? [
                     {
-                      label: `Use ${alternativeProvider === "pi" ? "Pi" : alternativeProvider === "claude" ? "Claude" : alternativeProvider === "antigravity" ? "Antigravity" : "Codex"}`,
+                      label: `Use ${HARNESSES[alternativeProvider].shortLabel}`,
                       onClick: () => setProvider(alternativeProvider),
                     },
                   ]
@@ -3423,68 +3397,57 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
                 Drop files to attach
               </div>
             ) : pendingResumeChoice ? (
-              <div className="shrink-0 space-y-3 px-4 py-3">
+              <div className="@container/resume shrink-0 space-y-3 px-4 py-3">
                 <div className="font-medium text-sm">
                   Choose LLM for this resumed chat
                 </div>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    className="flex min-w-0 flex-col items-start gap-2 rounded-lg border border-border/70 bg-background px-3 py-3 text-left transition-colors hover:bg-muted/40"
-                    onClick={() => void resolvePendingResumeChoice(true)}
-                  >
-                    <div className="flex items-center gap-2">
-                      <Badge
-                        variant="outline"
-                        className="px-1.5 py-0 text-[10px] leading-4"
-                      >
-                        Session LLM
-                      </Badge>
-                      <Badge
-                        variant="outline"
-                        className={cn(
-                          "px-1.5 py-0 text-[10px] leading-4",
-                          providerBadgeClasses(
-                            pendingResumeChoice.sessionProvider,
-                          ),
-                        )}
-                      >
-                        {pendingResumeChoice.sessionProvider === "pi"
-                          ? "Pi"
-                          : pendingResumeChoice.sessionProvider === "claude"
-                            ? "Claude"
-                            : pendingResumeChoice.sessionProvider ===
-                                "antigravity"
-                              ? "Antigravity"
-                              : "Codex"}
-                      </Badge>
-                    </div>
-                    <div className="text-sm">{previousLlmLabel}</div>
-                  </button>
-                  <button
-                    type="button"
-                    className="flex min-w-0 flex-col items-start gap-2 rounded-lg border border-border/70 bg-background px-3 py-3 text-left transition-colors hover:bg-muted/40"
-                    onClick={() => void resolvePendingResumeChoice(false)}
-                  >
-                    <div className="flex items-center gap-2">
-                      <Badge
-                        variant="outline"
-                        className="px-1.5 py-0 text-[10px] leading-4"
-                      >
-                        Current LLM
-                      </Badge>
-                      <Badge
-                        variant="outline"
-                        className={cn(
-                          "px-1.5 py-0 text-[10px] leading-4",
-                          providerBadgeClasses(selectedProvider),
-                        )}
-                      >
-                        {providerName}
-                      </Badge>
-                    </div>
-                    <div className="text-sm">{currentLlmLabel}</div>
-                  </button>
+                <div className="grid @min-[408px]/resume:grid-cols-2 gap-2">
+                  {[
+                    {
+                      title: "Session LLM",
+                      provider: pendingResumeChoice.sessionProvider,
+                      model: previousLlmLabel,
+                      useSession: true,
+                    },
+                    {
+                      title: "Current LLM",
+                      provider: selectedProvider,
+                      model: currentLlmLabel,
+                      useSession: false,
+                    },
+                  ].map(({ title, provider, model, useSession }) => (
+                    <button
+                      key={title}
+                      type="button"
+                      className="flex min-w-0 flex-col items-start gap-2 rounded-lg border border-border/70 bg-background px-3 py-3 text-left transition-colors hover:bg-muted/40"
+                      onClick={() =>
+                        void resolvePendingResumeChoice(useSession)
+                      }
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge
+                          variant="outline"
+                          className="px-1.5 py-0 text-[10px] leading-4"
+                        >
+                          {title}
+                        </Badge>
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "gap-1 px-1.5 py-0 text-[10px] leading-4",
+                            HARNESSES[provider].badgeClass,
+                          )}
+                        >
+                          <ProviderIcon
+                            provider={provider}
+                            className="size-3"
+                          />
+                          {HARNESSES[provider].shortLabel}
+                        </Badge>
+                      </div>
+                      <div className="wrap-anywhere text-sm">{model}</div>
+                    </button>
+                  ))}
                 </div>
               </div>
             ) : activeQuestion ? null : isCollapsed ? (

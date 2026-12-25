@@ -30,6 +30,7 @@ import {
   handoffMessageCount,
   buildCrossProviderTranscript,
 } from "../../chat-transcript";
+import { isChatProvider } from "../../chat-provider";
 import {
   chatContextItems,
   isSelectionRangeContextLabel,
@@ -381,9 +382,12 @@ export function lastCommunicationDetails(tab: TabState | undefined) {
     for (let index = tab.messages.length - 1; index >= 0; index--) {
       const message = tab.messages[index];
       if (message.type === "system") continue;
-      provider ??= message.provider;
+      const messageProvider = isChatProvider(message.provider)
+        ? message.provider
+        : undefined;
+      provider ??= messageProvider;
       if (!provider) continue;
-      if (message.provider && message.provider !== provider) break;
+      if (messageProvider && messageProvider !== provider) break;
       model ??= message.message?.model ?? message.model;
       effort ??= message.reasoningEffort;
       // Stop at this exchange's prompt, never borrow settings from an older turn.
@@ -404,16 +408,15 @@ export function lastCommunicationDetails(tab: TabState | undefined) {
     if (provider) return { provider, model, effort };
     if (!tab.history || tab.history.total === 0) return undefined;
   }
-  return (
-    tab.lastCommunication ??
-    (tab.lastCommunicationProvider
+  return isChatProvider(tab.lastCommunication?.provider)
+    ? tab.lastCommunication
+    : isChatProvider(tab.lastCommunicationProvider)
       ? {
           provider: tab.lastCommunicationProvider,
           model: undefined,
           effort: undefined,
         }
-      : undefined)
-  );
+      : undefined;
 }
 
 export function lastCommunicationProvider(tab: TabState | undefined) {

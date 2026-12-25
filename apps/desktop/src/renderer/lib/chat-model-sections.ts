@@ -1,3 +1,4 @@
+import { isChatProvider, PROVIDER_SHORT_LABELS } from "../../chat-provider";
 import type {
   AgentStreamMessage,
   ChatProvider,
@@ -20,7 +21,7 @@ function promptSettings(message: AgentStreamMessage): Settings | undefined {
   if (
     message.type !== "user" ||
     message.subtype === "question_answer" ||
-    !message.provider
+    !isChatProvider(message.provider)
   )
     return;
   const content = message.message?.content;
@@ -74,14 +75,6 @@ export function chatModelSectionLabels(
       (previous ? !sameSettings(previous, settings) : historyStart === 0);
     previous = settings;
     if (!starts) return undefined;
-    const provider =
-      settings.provider === "claude"
-        ? "Claude"
-        : settings.provider === "codex"
-          ? "Codex"
-          : settings.provider === "antigravity"
-            ? "Antigravity"
-            : "Pi";
     const model = settings.model
       ? settings.provider === "claude"
         ? formatClaudeModelName(settings.model)
@@ -92,7 +85,7 @@ export function chatModelSectionLabels(
             : piModelLabel(settings.model)
       : undefined;
     return [
-      provider,
+      PROVIDER_SHORT_LABELS[settings.provider],
       model,
       settings.provider !== "antigravity" && settings.reasoningEffort
         ? codexEffortLabel(settings.reasoningEffort)

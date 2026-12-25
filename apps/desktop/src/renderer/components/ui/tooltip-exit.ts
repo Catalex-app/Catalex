@@ -1,3 +1,5 @@
+import { scrubVisualCloneIds } from "@/lib/visual-clone";
+
 /** Fade only a visual copy, so Radix immediately releases its dismissal layer. */
 export function prepareTooltipExit(content: HTMLElement) {
   if (
@@ -22,12 +24,7 @@ export function prepareTooltipExit(content: HTMLElement) {
   snapshot.inert = true;
   snapshot.style.pointerEvents = "none";
   // Do not duplicate live tooltip identities or accessibility descriptions.
-  for (const node of [snapshot, ...snapshot.querySelectorAll("*")]) {
-    node.removeAttribute("id");
-    node.removeAttribute("role");
-    node.removeAttribute("aria-describedby");
-    node.removeAttribute("data-slot");
-  }
+  scrubVisualCloneIds(snapshot, ["role", "aria-describedby", "data-slot"]);
   visual.style.animation = "none";
   visual.style.pointerEvents = "none";
   visual.style.transformOrigin = transformOrigin;

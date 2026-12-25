@@ -1,3 +1,4 @@
+import { ProviderIcon } from "@/components/ui/provider-icon";
 import {
   ContextMenu,
   ContextMenuTrigger,
@@ -50,7 +51,6 @@ import {
   CircleIcon,
   LoaderCircleIcon,
   PlusIcon,
-  MessagesSquareIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -573,19 +573,7 @@ function TabButton({
   const tabIcon = status ? (
     <SessionStatusIndicator status={status} />
   ) : (
-    <MessagesSquareIcon
-      className={cn(
-        "size-3.5 shrink-0",
-        tab.provider === "pi"
-          ? "text-emerald-500"
-          : tab.provider === "codex"
-            ? "text-blue-500"
-            : tab.provider === "claude"
-              ? "text-amber-500"
-              : "text-muted-foreground",
-      )}
-      aria-hidden="true"
-    />
+    <ProviderIcon provider={tab.provider} />
   );
 
   if (chrome === "handoff") {
@@ -661,7 +649,7 @@ function TabButton({
             onClick={onClick}
             className="flex w-full items-center gap-1.5 px-3 py-1.5 text-left transition-transform duration-200 motion-reduce:transition-none"
           >
-            <SessionStatusIndicator status={status} />
+            {tabIcon}
             <span className="min-w-0 flex-1 truncate">{tab.title}</span>
           </button>
         </div>

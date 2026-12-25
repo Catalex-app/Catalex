@@ -1,3 +1,5 @@
+import { isChatProvider, PROVIDER_SHORT_LABELS } from "./chat-provider";
+
 export interface TranscriptMessage {
   type: string;
   provider?: string;
@@ -37,16 +39,10 @@ export function buildTranscriptEntries(
     .map((msg) => {
       const body = getTranscriptText(msg);
       if (!body) return null;
-      const role =
-        msg.type === "assistant" || msg.type === "result"
-          ? msg.provider === "claude"
-            ? "Claude"
-            : msg.provider === "codex"
-              ? "Codex"
-              : msg.provider === "pi"
-                ? "Pi"
-                : "Assistant"
-          : "User";
+      const speaker = isChatProvider(msg.provider)
+        ? PROVIDER_SHORT_LABELS[msg.provider]
+        : "Assistant";
+      const role = msg.type === "user" ? "User" : speaker;
       return `${role}: ${body}`;
     })
     .filter((entry): entry is string => entry !== null);

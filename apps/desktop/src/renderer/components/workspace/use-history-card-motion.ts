@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
+import { scrubVisualCloneIds } from "@/lib/visual-clone";
 
 type Direction = "older" | "newer";
 
@@ -27,12 +28,7 @@ export function useHistoryCardMotion(
     // A visual copy preserves the actual editor, media, scroll and footer,
     // without mounting another editor/PDF worker or exposing duplicate controls.
     const ghost = card.cloneNode(true) as HTMLElement;
-    ghost.querySelectorAll("[id], [data-testid]").forEach((node) => {
-      node.removeAttribute("id");
-      node.removeAttribute("data-testid");
-    });
-    ghost.removeAttribute("data-testid");
-    ghost.removeAttribute("id");
+    scrubVisualCloneIds(ghost, ["data-testid"]);
     ghost.setAttribute("aria-hidden", "true");
     ghost.inert = true;
     ghost.classList.add("history-transition-card");

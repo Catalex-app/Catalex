@@ -1,3 +1,4 @@
+import type { ChatProvider } from "../../chat-provider";
 import { skippedVersions } from "../../update-types";
 import { createPanelStore } from "@/lib/panel-window-runtime";
 import {
@@ -71,7 +72,7 @@ export type CompilerBackend = "tectonic" | "latexmk";
 export type EditorCommentFilter = "all" | "human" | "agent";
 export type ConcreteCompilerEngine = "pdflatex" | "xelatex" | "lualatex";
 export type CompilerEngine = "auto" | ConcreteCompilerEngine;
-export type ChatProvider = "claude" | "codex" | "pi" | "antigravity";
+export type { ChatProvider } from "../../chat-provider";
 export type DefaultAgent = ChatProvider;
 export type ClaudeModelId = string;
 export type CodexModelId = string;
@@ -219,7 +220,7 @@ export interface SettingsState {
   compilerEngine: CompilerEngine;
   latexInstallation: string | null;
   compilerChoicesByRoot: Record<string, RootCompilerChoice>;
-  enabledProviders: Record<"claude" | "codex" | "pi", boolean> & {
+  enabledProviders: Record<Exclude<ChatProvider, "antigravity">, boolean> & {
     antigravity?: boolean;
   };
   antigravityBinaryPath: string;

@@ -86,4 +86,18 @@ describe("chat model sections", () => {
       ),
     ).toBe(false);
   });
+
+  it("treats unknown provider strings in saved history as missing", () => {
+    const messages = [
+      prompt({
+        provider: "future-provider" as AgentStreamMessage["provider"],
+        model: "v9",
+      }),
+      prompt({ provider: "claude", model: "claude-sonnet-4-6" }),
+    ];
+    expect(chatModelSectionLabels(messages)).toEqual([
+      undefined,
+      "Claude · Sonnet 4.6 · High",
+    ]);
+  });
 });

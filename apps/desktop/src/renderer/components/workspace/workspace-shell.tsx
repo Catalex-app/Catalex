@@ -1,3 +1,4 @@
+import { ProviderIcon } from "@/components/ui/provider-icon";
 import {
   useMemo,
   type ComponentProps,
@@ -121,19 +122,14 @@ export function WorkspaceChatTitle({
       className="flex h-full min-w-0 flex-1 items-center gap-2 px-2 font-medium text-sm"
       title={title}
     >
-      <MessagesSquareIcon
-        aria-hidden="true"
-        className={cn(
-          "size-3.5 shrink-0",
-          provider === "codex"
-            ? "text-blue-500"
-            : provider === "claude"
-              ? "text-amber-500"
-              : provider === "pi"
-                ? "text-emerald-500"
-                : "text-muted-foreground",
-        )}
-      />
+      {provider ? (
+        <ProviderIcon provider={provider} />
+      ) : (
+        <MessagesSquareIcon
+          aria-hidden="true"
+          className="size-3.5 shrink-0 text-muted-foreground"
+        />
+      )}
       <span className="truncate">
         {title.charAt(0).toUpperCase() + title.slice(1)}
       </span>

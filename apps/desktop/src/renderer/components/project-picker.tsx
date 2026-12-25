@@ -1,5 +1,12 @@
+import { useStore } from "zustand";
+import { PROVIDER_SETUP_STORES } from "@/stores/provider-stores";
 import { openRecentProject } from "@/hooks/use-project-actions";
-import { Hint } from "@/components/ui/tooltip";
+import {
+  Hint,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { toast } from "sonner";
 import { invoke } from "@/lib/desktop/core";
 import { useMissingProjectFolders } from "@/hooks/use-missing-project-folders";
@@ -35,18 +42,15 @@ import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
 import { useProjectStore } from "@/stores/project-store";
 import { useNewProjectDialogStore } from "@/stores/new-project-dialog-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
-import { useClaudeSetupStore } from "@/stores/claude-setup-store";
-import { useCodexSetupStore } from "@/stores/codex-setup-store";
-import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import {
   cliVersion,
   copyUpdateCommand,
   useAvailableCliUpdate,
   useCliUpdatesStore,
 } from "@/stores/cli-updates-store";
-import { usePiSetupStore } from "@/stores/pi-setup-store";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ProviderIcon } from "@/components/ui/provider-icon";
 import { ProjectConfigureDialog } from "./project-configure-dialog";
 import { ProjectTrashDialog } from "./project-trash-dialog";
 import { ClaudeSetup } from "./claude-setup";
@@ -260,8 +264,8 @@ export function ProjectPicker() {
   }, [newProjectOpen, showNewProject]);
 
   const enabledProviders = useSettingsStore((s) => s.enabledProviders);
-  const claudeStatus = useClaudeSetupStore((s) => s.status);
-  const codexStatus = useCodexSetupStore((s) => s.status);
+  const claudeStatus = useStore(PROVIDER_SETUP_STORES.claude, (s) => s.status);
+  const codexStatus = useStore(PROVIDER_SETUP_STORES.codex, (s) => s.status);
   const claudeGuidance = useSetupGuidance(claudeStatus);
   const codexGuidance = useSetupGuidance(codexStatus);
 
@@ -308,7 +312,7 @@ export function ProjectPicker() {
     try {
       await Promise.allSettled([
         ...PROVIDER_ORDER.flatMap((provider) =>
-          enabled[provider] ? [PROVIDER_ENVIRONMENT[provider].refresh()] : [],
+          enabled[provider] ? [refreshProvider(provider)] : [],
         ),
         detectTexlive()
           .then(setTexliveStatus)
@@ -754,51 +758,18 @@ export function ProjectPicker() {
 
 // ─── Environment Status ───
 
-interface ProviderEnvironmentAdapter {
-  store: {
-    getState: () => { status: string };
-    subscribe: (listener: () => void) => () => void;
-  };
-  readyDetail: () => string;
-  refresh: () => Promise<void>;
+function refreshProvider(provider: ChatProvider) {
+  const setup = PROVIDER_SETUP_STORES[provider].getState();
+  return provider === "antigravity"
+    ? setup.refreshModels()
+    : setup.checkStatus();
 }
-
-// Exhaustive over ChatProvider so adding a new provider fails typechecking
-// until it is wired into Welcome -> Environment.
-const PROVIDER_ENVIRONMENT = {
-  codex: {
-    store: useCodexSetupStore,
-    readyDetail: () => {
-      const { version, accountLabel } = useCodexSetupStore.getState();
-      return [version, accountLabel].filter(Boolean).join(" · ");
-    },
-    refresh: () => useCodexSetupStore.getState().checkStatus(),
-  },
-  claude: {
-    store: useClaudeSetupStore,
-    readyDetail: () => {
-      const { version, accountEmail } = useClaudeSetupStore.getState();
-      return [version, accountEmail].filter(Boolean).join(" · ");
-    },
-    refresh: () => useClaudeSetupStore.getState().checkStatus(),
-  },
-  antigravity: {
-    store: useAntigravitySetupStore,
-    readyDetail: () => useAntigravitySetupStore.getState().version ?? "Ready",
-    refresh: () => useAntigravitySetupStore.getState().refreshModels(),
-  },
-  pi: {
-    store: usePiSetupStore,
-    readyDetail: () => usePiSetupStore.getState().version ?? "Ready",
-    refresh: () => usePiSetupStore.getState().checkStatus(),
-  },
-} satisfies Record<ChatProvider, ProviderEnvironmentAdapter>;
 
 function subscribeProviderEnvironment(onStoreChange: () => void) {
   const unsubscribes = [
     useSettingsStore.subscribe(onStoreChange),
     ...PROVIDER_ORDER.map((provider) =>
-      PROVIDER_ENVIRONMENT[provider].store.subscribe(onStoreChange),
+      PROVIDER_SETUP_STORES[provider].subscribe(onStoreChange),
     ),
   ];
   return () => {
@@ -811,20 +782,20 @@ function isAnyEnabledProviderChecking() {
   return PROVIDER_ORDER.some(
     (provider) =>
       enabled[provider] &&
-      PROVIDER_ENVIRONMENT[provider].store.getState().status === "checking",
+      PROVIDER_SETUP_STORES[provider].getState().status === "checking",
   );
 }
 
 function ProviderStatusRow({ provider }: { provider: ChatProvider }) {
-  const entry = PROVIDER_ENVIRONMENT[provider];
-  const status = useSyncExternalStore(
-    entry.store.subscribe,
-    () => entry.store.getState().status,
-  );
-  const readyDetail = useSyncExternalStore(
-    entry.store.subscribe,
-    entry.readyDetail,
-  );
+  const store = PROVIDER_SETUP_STORES[provider];
+  const status = useStore(store, (state) => state.status);
+  const readyDetail = useStore(store, (state) => {
+    if ("accountLabel" in state)
+      return [state.version, state.accountLabel].filter(Boolean).join(" · ");
+    if ("accountEmail" in state)
+      return [state.version, state.accountEmail].filter(Boolean).join(" · ");
+    return state.version ?? "Ready";
+  });
   const ok = status === "ready";
   const label = HARNESSES[provider].label;
   const update = useAvailableCliUpdate(provider);
@@ -844,6 +815,12 @@ function ProviderStatusRow({ provider }: { provider: ChatProvider }) {
     <>
       <StatusRow
         ok={ok}
+        okIcon={
+          <ProviderIcon
+            provider={provider}
+            className="size-3.5 shrink-0 text-foreground"
+          />
+        }
         label={label}
         detail={
           update?.updating ? null : update ? (
@@ -954,7 +931,7 @@ function EnvironmentStatus({
             : "Missing latexmk";
 
   return (
-    <div className="flex w-full flex-col gap-2">
+    <div className="flex w-full flex-col gap-1.5">
       <StatusRow ok={texliveReady} label="LaTeXmk" detail={texliveDetail} />
       {PROVIDER_ORDER.map(
         (provider) =>
@@ -966,13 +943,65 @@ function EnvironmentStatus({
   );
 }
 
+function StatusRowDetail({ detail }: { detail: React.ReactNode }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [clipped, setClipped] = useState(false);
+  const [open, setOpen] = useState(false);
+  const text = typeof detail === "string" ? detail : null;
+
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element || !text) {
+      setClipped(false);
+      setOpen(false);
+      return;
+    }
+    const measure = () => {
+      const nextClipped = element.scrollWidth > element.clientWidth;
+      setClipped(nextClipped);
+      if (!nextClipped) setOpen(false);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [text]);
+
+  if (!text) {
+    return (
+      <span className="min-w-0 flex-1 truncate text-muted-foreground text-xs">
+        {detail}
+      </span>
+    );
+  }
+
+  return (
+    <Tooltip
+      open={clipped && open}
+      onOpenChange={(next) => setOpen(clipped && next)}
+    >
+      <TooltipTrigger asChild>
+        <span
+          ref={ref}
+          className="min-w-0 flex-1 truncate text-muted-foreground text-xs"
+        >
+          {text}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{text}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 function StatusRow({
   ok,
+  okIcon,
   label,
   detail,
   children,
 }: {
   ok: boolean;
+  okIcon?: React.ReactNode;
   label: string;
   detail: React.ReactNode;
   children?: React.ReactNode;
@@ -980,12 +1009,14 @@ function StatusRow({
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center",
+        "flex min-h-6 min-w-0 items-center",
         children ? "gap-1.5 [&>svg]:mr-1" : "gap-2.5",
       )}
     >
       {ok ? (
-        <CheckCircle2Icon className="size-3.5 shrink-0 text-foreground" />
+        (okIcon ?? (
+          <CheckCircle2Icon className="size-3.5 shrink-0 text-foreground" />
+        ))
       ) : (
         <CircleIcon className="size-3.5 shrink-0 text-muted-foreground/40" />
       )}
@@ -997,9 +1028,7 @@ function StatusRow({
       >
         {label}
       </span>
-      <span className="min-w-0 flex-1 truncate text-muted-foreground text-xs">
-        {detail}
-      </span>
+      <StatusRowDetail detail={detail} />
       {children}
     </div>
   );

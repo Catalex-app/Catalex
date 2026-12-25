@@ -1,4 +1,5 @@
 import { useCallback, useRef, type Ref } from "react";
+import { scrubVisualCloneIds } from "@/lib/visual-clone";
 
 /** Let custom popups unmount immediately; only an inert visual fades out. */
 export function usePopupExit(forwardedRef?: Ref<HTMLDivElement>) {
@@ -22,12 +23,7 @@ export function usePopupExit(forwardedRef?: Ref<HTMLDivElement>) {
         visual.inert = true;
         visual.setAttribute("aria-hidden", "true");
         visual.setAttribute("data-popup-exit", "");
-        for (const element of [visual, ...visual.querySelectorAll("*")]) {
-          element.removeAttribute("id");
-          element.removeAttribute("role");
-          element.removeAttribute("aria-describedby");
-          element.removeAttribute("data-slot");
-        }
+        scrubVisualCloneIds(visual, ["role", "aria-describedby", "data-slot"]);
         Object.assign(visual.style, {
           position: "fixed",
           left: `${rect.left}px`,

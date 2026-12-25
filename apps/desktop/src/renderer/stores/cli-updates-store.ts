@@ -1,23 +1,18 @@
+import { PROVIDER_SETUP_STORES } from "./provider-stores";
 import { toast } from "sonner";
-import { HARNESSES } from "@/lib/agent-harness";
+import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
 import { invoke } from "@/lib/desktop/core";
 import {
   createPanelStore,
   getPanelWindowSession,
 } from "@/lib/panel-window-runtime";
-import { useClaudeSetupStore } from "./claude-setup-store";
-import { useCodexSetupStore } from "./codex-setup-store";
-import { usePiSetupStore } from "./pi-setup-store";
 import { compareStamps, nextStamp, type SyncStamp } from "./provider-sync";
 import { useSettingsStore } from "./settings-store";
 
-const setups = {
-  claude: useClaudeSetupStore,
-  codex: useCodexSetupStore,
-  pi: usePiSetupStore,
-};
-export type CliProvider = keyof typeof setups;
-const providers = Object.keys(setups) as CliProvider[];
+export const CLI_PROVIDERS = PROVIDER_ORDER.filter(
+  (provider) => provider !== "antigravity",
+);
+export type CliProvider = (typeof CLI_PROVIDERS)[number];
 
 interface CliInfo {
   installedVersion: string | null;
@@ -129,8 +124,9 @@ export const useCliUpdatesStore = create<UpdatesStore>((_set, get) => ({
     const inputs: Partial<
       Record<CliProvider, { version: string; binaryPath: string | null }>
     > = {};
-    for (const provider of providers) {
-      const { status, version, binaryPath } = setups[provider].getState();
+    for (const provider of CLI_PROVIDERS) {
+      const { status, version, binaryPath } =
+        PROVIDER_SETUP_STORES[provider].getState();
       if (enabled[provider] && status === "ready" && version?.trim()) {
         inputs[provider] = { version, binaryPath };
       }
@@ -142,10 +138,10 @@ export const useCliUpdatesStore = create<UpdatesStore>((_set, get) => ({
         "check_cli_updates",
         { providers: inputs, force },
       );
-      for (const provider of providers) {
+      for (const provider of CLI_PROVIDERS) {
         const input = inputs[provider];
         const result = results[provider];
-        const current = setups[provider].getState();
+        const current = PROVIDER_SETUP_STORES[provider].getState();
         if (
           !input ||
           !result ||
@@ -160,7 +156,7 @@ export const useCliUpdatesStore = create<UpdatesStore>((_set, get) => ({
     }
   },
   updateProvider: async (provider) => {
-    const setup = setups[provider];
+    const setup = PROVIDER_SETUP_STORES[provider];
     const { binaryPath, status } = setup.getState();
     if (status !== "ready" || get()[provider].updating) return;
     publish(provider, { updating: true, updateError: null });
@@ -168,7 +164,9 @@ export const useCliUpdatesStore = create<UpdatesStore>((_set, get) => ({
       await invoke("update_cli_provider", { provider, binaryPath });
       await setup.getState().checkStatus();
       if (provider === "codex") {
-        await useCodexSetupStore.getState().refreshModels({ force: true });
+        await PROVIDER_SETUP_STORES.codex
+          .getState()
+          .refreshModels({ force: true });
       }
       await get().checkUpdates({ force: false });
       const version = cliVersion(setup.getState().version);
@@ -190,7 +188,7 @@ export function useAvailableCliUpdate(provider: CliProvider | "antigravity") {
     provider === "antigravity" ? null : s[provider],
   );
   if (provider === "antigravity" || !info?.updateAvailable) return null;
-  const current = setups[provider].getState();
+  const current = PROVIDER_SETUP_STORES[provider].getState();
   return current.status === "ready" &&
     current.binaryPath === info.binaryPath &&
     current.version?.trim() === info.installedVersion

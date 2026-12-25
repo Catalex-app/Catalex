@@ -25,6 +25,7 @@ for (const paused of [false, true]) {
       const idle = {
         ...original,
         id: "archive-fixture",
+        provider: "antigravity",
         title: "Completed experiment",
         agentWorkspace: paused ? original.agentWorkspace : null,
         isStreaming: false,
@@ -49,6 +50,9 @@ for (const paused of [false, true]) {
       '[data-chat-drawer-panel] [data-chat-tab="archive-fixture"]',
     );
     await expect(tab).toBeVisible();
+    const icon = tab.locator('[data-provider-icon="antigravity"]');
+    if (paused) await expect(icon).toHaveCount(0);
+    else await expect(icon).toBeVisible();
     for (const patch of [
       { isStreaming: true },
       { isSettling: true },
@@ -67,6 +71,7 @@ for (const paused of [false, true]) {
             ),
         });
       }, patch);
+      if (patch.isStreaming) await expect(icon).toHaveCount(0);
       await tab.click({ button: "right" });
       await expect(
         page.getByRole("menuitem", { name: "Archive chat", exact: true }),

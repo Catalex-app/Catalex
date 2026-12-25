@@ -12,6 +12,8 @@ import {
 import { useChatMessageSearch } from "./use-chat-message-search";
 import { useLibraryPromptsExpanded } from "@/hooks/use-library-prompts-expanded";
 import { RoundElapsedTime } from "./round-elapsed-time";
+import { ProviderIcon } from "@/components/ui/provider-icon";
+import { isChatProvider } from "../../../chat-provider";
 import { Separator } from "@/components/ui/separator";
 import { chatModelSectionLabels } from "@/lib/chat-model-sections";
 import { groupAntigravityModels } from "@/lib/antigravity-models";
@@ -986,8 +988,17 @@ const ChatMessagesForTab: FC<ChatMessagesProps> = ({
                 className="mt-2 mb-4 flex items-center gap-3 text-muted-foreground text-xs"
               >
                 <Separator className="min-w-4 flex-1 data-[orientation=horizontal]:w-auto" />
-                <span className="min-w-0 truncate" title={sectionLabel}>
-                  {sectionLabel}
+                <span
+                  className="inline-flex min-w-0 items-center gap-1.5"
+                  title={sectionLabel}
+                >
+                  {isChatProvider(message.provider) && (
+                    <ProviderIcon
+                      provider={message.provider}
+                      className="size-3 shrink-0 opacity-85"
+                    />
+                  )}
+                  <span className="truncate">{sectionLabel}</span>
                 </span>
                 <Separator className="min-w-4 flex-1 data-[orientation=horizontal]:w-auto" />
               </div>

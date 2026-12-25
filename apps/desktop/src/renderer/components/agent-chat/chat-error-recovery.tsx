@@ -1,5 +1,5 @@
-import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
-import { usePiSetupStore } from "@/stores/pi-setup-store";
+import { useStore } from "zustand";
+import { PROVIDER_SETUP_STORES } from "@/stores/provider-stores";
 import { useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { ChatErrorPanel, type ChatErrorAction } from "./chat-error-panel";
@@ -7,8 +7,6 @@ import {
   useAgentChatStore,
   type ChatProvider,
 } from "@/stores/agent-chat-store";
-import { useClaudeSetupStore } from "@/stores/claude-setup-store";
-import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { formatCompileError } from "@/lib/latex-compiler";
 import { invoke } from "@/lib/desktop/core";
 
@@ -31,26 +29,8 @@ export function ChatErrorRecovery({
     const tab = s.tabs.find((tab) => tab.id === tabId);
     return !!tab?.isSettling || tab?.turnPhase === "starting";
   });
-  const setup =
-    provider === "antigravity"
-      ? useAntigravitySetupStore
-      : provider === "pi"
-        ? usePiSetupStore
-        : provider === "claude"
-          ? useClaudeSetupStore
-          : useCodexSetupStore;
-  const claudeStatus = useClaudeSetupStore((s) => s.status);
-  const codexStatus = useCodexSetupStore((s) => s.status);
-  const piStatus = usePiSetupStore((s) => s.status);
-  const antigravityStatus = useAntigravitySetupStore((s) => s.status);
-  const setupStatus =
-    provider === "antigravity"
-      ? antigravityStatus
-      : provider === "pi"
-        ? piStatus
-        : provider === "claude"
-          ? claudeStatus
-          : codexStatus;
+  const setup = PROVIDER_SETUP_STORES[provider];
+  const setupStatus = useStore(setup, (state) => state.status);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const inFlight = useRef(false);
@@ -107,8 +87,8 @@ export function ChatErrorRecovery({
     // A fresh, tool-free request must succeed before dismissing this error.
     await invoke("verify_claude_model", { modelId });
     if (!current()) return;
-    await useClaudeSetupStore.getState().checkStatus();
-    const status = useClaudeSetupStore.getState();
+    await PROVIDER_SETUP_STORES.claude.getState().checkStatus();
+    const status = PROVIDER_SETUP_STORES.claude.getState();
     if (status.status !== "ready" || status.modelsStatus !== "ready") {
       throw new Error(
         status.error ??

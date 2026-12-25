@@ -29,10 +29,9 @@ import {
 } from "@/lib/antigravity-models";
 import { formatCodexModelName, codexEffortLabel } from "@/lib/codex-models";
 import { piModelLabel } from "@/lib/pi-models";
-import { useClaudeSetupStore } from "@/stores/claude-setup-store";
-import { useCodexSetupStore } from "@/stores/codex-setup-store";
-import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
-import { usePiSetupStore } from "@/stores/pi-setup-store";
+import { useStore } from "zustand";
+import { HARNESSES } from "@/lib/agent-harness";
+import { PROVIDER_SETUP_STORES } from "@/stores/provider-stores";
 
 type ChatReadinessTitle = {
   label: string;
@@ -95,23 +94,12 @@ export function ChatWorkspacePane({
   const provider = lastExchange?.provider;
   const selectedProvider = useAgentChatStore((s) => s.selectedProvider);
   // Read existing setup state only. Rendering this label never starts a check.
-  const claudeStatus = useClaudeSetupStore((s) =>
-    !provider && selectedProvider === "claude" ? s.status : undefined,
+  const authorStatus = useStore(PROVIDER_SETUP_STORES[selectedProvider], (s) =>
+    provider ? undefined : s.status,
   );
-  const codexStatus = useCodexSetupStore((s) =>
-    !provider && selectedProvider === "codex" ? s.status : undefined,
-  );
-  const piStatus = usePiSetupStore((s) =>
-    !provider && selectedProvider === "pi" ? s.status : undefined,
-  );
-  const antigravityStatus = useAntigravitySetupStore((s) =>
-    !provider && selectedProvider === "antigravity" ? s.status : undefined,
-  );
-  const antigravityModels = useAntigravitySetupStore((s) =>
+  const antigravityModels = useStore(PROVIDER_SETUP_STORES.antigravity, (s) =>
     provider === "antigravity" ? s.models : undefined,
   );
-  const authorStatus =
-    claudeStatus ?? codexStatus ?? piStatus ?? antigravityStatus;
   const authorReadinessLabel =
     authorStatus === "checking"
       ? "Checking agent…"
@@ -161,13 +149,7 @@ export function ChatWorkspacePane({
   const title = provider ? (
     <span className="flex min-w-0 items-baseline gap-2">
       <span data-chat-last-provider="" className="shrink-0">
-        {provider === "claude"
-          ? "Claude"
-          : provider === "codex"
-            ? "Codex"
-            : provider === "antigravity"
-              ? "Antigravity"
-              : "Pi"}
+        {HARNESSES[provider].shortLabel}
       </span>
       {details && (
         <span

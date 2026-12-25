@@ -1,3 +1,5 @@
+import { ProviderIcon } from "@/components/ui/provider-icon";
+import { HARNESSES, normalizeProvider } from "@/lib/agent-harness";
 import { SIDEBAR_CONFIRM_SHIFT as SESSION_CONFIRM_SHIFT } from "../workspace/sidebar-row-confirmation";
 import type { SharedSessionInfo } from "./session-selector";
 import { toast } from "sonner";
@@ -34,7 +36,6 @@ import {
   CheckIcon,
   ChevronDownIcon,
   Loader2Icon,
-  MessagesSquareIcon,
   PlusIcon,
   RefreshCwIcon,
   Undo2Icon,
@@ -43,7 +44,6 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   useAgentChatStore,
-  type ChatProvider,
   type ClaudeModelId,
   type CodexModelId,
 } from "@/stores/agent-chat-store";
@@ -73,12 +73,6 @@ function formatRelativeTime(unixSeconds: number): string {
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function normalizeChatProvider(raw: string | undefined): ChatProvider {
-  return raw === "pi" || raw === "codex" || raw === "antigravity"
-    ? raw
-    : "claude";
-}
-
 function normalizeClaudeModel(
   raw: string | undefined | null,
 ): ClaudeModelId | null {
@@ -98,16 +92,6 @@ function normalizeCodexModel(
   if (raw === "default") return "gpt-5.4";
   if (raw === "gpt-5.2-codex") return "gpt-5.2";
   return raw.trim() || null;
-}
-
-function providerBubbleColor(provider: ChatProvider): string {
-  return provider === "antigravity"
-    ? "text-violet-500"
-    : provider === "pi"
-      ? "text-emerald-500"
-      : provider === "codex"
-        ? "text-blue-500"
-        : "text-amber-500";
 }
 
 export function SessionListPanel({
@@ -233,7 +217,7 @@ export function SessionListPanel({
 
       setIsResolvingSession(true);
       try {
-        const sessionProvider = normalizeChatProvider(session.last_provider);
+        const sessionProvider = normalizeProvider(session.last_provider);
         const sessionClaudeModel = normalizeClaudeModel(
           session.last_claude_model,
         );
@@ -444,7 +428,7 @@ export function SessionListPanel({
             ) : (
               <div>
                 {activeSessions.map((session) => {
-                  const provider = normalizeChatProvider(session.last_provider);
+                  const provider = normalizeProvider(session.last_provider);
                   const liveTab = tabs.find(
                     (tab) => tab.sharedSessionId === session.shared_session_id,
                   );
@@ -457,19 +441,17 @@ export function SessionListPanel({
                       {status ? (
                         <SessionStatusIndicator
                           status={status}
-                          workingClassName={providerBubbleColor(
-                            liveTab?.provider ?? provider,
-                          )}
+                          workingClassName={
+                            HARNESSES[liveTab?.provider ?? provider]
+                              .accentTextClass
+                          }
                         />
                       ) : (
-                        <MessagesSquareIcon
-                          className={cn(
-                            "shrink-0",
-                            variant === "indented"
-                              ? "size-4 text-muted-foreground"
-                              : cn("size-3.5", providerBubbleColor(provider)),
-                          )}
-                          aria-hidden="true"
+                        <ProviderIcon
+                          provider={provider}
+                          className={
+                            variant === "indented" ? "size-4" : undefined
+                          }
                         />
                       )}
                       <span
@@ -575,7 +557,7 @@ export function SessionListPanel({
                     {showArchived ? (
                       <div className="mt-1">
                         {archivedSessions.map((session) => {
-                          const provider = normalizeChatProvider(
+                          const provider = normalizeProvider(
                             session.last_provider,
                           );
                           const liveTab = tabs.find(
@@ -608,17 +590,19 @@ export function SessionListPanel({
                                 {status ? (
                                   <SessionStatusIndicator
                                     status={status}
-                                    workingClassName={providerBubbleColor(
-                                      liveTab?.provider ?? provider,
-                                    )}
+                                    workingClassName={
+                                      HARNESSES[liveTab?.provider ?? provider]
+                                        .accentTextClass
+                                    }
                                   />
                                 ) : (
-                                  <MessagesSquareIcon
-                                    className={cn(
-                                      "size-3.5 shrink-0",
-                                      providerBubbleColor(provider),
-                                    )}
-                                    aria-hidden="true"
+                                  <ProviderIcon
+                                    provider={provider}
+                                    className={
+                                      variant === "indented"
+                                        ? "size-4"
+                                        : undefined
+                                    }
                                   />
                                 )}
                                 <span className="min-w-0 flex-1 truncate text-foreground text-sm">

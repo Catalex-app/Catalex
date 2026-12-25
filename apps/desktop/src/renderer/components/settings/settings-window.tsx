@@ -1,3 +1,5 @@
+import { isChatProvider } from "../../../chat-provider";
+import { ProviderIcon } from "@/components/ui/provider-icon";
 import { UpdateButton } from "@/components/update-button";
 import { Toaster } from "@/components/ui/sonner";
 import type { ProjectRole } from "../../../project-role";
@@ -10,6 +12,7 @@ import {
   useAvailableCliUpdate,
   useCliUpdatesStore,
   type CliProvider,
+  CLI_PROVIDERS,
 } from "@/stores/cli-updates-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import { usePiPathSettings } from "@/hooks/use-pi-path-settings";
@@ -209,7 +212,8 @@ import {
   findClaudeModel,
 } from "@/lib/claude-models";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
-import { useCodexSetupStore } from "@/stores/codex-setup-store";
+import { PROVIDER_SETUP_STORES } from "@/stores/provider-stores";
+import { useStore } from "zustand";
 
 type SettingsSection =
   | "appearance"
@@ -925,10 +929,7 @@ export function SettingsWindow() {
     const provider = new URLSearchParams(window.location.search).get(
       "provider",
     );
-    return provider === "claude" ||
-      provider === "codex" ||
-      provider === "pi" ||
-      provider === "antigravity"
+    return isChatProvider(provider)
       ? provider
       : useSettingsStore.getState().defaultAgent;
   });
@@ -960,13 +961,7 @@ export function SettingsWindow() {
         setSearchQuery("");
         setPendingScrollRowId(null);
       }
-      if (
-        payload === "agent" ||
-        payload === "claude" ||
-        payload === "codex" ||
-        payload === "pi" ||
-        payload === "antigravity"
-      ) {
+      if (payload === "agent" || isChatProvider(payload)) {
         if (payload !== "agent") setAgentProvider(payload);
         setActiveSection("agent");
         setSearchQuery("");
@@ -1071,7 +1066,6 @@ export function SettingsWindow() {
   const discoveredClaudeModels = useClaudeModels();
   const claudeModelsStatus = useClaudeSetupStore((s) => s.modelsStatus);
   const claudeModelsError = useClaudeSetupStore((s) => s.modelsError);
-  const checkClaudeStatus = useClaudeSetupStore((s) => s.checkStatus);
   const refreshClaudeModels = useClaudeSetupStore((s) => s.refreshModels);
   const defaultClaudeModelInfo = findClaudeModel(
     discoveredClaudeModels,
@@ -1122,7 +1116,6 @@ export function SettingsWindow() {
     setDefaultClaudeEffortLevel,
   ]);
   const discoveredCodexModels = useCodexModels();
-  const checkCodexStatus = useCodexSetupStore((s) => s.checkStatus);
   const codexModelOptions = useMemo(() => {
     if (discoveredCodexModels.length === 0) {
       return FALLBACK_CODEX_MODEL_OPTIONS;
@@ -1320,33 +1313,15 @@ export function SettingsWindow() {
   const contentScrollRef = useRef<HTMLDivElement>(null);
   const normalizedSearchQuery = searchQuery.trim().toLowerCase();
   useEffect(() => {
-    void Promise.allSettled([
-      usePiSetupStore.getState().checkStatus(),
-      checkCodexStatus(),
-      checkClaudeStatus(),
-    ]).then(() => useCliUpdatesStore.getState().checkUpdates({ force: false }));
-  }, [checkCodexStatus, checkClaudeStatus]);
+    void Promise.allSettled(
+      CLI_PROVIDERS.map((provider) =>
+        PROVIDER_SETUP_STORES[provider].getState().checkStatus(),
+      ),
+    ).then(() => useCliUpdatesStore.getState().checkUpdates({ force: false }));
+  }, []);
 
-  const claudeStatus = useClaudeSetupStore((s) => s.status);
-  const claudeVersion = useClaudeSetupStore((s) => s.version);
-  const codexStatus = useCodexSetupStore((s) => s.status);
-  const codexVersion = useCodexSetupStore((s) => s.version);
   const cli = agentProvider === "antigravity" ? null : agentProvider;
-  const setup =
-    cli &&
-    {
-      claude: {
-        status: claudeStatus,
-        version: claudeVersion,
-        checkStatus: checkClaudeStatus,
-      },
-      codex: {
-        status: codexStatus,
-        version: codexVersion,
-        checkStatus: checkCodexStatus,
-      },
-      pi,
-    }[cli];
+  const setup = useStore(PROVIDER_SETUP_STORES[agentProvider]);
   const update = useAvailableCliUpdate(agentProvider);
   const [checkingCli, setCheckingCli] = useState<CliProvider | null>(null);
   const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
@@ -1360,7 +1335,7 @@ export function SettingsWindow() {
       setCopiedCommand(update.updateCommand);
   };
   const checkCli = async () => {
-    if (!setup || !cli) return;
+    if (!cli) return;
     setCheckingCli(cli);
     try {
       await setup.checkStatus();
@@ -1369,10 +1344,9 @@ export function SettingsWindow() {
       setCheckingCli(null);
     }
   };
-  const verifying = setup?.status === "checking";
+  const verifying = setup.status === "checking";
   const cliBusy = verifying || checkingCli === cli;
   const cliRow = cli &&
-    setup &&
     (cli === "pi" || setup.status === "ready" || checkingCli === cli) && (
       <>
         <SettingsRow title={cli === "pi" ? "Verification" : "CLI"}>
@@ -2808,9 +2782,10 @@ export function SettingsWindow() {
                               options={PROVIDER_ORDER.map((provider) => ({
                                 value: provider,
                                 label: (
-                                  <>
-                                    <span>
-                                      {getOptionLabel(AGENT_OPTIONS, provider)}
+                                  <span className="inline-flex items-center max-md:text-[11px]">
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <ProviderIcon provider={provider} />
+                                      <span>{HARNESSES[provider].label}</span>
                                     </span>
                                     <span
                                       aria-hidden={enabledProviders[provider]}
@@ -2818,14 +2793,14 @@ export function SettingsWindow() {
                                         "inline-flex shrink-0 overflow-hidden transition-[width,opacity] duration-[180ms] ease-out motion-reduce:transition-none",
                                         enabledProviders[provider]
                                           ? "w-0 opacity-0"
-                                          : "w-7 opacity-100",
+                                          : "w-6 opacity-100",
                                       )}
                                     >
-                                      <span className="ml-1.5 shrink-0 rounded bg-muted px-1 py-0.5 font-medium text-[9px] text-muted-foreground leading-none">
+                                      <span className="ml-1 shrink-0 rounded bg-muted px-1 py-0.5 font-medium text-[9px] text-muted-foreground leading-none">
                                         Off
                                       </span>
                                     </span>
-                                  </>
+                                  </span>
                                 ),
                               }))}
                             />

@@ -1226,9 +1226,19 @@ test("the composer overlaps permission icons at both widths and lists Pi last", 
     });
   });
   await pane.getByRole("button", { name: /Model settings/ }).click();
-  await expect(
-    page
-      .getByRole("group", { name: "Provider", exact: true })
-      .getByRole("button"),
-  ).toHaveText(["Codex", "Claude", "Antigravity", "Pi"]);
+  const providers = page
+    .getByRole("group", { name: "Provider", exact: true })
+    .getByRole("button");
+  await expect(providers).toHaveText(["", "", "", ""]);
+  for (const [index, label] of [
+    "Codex",
+    "Claude Code",
+    "Antigravity",
+    "Pi",
+  ].entries()) {
+    await expect(providers.nth(index)).toHaveAccessibleName(label);
+    await expect(
+      providers.nth(index).locator("svg[data-provider-icon]"),
+    ).toBeVisible();
+  }
 });

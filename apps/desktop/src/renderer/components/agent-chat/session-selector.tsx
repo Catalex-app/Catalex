@@ -1,3 +1,5 @@
+import { ProviderIcon } from "@/components/ui/provider-icon";
+import { HARNESSES, normalizeProvider } from "@/lib/agent-harness";
 import {
   ContextMenu,
   ContextMenuTrigger,
@@ -41,7 +43,6 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   useAgentChatStore,
-  type ChatProvider,
   type ClaudeModelId,
   type CodexModelId,
 } from "@/stores/agent-chat-store";
@@ -89,12 +90,6 @@ function formatRelativeTime(unixSeconds: number): string {
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function normalizeChatProvider(raw: string | undefined): ChatProvider {
-  return raw === "pi" || raw === "codex" || raw === "antigravity"
-    ? raw
-    : "claude";
-}
-
 function normalizeClaudeModel(
   raw: string | undefined | null,
 ): ClaudeModelId | null {
@@ -114,29 +109,6 @@ function normalizeCodexModel(
   if (raw === "default") return "gpt-5.4";
   if (raw === "gpt-5.2-codex") return "gpt-5.2";
   return raw.trim() || null;
-}
-
-function providerLabel(provider: ChatProvider): {
-  label: string;
-  className: string;
-} {
-  if (provider === "antigravity")
-    return {
-      label: "Antigravity",
-      className: "text-violet-700 dark:text-violet-300",
-    };
-  if (provider === "pi")
-    return { label: "Pi", className: "text-emerald-700 dark:text-emerald-300" };
-  if (provider === "codex") {
-    return {
-      label: "Codex",
-      className: "text-blue-700 dark:text-blue-300",
-    };
-  }
-  return {
-    label: "Claude",
-    className: "text-amber-700 dark:text-amber-300",
-  };
 }
 
 export function SessionSelector({
@@ -256,7 +228,7 @@ export function SessionSelector({
 
       setIsResolvingSession(true);
       try {
-        const sessionProvider = normalizeChatProvider(session.last_provider);
+        const sessionProvider = normalizeProvider(session.last_provider);
         const sessionClaudeModel = normalizeClaudeModel(
           session.last_claude_model,
         );
@@ -455,8 +427,8 @@ export function SessionSelector({
           ) : (
             <>
               {activeSessions.map((session) => {
-                const provider = normalizeChatProvider(session.last_provider);
-                const providerMeta = providerLabel(provider);
+                const provider = normalizeProvider(session.last_provider);
+                const providerMeta = HARNESSES[provider];
                 const status = getStatus(
                   tabs.find(
                     (tab) => tab.sharedSessionId === session.shared_session_id,
@@ -484,8 +456,12 @@ export function SessionSelector({
                               {session.title}
                             </span>
                             <div className="mt-1 flex items-center gap-1.5 text-muted-foreground text-xs">
-                              <span className={providerMeta.className}>
-                                {providerMeta.label}
+                              <ProviderIcon
+                                provider={provider}
+                                className="size-3"
+                              />
+                              <span className={providerMeta.badgeTextClass}>
+                                {providerMeta.shortLabel}
                               </span>
                               <span aria-hidden="true">·</span>
                               <span>
@@ -496,7 +472,7 @@ export function SessionSelector({
                           <span className="flex size-3.5 shrink-0 items-center justify-center">
                             <SessionStatusIndicator
                               status={status}
-                              workingClassName="text-foreground"
+                              workingClassName={providerMeta.accentTextClass}
                             />
                           </span>
                         </div>
@@ -548,10 +524,10 @@ export function SessionSelector({
                   </button>
                   {showArchived
                     ? archivedSessions.map((session) => {
-                        const provider = normalizeChatProvider(
+                        const provider = normalizeProvider(
                           session.last_provider,
                         );
-                        const providerMeta = providerLabel(provider);
+                        const providerMeta = HARNESSES[provider];
                         const isRestoreConfirmOpen =
                           archiveChoice?.sharedSessionId ===
                             session.shared_session_id &&
@@ -590,8 +566,12 @@ export function SessionSelector({
                                   {session.title}
                                 </span>
                                 <div className="mt-1 flex items-center gap-1.5 text-muted-foreground text-xs">
-                                  <span className={providerMeta.className}>
-                                    {providerMeta.label}
+                                  <ProviderIcon
+                                    provider={provider}
+                                    className="size-3"
+                                  />
+                                  <span className={providerMeta.badgeTextClass}>
+                                    {providerMeta.shortLabel}
                                   </span>
                                   <span aria-hidden="true">·</span>
                                   <span>
@@ -602,7 +582,9 @@ export function SessionSelector({
                               <span className="flex size-3.5 shrink-0 items-center justify-center">
                                 <SessionStatusIndicator
                                   status={status}
-                                  workingClassName="text-foreground"
+                                  workingClassName={
+                                    providerMeta.accentTextClass
+                                  }
                                 />
                               </span>
                             </div>

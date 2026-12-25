@@ -360,6 +360,32 @@ describe("latest exchange details", () => {
       effort: undefined,
     });
   });
+
+  it("ignores unknown persisted provider values and falls back cleanly", () => {
+    const tab = {
+      ...useAgentChatStore.getState().tabs[0],
+      provider: "codex" as const,
+      history: undefined,
+      messages: [
+        {
+          type: "user",
+          provider: "claude",
+          model: "sonnet",
+          reasoningEffort: "high",
+        },
+        {
+          type: "user",
+          provider: "unknown-provider" as AgentStreamMessage["provider"],
+          model: "mystery",
+        },
+      ] as AgentStreamMessage[],
+    };
+    expect(lastCommunicationDetails(tab)).toEqual({
+      provider: "claude",
+      model: "sonnet",
+      effort: "high",
+    });
+  });
 });
 
 describe("Settings defaults in open chats", () => {

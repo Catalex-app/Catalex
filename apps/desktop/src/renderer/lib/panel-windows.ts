@@ -1,3 +1,4 @@
+import { PROVIDER_SETUP_STORES } from "@/stores/provider-stores";
 import { useZoteroStore } from "@/stores/zotero-store";
 import { LARGE_FILE_THRESHOLD } from "./project-files";
 import { agentProjectRoot } from "./agent-runtime-project";
@@ -12,10 +13,6 @@ import { useAgentQuestionStore } from "@/stores/agent-question-store";
 import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 import { useProposedChangesStore } from "@/stores/proposed-changes-store";
 import { usePausedReviewStore } from "@/stores/paused-review-store";
-import { useClaudeSetupStore } from "@/stores/claude-setup-store";
-import { useCodexSetupStore } from "@/stores/codex-setup-store";
-import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
-import { usePiSetupStore } from "@/stores/pi-setup-store";
 import {
   useDocumentStore,
   getPdfBytes,
@@ -93,10 +90,7 @@ export function openPanelWindow(
       reviews: useAgentReviewQueueStore,
       proposals: useProposedChangesStore,
       paused: usePausedReviewStore,
-      claude: useClaudeSetupStore,
-      codex: useCodexSetupStore,
-      antigravity: useAntigravitySetupStore,
-      pi: usePiSetupStore,
+      ...PROVIDER_SETUP_STORES,
     },
     pdf: getPdfBytes,
     compilation: getPublishedCompilation,
@@ -231,10 +225,7 @@ export function openReviewerPanelWindow(
       document: useDocumentStore,
       stores: {
         settings: useSettingsStore,
-        claude: useClaudeSetupStore,
-        codex: useCodexSetupStore,
-        antigravity: useAntigravitySetupStore,
-        pi: usePiSetupStore,
+        ...PROVIDER_SETUP_STORES,
       },
       pdf: getPdfBytes,
       compilation: getPublishedCompilation,
