@@ -286,6 +286,7 @@ mod tests {
             data_dir: temp.path().join("data"),
             cache_dir: temp.path().join("cache"),
             resource_dir: temp.path().join("resources"),
+            cli_updates: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
             pi: Default::default(),

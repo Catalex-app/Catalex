@@ -38,6 +38,7 @@ interface ClaudeSetupState {
   isLoggingIn: boolean;
   error: string | null;
   version: string | null;
+  binaryPath: string | null;
   accountEmail: string | null;
   models: ClaudeModelInfo[];
   modelsStatus: "idle" | "loading" | "ready" | "error";
@@ -126,6 +127,7 @@ function discoverModels(): Promise<ClaudeModelInfo[]> {
 
 const emptySetup = {
   version: null,
+  binaryPath: null,
   accountEmail: null,
   error: null,
   models: [],
@@ -174,6 +176,7 @@ export const useClaudeSetupStore = create<ClaudeSetupState>((set, get) => ({
             ...emptySetup,
             status: "not-authenticated",
             version: result.version,
+            binaryPath: result.binary_path ?? null,
           },
           token,
         );
@@ -186,6 +189,7 @@ export const useClaudeSetupStore = create<ClaudeSetupState>((set, get) => ({
             error: null,
             status: "ready",
             version: result.version,
+            binaryPath: result.binary_path ?? null,
             accountEmail: result.account_email,
           },
           token,

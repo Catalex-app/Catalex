@@ -44,6 +44,7 @@ interface CodexSetupState {
   isLoggingIn: boolean;
   error: string | null;
   version: string | null;
+  binaryPath: string | null;
   accountLabel: string | null;
   models: CodexModelInfo[];
   modelsStatus: "idle" | "loading" | "ready" | "error";
@@ -98,6 +99,7 @@ function advanceSteps(steps: StepInfo[], targetId: string): StepInfo[] {
 
 const emptySetup = {
   version: null,
+  binaryPath: null,
   accountLabel: null,
   error: null,
   models: [],
@@ -134,6 +136,7 @@ export const useCodexSetupStore = create<CodexSetupState>((set, get) => ({
             ...emptySetup,
             status: "not-authenticated",
             version: result.version,
+            binaryPath: result.binary_path ?? null,
             accountLabel: result.account_label,
           },
           token,
@@ -146,6 +149,7 @@ export const useCodexSetupStore = create<CodexSetupState>((set, get) => ({
             error: null,
             status: "ready",
             version: result.version,
+            binaryPath: result.binary_path ?? null,
             accountLabel: result.account_label,
           },
           token,

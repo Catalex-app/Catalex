@@ -4,6 +4,13 @@ import type { ProjectRole } from "../../../project-role";
 import { PromptLibrarySettings } from "./prompt-library-settings";
 import { ShortcutKeys } from "@/components/ui/kbd";
 import { useUpdater } from "@/hooks/use-updater";
+import {
+  cliVersion,
+  copyUpdateCommand,
+  useAvailableCliUpdate,
+  useCliUpdatesStore,
+  type CliProvider,
+} from "@/stores/cli-updates-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import { usePiPathSettings } from "@/hooks/use-pi-path-settings";
 import {
@@ -109,6 +116,7 @@ import {
   MinusIcon,
   PlusIcon,
   RefreshCwIcon,
+  LoaderCircleIcon,
   RotateCcwIcon,
   SearchIcon,
   XIcon,
@@ -1312,10 +1320,153 @@ export function SettingsWindow() {
   const contentScrollRef = useRef<HTMLDivElement>(null);
   const normalizedSearchQuery = searchQuery.trim().toLowerCase();
   useEffect(() => {
-    void usePiSetupStore.getState().checkStatus();
-    checkCodexStatus().catch(() => {});
-    checkClaudeStatus().catch(() => {});
+    void Promise.allSettled([
+      usePiSetupStore.getState().checkStatus(),
+      checkCodexStatus(),
+      checkClaudeStatus(),
+    ]).then(() => useCliUpdatesStore.getState().checkUpdates({ force: false }));
   }, [checkCodexStatus, checkClaudeStatus]);
+
+  const claudeStatus = useClaudeSetupStore((s) => s.status);
+  const claudeVersion = useClaudeSetupStore((s) => s.version);
+  const codexStatus = useCodexSetupStore((s) => s.status);
+  const codexVersion = useCodexSetupStore((s) => s.version);
+  const cli = agentProvider === "antigravity" ? null : agentProvider;
+  const setup =
+    cli &&
+    {
+      claude: {
+        status: claudeStatus,
+        version: claudeVersion,
+        checkStatus: checkClaudeStatus,
+      },
+      codex: {
+        status: codexStatus,
+        version: codexVersion,
+        checkStatus: checkCodexStatus,
+      },
+      pi,
+    }[cli];
+  const update = useAvailableCliUpdate(agentProvider);
+  const [checkingCli, setCheckingCli] = useState<CliProvider | null>(null);
+  const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
+  useEffect(() => {
+    if (!copiedCommand) return;
+    const timer = window.setTimeout(() => setCopiedCommand(null), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copiedCommand]);
+  const copyCommand = async () => {
+    if (update && (await copyUpdateCommand(update.updateCommand)))
+      setCopiedCommand(update.updateCommand);
+  };
+  const checkCli = async () => {
+    if (!setup || !cli) return;
+    setCheckingCli(cli);
+    try {
+      await setup.checkStatus();
+      await useCliUpdatesStore.getState().checkUpdates({ force: true });
+    } finally {
+      setCheckingCli(null);
+    }
+  };
+  const verifying = setup?.status === "checking";
+  const cliBusy = verifying || checkingCli === cli;
+  const cliRow = cli &&
+    setup &&
+    (cli === "pi" || setup.status === "ready" || checkingCli === cli) && (
+      <>
+        <SettingsRow title={cli === "pi" ? "Verification" : "CLI"}>
+          <span
+            role="status"
+            aria-label={
+              cli === "pi" ? "Pi verification" : `${HARNESSES[cli].label} CLI`
+            }
+          >
+            <SettingsStatus
+              tone={
+                verifying
+                  ? "busy"
+                  : setup.status !== "ready"
+                    ? "muted"
+                    : update
+                      ? "warning"
+                      : "good"
+              }
+            >
+              {verifying
+                ? "Verifying…"
+                : setup.status !== "ready"
+                  ? "Not verified"
+                  : update
+                    ? `${cliVersion(setup.version)} → ${cliVersion(update.latestVersion)}`
+                    : cli === "pi" && setup.version
+                      ? `Verified · ${cliVersion(setup.version)}`
+                      : cliVersion(setup.version) || "Ready"}
+            </SettingsStatus>
+          </span>
+          {update && (
+            <Hint content={update.updateCommand}>
+              <SettingsAction
+                disabled={update.updating || cliBusy}
+                onClick={() =>
+                  update.canUpdateInApp
+                    ? void useCliUpdatesStore.getState().updateProvider(cli)
+                    : void copyCommand()
+                }
+              >
+                {update.updating ? (
+                  <>
+                    <LoaderCircleIcon className="size-3 animate-spin" />
+                    Updating…
+                  </>
+                ) : update.canUpdateInApp ? (
+                  "Update"
+                ) : copiedCommand === update.updateCommand ? (
+                  "Copied"
+                ) : (
+                  "Copy command"
+                )}
+              </SettingsAction>
+            </Hint>
+          )}
+          <SettingsIconAction
+            aria-label={
+              cli === "pi" ? "Refresh Pi verification" : "Check for updates"
+            }
+            title="Check for updates"
+            disabled={
+              cliBusy ||
+              update?.updating ||
+              (cli === "pi" &&
+                (pi.modelsStatus === "loading" ||
+                  piBinaryPaths?.length === 0 ||
+                  piConfigDirectories?.length === 0))
+            }
+            onClick={() => void checkCli()}
+          >
+            <RefreshCwIcon
+              className={cn("size-3", cliBusy && "animate-spin")}
+            />
+          </SettingsIconAction>
+        </SettingsRow>
+        {update?.updateError && (
+          <SettingsNotice
+            tone="error"
+            action={
+              <SettingsUtility onClick={copyCommand}>
+                {copiedCommand === update.updateCommand
+                  ? "Copied"
+                  : "Copy command"}
+              </SettingsUtility>
+            }
+          >
+            <span className="wrap-anywhere" role="alert">
+              {update.updateError}
+            </span>
+          </SettingsNotice>
+        )}
+      </>
+    );
 
   useEffect(() => {
     let cancelled = false;
@@ -2725,6 +2876,7 @@ export function SettingsWindow() {
                                     : undefined
                                 }
                               />
+                              {agentProvider !== "pi" && cliRow}
                               {agentProvider === "claude" && (
                                 <>
                                   {claudeModelsStatus !== "ready" && (
@@ -2795,51 +2947,7 @@ export function SettingsWindow() {
                                       <SettingsDropdown {...field.dropdown} />
                                     </SettingsRow>
                                   ))}
-                                  <SettingsRow title="Verification">
-                                    <div className="flex items-center gap-2 text-muted-foreground text-xs">
-                                      <span
-                                        role="status"
-                                        aria-label="Pi verification"
-                                        className="inline-flex items-center gap-1.5"
-                                      >
-                                        <SettingsStatus
-                                          tone={
-                                            pi.status === "checking"
-                                              ? "busy"
-                                              : pi.status === "ready"
-                                                ? "good"
-                                                : "muted"
-                                          }
-                                        >
-                                          {pi.status === "checking"
-                                            ? "Verifying…"
-                                            : pi.status === "ready" &&
-                                                pi.version
-                                              ? `Verified · v${pi.version}`
-                                              : "Not verified"}
-                                        </SettingsStatus>
-                                      </span>
-                                      <SettingsIconAction
-                                        aria-label="Refresh Pi verification"
-                                        title="Refresh verification"
-                                        disabled={
-                                          pi.status === "checking" ||
-                                          pi.modelsStatus === "loading" ||
-                                          piBinaryPaths?.length === 0 ||
-                                          piConfigDirectories?.length === 0
-                                        }
-                                        onClick={() => void pi.checkStatus()}
-                                      >
-                                        <RefreshCwIcon
-                                          className={
-                                            pi.status === "checking"
-                                              ? "size-3 animate-spin"
-                                              : "size-3"
-                                          }
-                                        />
-                                      </SettingsIconAction>
-                                    </div>
-                                  </SettingsRow>
+                                  {cliRow}
                                   {(pi.error || pi.modelsError) && (
                                     <SettingsNotice tone="error">
                                       <span role="alert">

@@ -7,6 +7,10 @@ import { useOnboardingStore } from "@/stores/onboarding-store";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
+import {
+  type CliProvider,
+  useCliUpdatesStore,
+} from "@/stores/cli-updates-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import {
   type AgentStreamMessage,
@@ -274,9 +278,60 @@ function setDemoUpdateState(value: string, broadcast = true) {
     localStorage.setItem(DEMO_UPDATE_KEY, demoParams.get("update-demo")!);
   window.dispatchEvent(new Event(DEMO_UPDATE_EVENT));
 }
-const requestedScenario = demoParams.get("scenario") ?? "ready";
+const cliFixtures = {
+  claude: {
+    installedVersion: "2.1.355",
+    latestVersion: "2.1.358",
+    canUpdateInApp: true,
+    updateCommand: "claude update",
+    installMethod: "claude-native",
+  },
+  codex: {
+    installedVersion: "0.179.0",
+    latestVersion: "0.180.0",
+    canUpdateInApp: true,
+    updateCommand: "brew upgrade --cask codex",
+    installMethod: "homebrew-cask",
+  },
+  pi: {
+    installedVersion: "1.6.0",
+    latestVersion: "1.11.0",
+    canUpdateInApp: false,
+    updateCommand: "npm i -g @earendil-works/pi-coding-agent@latest",
+    installMethod: "manual",
+  },
+};
+
+function startCliDemo() {
+  if (!window.opener) {
+    for (const provider of Object.keys(cliFixtures))
+      localStorage.removeItem(`catalex-demo-cli-${provider}`);
+  }
+  useSettingsStore.setState({
+    enabledProviders: {
+      claude: true,
+      codex: true,
+      pi: true,
+      antigravity: true,
+    },
+  });
+}
+
+function demoCliVersion(provider: CliProvider) {
+  if (scenario !== "outdated") return provider === "pi" ? "1.2.0" : "Demo";
+  return (
+    localStorage.getItem(`catalex-demo-cli-${provider}`) ??
+    cliFixtures[provider].installedVersion
+  );
+}
+
+const requestedScenario =
+  demoParams.get("cli-updates") === "outdated"
+    ? "outdated"
+    : (demoParams.get("scenario") ?? "ready");
 let scenario = [
   "ready",
+  "outdated",
   "missing",
   "missing-latex",
   "missing-claude",
@@ -581,6 +636,7 @@ export function initializeOnboardingDemo() {
         settings: "",
         "onboarding-demo": "",
         section: options?.section ?? "agent",
+        ...(scenario === "outdated" ? { "cli-updates": "outdated" } : {}),
         provider: options?.provider ?? "codex",
         ...(demoParams.has("zotero") ? { zotero: "1" } : {}),
         ...(demoParams.has("update-demo")
@@ -589,6 +645,41 @@ export function initializeOnboardingDemo() {
       }).toString();
       window.open(url.href, "catalex-demo-settings");
       return null;
+    }
+    if (command === "check_cli_updates") {
+      const { providers } = args as {
+        providers: Partial<Record<CliProvider, { version: string }>>;
+      };
+      return Object.fromEntries(
+        (Object.keys(cliFixtures) as CliProvider[]).flatMap((provider) => {
+          const installedVersion = providers[provider]?.version;
+          if (!installedVersion) return [];
+          const fixture = cliFixtures[provider];
+          const latestVersion =
+            scenario === "outdated" ? fixture.latestVersion : installedVersion;
+          return [
+            [
+              provider,
+              {
+                ...fixture,
+                installedVersion,
+                latestVersion,
+                updateAvailable: installedVersion !== latestVersion,
+              },
+            ],
+          ];
+        }),
+      );
+    }
+    if (command === "update_cli_provider") {
+      const { provider } = args as { provider: CliProvider };
+      const fixture = cliFixtures[provider];
+      if (!fixture.canUpdateInApp) throw new Error("Update Pi manually.");
+      localStorage.setItem(
+        `catalex-demo-cli-${provider}`,
+        fixture.latestVersion,
+      );
+      return { updated: true, command: fixture.updateCommand };
     }
     if (command === "detect_texlive") {
       const latexReady = scenario !== "missing" && scenario !== "missing-latex";
@@ -679,15 +770,17 @@ export function initializeOnboardingDemo() {
         )?.piConfig;
         return {
           installed: !missing,
-          version: missing ? null : "1.2.0",
+          version: missing ? null : demoCliVersion("pi"),
           binary_path: config?.binaryPath || "/demo/bin/pi",
           config_directory: config?.configDirectory || "/demo/.pi/agent",
         };
       }
+      const provider = command === "check_claude_status" ? "claude" : "codex";
       return {
         installed: !missing,
         authenticated: !missing && scenario !== "signed-out",
-        version: "Demo",
+        version: demoCliVersion(provider),
+        binary_path: missing ? null : `/demo/bin/${provider}`,
         account_email: "writer@example.com",
         account_label: "Demo account",
         missing_git: false,
@@ -739,6 +832,7 @@ export function initializeOnboardingDemo() {
     if (command === "plugin:shell|open") return null;
     return original(command, args, options);
   };
+  if (scenario === "outdated") startCliDemo();
   void useUpdaterStore.getState().checkForUpdate(false);
   if (
     !demoParams.has("settings") &&
@@ -908,7 +1002,7 @@ export function OnboardingDemo({ onReady }: { onReady: () => void }) {
         )}
         <a
           className="underline"
-          href="/?settings&onboarding-demo&section=agent"
+          href={`/?settings&onboarding-demo&section=agent${selected === "outdated" ? "&cli-updates=outdated" : ""}`}
           target="catalex-demo-settings"
         >
           Agent Settings
@@ -919,19 +1013,23 @@ export function OnboardingDemo({ onReady }: { onReady: () => void }) {
           onChange={(event) => {
             scenario = event.target.value;
             setSelected(scenario);
+            if (scenario === "outdated") startCliDemo();
             const refresh = document.querySelector<HTMLButtonElement>(
               '[data-testid="welcome-sidebar-panel"] button[aria-label="Check again"]',
             );
             if (refresh) refresh.click();
             else {
-              void useClaudeSetupStore.getState().checkStatus();
-              void useCodexSetupStore.getState().checkStatus();
-              void useAntigravitySetupStore.getState().refreshModels();
-              void usePiSetupStore.getState().checkStatus();
+              void Promise.allSettled([
+                useClaudeSetupStore.getState().checkStatus(),
+                useCodexSetupStore.getState().checkStatus(),
+                useAntigravitySetupStore.getState().refreshModels(),
+                usePiSetupStore.getState().checkStatus(),
+              ]).then(() => useCliUpdatesStore.getState().checkUpdates());
             }
           }}
         >
           <option value="ready">Ready</option>
+          <option value="outdated">Outdated CLIs</option>
           <option value="missing">All unavailable</option>
           <option value="missing-latex">MacTeX unavailable</option>
           <option value="missing-claude">Claude Code unavailable</option>

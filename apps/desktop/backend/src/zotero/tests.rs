@@ -627,6 +627,7 @@ fn make_test_service(
         resource_dir,
         reviewer_chat_storage: None,
         bound_project_storage: None,
+        cli_updates: Default::default(),
         claude: Default::default(),
         codex: Default::default(),
         pi: Default::default(),

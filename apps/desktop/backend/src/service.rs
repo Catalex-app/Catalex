@@ -211,6 +211,14 @@ pub(crate) async fn dispatch(
         "verify_claude_model" => {
             result(claude::verify_claude_model(window, argument(&args, "modelId")?).await)
         }
+        "check_cli_updates" => value(service.cli_updates.check(
+            argument::<Option<_>>(&args, "providers")?.unwrap_or_default(),
+            argument::<Option<bool>>(&args, "force")?.unwrap_or(false),
+        ).await),
+        "update_cli_provider" => result(service.cli_updates.update(
+            argument(&args, "provider")?,
+            argument(&args, "binaryPath")?,
+        ).await),
         "check_claude_status" => result(claude::check_claude_status().await),
         "install_claude_cli" => result(claude::install_claude_cli(window).await),
         "login_claude" => result(claude::login_claude(window).await),
@@ -297,12 +305,15 @@ pub(crate) async fn dispatch(
             )
             .await,
         ),
-        "check_pi_status" => result(
-            pi::check_pi_status(
+        "check_pi_status" => {
+            let status = pi::check_pi_status(
                 argument::<Option<pi::PiConfig>>(&args, "piConfig")?.unwrap_or_default(),
-            )
-            .await,
-        ),
+            ).await;
+            if let Ok(status) = &status {
+                service.cli_updates.set_pi_binary(status.verified_binary()).await;
+            }
+            result(status)
+        }
         "list_pi_models" => result(
             pi::list_pi_models(
                 window,

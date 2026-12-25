@@ -1043,6 +1043,7 @@ mod tests {
             data_dir: dir.join("data"),
             cache_dir: dir.join("cache"),
             resource_dir: dir.join("resources"),
+            cli_updates: Default::default(),
             claude: Default::default(),
             codex: Default::default(),
             pi: Default::default(),

@@ -13,6 +13,7 @@ const defaults = new Map<string, () => unknown>([
   ["dispose_claude_session", () => null], // No Claude bridge to close.
   ["dispose_pi_session", () => null], // No Pi subprocess to close.
   ["dispose_antigravity_session", () => null], // No Antigravity session to close.
+  ["check_cli_updates", () => ({})], // Offline unless a demo supplies versions.
   ["check_antigravity_status", () => ({ installed: false })], // No local CLI.
   // Pi is absent unless a provider harness supplies it.
   [

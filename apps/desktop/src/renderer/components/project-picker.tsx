@@ -24,8 +24,11 @@ import {
   Settings2Icon,
   Trash2Icon,
   CheckCircle2Icon,
+  CheckIcon,
   CircleIcon,
+  CopyIcon,
   RefreshCwIcon,
+  LoaderCircleIcon,
 } from "lucide-react";
 import { type ChatProvider, useSettingsStore } from "@/stores/settings-store";
 import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
@@ -35,6 +38,12 @@ import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
+import {
+  cliVersion,
+  copyUpdateCommand,
+  useAvailableCliUpdate,
+  useCliUpdatesStore,
+} from "@/stores/cli-updates-store";
 import { usePiSetupStore } from "@/stores/pi-setup-store";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -290,7 +299,7 @@ export function ProjectPicker() {
   const [texliveCheckFailed, setTexliveCheckFailed] = useState(false);
   const [environmentChecking, setEnvironmentChecking] = useState(true);
   const environmentCheckInFlight = useRef(false);
-  const refreshEnvironment = useCallback(async () => {
+  const refreshEnvironment = useCallback(async (force = false) => {
     if (environmentCheckInFlight.current) return;
     environmentCheckInFlight.current = true;
     setEnvironmentChecking(true);
@@ -312,6 +321,7 @@ export function ProjectPicker() {
       environmentCheckInFlight.current = false;
       setEnvironmentChecking(false);
     }
+    void useCliUpdatesStore.getState().checkUpdates({ force });
   }, []);
   const [latexGuidance, setLatexGuidance] = useState<TexliveStatus | null>(
     null,
@@ -370,7 +380,7 @@ export function ProjectPicker() {
                 aria-label="Check again"
                 aria-busy={environmentBusy}
                 disabled={environmentBusy}
-                onClick={() => void refreshEnvironment()}
+                onClick={() => void refreshEnvironment(true)}
               >
                 <RefreshCwIcon
                   className={cn("size-3.5", environmentBusy && "animate-spin")}
@@ -416,7 +426,7 @@ export function ProjectPicker() {
                         variant="ghost"
                         size="sm"
                         disabled={environmentBusy}
-                        onClick={() => void refreshEnvironment()}
+                        onClick={() => void refreshEnvironment(true)}
                       >
                         <RefreshCwIcon
                           className={cn(
@@ -816,14 +826,102 @@ function ProviderStatusRow({ provider }: { provider: ChatProvider }) {
     entry.readyDetail,
   );
   const ok = status === "ready";
+  const label = HARNESSES[provider].label;
+  const update = useAvailableCliUpdate(provider);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1400);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  const copy = async () => {
+    if (update && (await copyUpdateCommand(update.updateCommand))) {
+      setCopied(true);
+      toast.success("Copied update command");
+    }
+  };
   return (
-    <StatusRow
-      ok={ok}
-      label={HARNESSES[provider].label}
-      detail={
-        ok ? readyDetail : status === "checking" ? "Checking" : "Unavailable"
-      }
-    />
+    <>
+      <StatusRow
+        ok={ok}
+        label={label}
+        detail={
+          update?.updating ? null : update ? (
+            <Hint content={readyDetail}>
+              <span className="dark:text-foreground/65">
+                {cliVersion(update.installedVersion).replace(/^v/, "")}
+              </span>
+            </Hint>
+          ) : ok ? (
+            readyDetail
+          ) : status === "checking" ? (
+            "Checking"
+          ) : (
+            "Unavailable"
+          )
+        }
+      >
+        {update && provider !== "antigravity" && (
+          <Hint
+            content={`Update available (${update.installedVersion} → ${update.latestVersion}) · ${update.canUpdateInApp ? "Run" : "Copy"} ${update.updateCommand}`}
+          >
+            <Button
+              variant={update.canUpdateInApp ? "default" : "secondary"}
+              size="xs"
+              aria-label={
+                update.canUpdateInApp
+                  ? `Update ${label} to ${update.latestVersion}`
+                  : `Copy ${label} update command`
+              }
+              disabled={update.updating}
+              onClick={() =>
+                update.canUpdateInApp
+                  ? void useCliUpdatesStore.getState().updateProvider(provider)
+                  : void copy()
+              }
+            >
+              {update.updating ? (
+                <>
+                  <LoaderCircleIcon className="animate-spin" />
+                  Updating…
+                </>
+              ) : update.canUpdateInApp ? (
+                <>
+                  <ArrowUpIcon />
+                  {update.latestVersion}
+                </>
+              ) : copied ? (
+                <>
+                  <CheckIcon />
+                  Copied
+                </>
+              ) : (
+                <>
+                  <CopyIcon />
+                  {update.latestVersion}
+                </>
+              )}
+            </Button>
+          </Hint>
+        )}
+      </StatusRow>
+      {update?.updateError && (
+        <div
+          role="alert"
+          className="wrap-anywhere -mt-1 ml-6 text-foreground/65 text-xs"
+        >
+          {update.updateError}{" "}
+          <Button
+            variant="link"
+            size="xs"
+            className="h-auto px-0"
+            onClick={copy}
+          >
+            Copy command
+          </Button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -872,13 +970,20 @@ function StatusRow({
   ok,
   label,
   detail,
+  children,
 }: {
   ok: boolean;
   label: string;
-  detail: string;
+  detail: React.ReactNode;
+  children?: React.ReactNode;
 }) {
   return (
-    <div className="flex min-w-0 items-center gap-2.5">
+    <div
+      className={cn(
+        "flex min-w-0 items-center",
+        children ? "gap-1.5 [&>svg]:mr-1" : "gap-2.5",
+      )}
+    >
       {ok ? (
         <CheckCircle2Icon className="size-3.5 shrink-0 text-foreground" />
       ) : (
@@ -895,6 +1000,7 @@ function StatusRow({
       <span className="min-w-0 flex-1 truncate text-muted-foreground text-xs">
         {detail}
       </span>
+      {children}
     </div>
   );
 }

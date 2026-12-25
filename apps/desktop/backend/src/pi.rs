@@ -45,6 +45,12 @@ pub struct PiStatus {
     error: Option<String>,
 }
 
+impl PiStatus {
+    pub(crate) fn verified_binary(&self) -> Option<&str> {
+        self.binary_path.as_deref().filter(|_| self.installed && self.error.is_none())
+    }
+}
+
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PiConfig {

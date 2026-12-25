@@ -5,6 +5,7 @@ mod antigravity;
 mod branding;
 mod builtin_skills;
 mod claude;
+mod cli_updates;
 mod codex;
 mod comments;
 mod compile_diagnostics;

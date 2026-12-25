@@ -14,7 +14,7 @@ const domTests = [
     "{dev,lib/desktop,lib/debug}/**/*",
     "__tests__/{*store*,*chat*,agent-*,project-*,multi-tab-*,session-*,workspace-*}",
     "hooks/{use-updater,use-whats-new}",
-    "stores/{claude-model-*,codex-*,document-*,history-*,pi-*,project-*}",
+    "stores/{claude-model-*,cli-updates-store,codex-*,document-*,history-*,pi-*,project-*}",
     "stores/{provider-*,settings-*,subscription-*,zotero-*}",
     "components/update-button",
     "components/workspace/{external-app-selector,history-workspace-model}",

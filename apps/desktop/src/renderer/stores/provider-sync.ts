@@ -24,11 +24,11 @@ const origin =
     : Math.random().toString(36).slice(2);
 let sequence = 0;
 
-function nextStamp(): SyncStamp {
+export function nextStamp(): SyncStamp {
   return [Date.now(), ++sequence, origin];
 }
 
-function compareStamps(a: SyncStamp, b: SyncStamp): number {
+export function compareStamps(a: SyncStamp, b: SyncStamp): number {
   if (a[0] !== b[0]) return a[0] - b[0];
   if (a[2] === b[2]) return a[1] - b[1];
   return a[2] < b[2] ? -1 : 1;
