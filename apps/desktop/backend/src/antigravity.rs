@@ -278,12 +278,18 @@ impl Acp {
             #[cfg(unix)]
             let _ = Command::new("/bin/kill")
                 .args(["-KILL", "--", &format!("-{pid}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .status()
                 .await;
             #[cfg(windows)]
             let _ = Command::new("taskkill")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .creation_flags(0x08000000)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .status()
                 .await;
         }
@@ -377,7 +383,7 @@ pub async fn read_antigravity_subscription_usage(binary_path: String) -> Result<
 async fn cli_version(binary: &Path, directory: &Path) -> Option<String> {
     let output = tokio::time::timeout(
         Duration::from_secs(5),
-        Command::new(binary).arg("--version").current_dir(directory).kill_on_drop(true).output(),
+        Command::new(binary).arg("--version").stdin(Stdio::null()).current_dir(directory).kill_on_drop(true).output(),
     ).await.ok()?.ok()?;
     if !output.status.success() {
         return None;
@@ -396,7 +402,7 @@ pub async fn check_status(binary_path: String) -> Result<Value, String> {
     let (version, catalog) = tokio::join!(cli_version(&binary, directory.path()), async {
         tokio::time::timeout(
             Duration::from_secs(15),
-            Command::new(&binary).arg("models").current_dir(directory.path()).kill_on_drop(true).output(),
+            Command::new(&binary).arg("models").stdin(Stdio::null()).current_dir(directory.path()).kill_on_drop(true).output(),
         ).await
     });
     let models: Vec<_> = match catalog {

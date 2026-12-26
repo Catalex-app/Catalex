@@ -294,7 +294,7 @@ pub async fn check_pi_status(config: PiConfig) -> Result<PiStatus, String> {
     }
     let version = tokio::time::timeout(
         Duration::from_secs(10),
-        config.command()?.arg("--version").output(),
+        config.command()?.arg("--version").stdin(Stdio::null()).output(),
     )
     .await
     .map_err(|_| "Pi version check timed out".to_string())?
@@ -465,12 +465,18 @@ impl Rpc {
                     #[cfg(unix)]
                     let _ = Command::new("/bin/kill")
                         .args(["-KILL", "--", &format!("-{pid}")])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
                         .status()
                         .await;
                     #[cfg(target_os = "windows")]
                     let _ = Command::new("taskkill")
                         .args(["/PID", &pid.to_string(), "/T", "/F"])
                         .creation_flags(0x08000000)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
                         .status()
                         .await;
                 }

@@ -717,7 +717,9 @@ pub(crate) fn stream_git_blob(
             .arg("--git-dir")
             .arg(repo.path())
             .args(["--no-replace-objects", "cat-file", "blob", &oid.to_string()])
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|e| e.to_string())?;
         let result = std::io::copy(

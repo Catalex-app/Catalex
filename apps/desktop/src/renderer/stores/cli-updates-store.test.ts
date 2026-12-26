@@ -139,6 +139,34 @@ it("rechecks Codex, forces model discovery and clears the update in all windows"
   ]);
 });
 
+it("broadcasts an unchanged version after a successful installer exit without a success toast", async () => {
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ codex })
+    .mockResolvedValueOnce({ updated: true })
+    .mockResolvedValueOnce({
+      installed: true,
+      authenticated: true,
+      binary_path: binaryPath,
+      version: codex.installedVersion,
+    })
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce({ codex });
+  await state().checkUpdates();
+  await state().updateProvider("codex");
+  expect(toast.success).not.toHaveBeenCalled();
+  const patch = {
+    updating: false,
+    updateError: "Update finished, but Codex is still v0.179.0.",
+  };
+  expect(state().codex).toMatchObject({ ...codex, ...patch });
+  expect(channel.postMessage).toHaveBeenLastCalledWith({
+    provider: "codex",
+    stamp: expect.anything(),
+    patch,
+  });
+});
+
 it("broadcasts failures and applies remote progress and results without echoing", async () => {
   vi.mocked(invoke)
     .mockResolvedValueOnce({ codex })

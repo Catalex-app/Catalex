@@ -159,6 +159,7 @@ export const useCliUpdatesStore = create<UpdatesStore>((_set, get) => ({
     const setup = PROVIDER_SETUP_STORES[provider];
     const { binaryPath, status } = setup.getState();
     if (status !== "ready" || get()[provider].updating) return;
+    const previousVersion = setup.getState().version?.trim() ?? null;
     publish(provider, { updating: true, updateError: null });
     try {
       await invoke("update_cli_provider", { provider, binaryPath });
@@ -169,7 +170,16 @@ export const useCliUpdatesStore = create<UpdatesStore>((_set, get) => ({
           .refreshModels({ force: true });
       }
       await get().checkUpdates({ force: false });
-      const version = cliVersion(setup.getState().version);
+      const nextVersion = setup.getState().version?.trim() ?? null;
+      const refreshed = get()[provider];
+      const version = cliVersion(nextVersion);
+      if (refreshed.updateAvailable && nextVersion === previousVersion) {
+        publish(provider, {
+          updating: false,
+          updateError: `Update finished, but ${HARNESSES[provider].label} is still ${version || "on the previous version"}.`,
+        });
+        return;
+      }
       publish(provider, { updating: false });
       toast.success(
         `${HARNESSES[provider].label} updated${version ? ` to ${version}` : ""}`,

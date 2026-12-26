@@ -5,6 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -76,9 +77,46 @@ fn newer(installed: &str, latest: &str) -> bool {
         .is_some_and(|(a, b)| b > a)
 }
 
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum VersionSource {
+    Npm(String),
+    Homebrew { kind: &'static str, token: String },
+}
+
+impl VersionSource {
+    fn url(&self) -> String {
+        match self {
+            Self::Npm(package) => format!("https://registry.npmjs.org/{package}/latest"),
+            Self::Homebrew { kind, token } => {
+                format!("https://formulae.brew.sh/api/{kind}/{token}.json")
+            }
+        }
+    }
+}
+
+fn parse_homebrew_version(kind: &str, bytes: &[u8]) -> Option<String> {
+    let body: Value = serde_json::from_slice(bytes).ok()?;
+    let version = match kind {
+        "cask" => body["version"].as_str()?,
+        "formula" => body["versions"]["stable"].as_str()?,
+        _ => return None,
+    };
+    stable_version(version)?;
+    Some(version.to_owned())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum LockKey {
+    ClaudeNative,
+    Homebrew,
+    Npm,
+    Manual,
+}
+
 struct Plan {
     method: &'static str,
-    package: String,
+    source: VersionSource,
+    lock_key: LockKey,
     display: String,
     program: Option<PathBuf>,
     args: Vec<String>,
@@ -121,6 +159,18 @@ fn brew() -> Option<PathBuf> {
         .or_else(|| which::which("brew").ok())
 }
 
+fn npm_global_prefix(resolved: &Path) -> Option<PathBuf> {
+    for dir in resolved.ancestors().skip(1) {
+        if dir.ends_with("lib/node_modules") {
+            return Some(dir.parent()?.parent()?.to_owned());
+        }
+        if dir.ends_with("npm/node_modules") {
+            return Some(dir.parent()?.to_owned());
+        }
+    }
+    None
+}
+
 fn detect(provider: Provider, binary: &Path) -> Plan {
     let resolved = fs::canonicalize(binary).unwrap_or_else(|_| binary.to_owned());
     let package = provider.package().to_owned();
@@ -132,7 +182,8 @@ fn detect(provider: Provider, binary: &Path) -> Plan {
     {
         return Plan {
             method: "claude-native",
-            package,
+            source: VersionSource::Npm(package),
+            lock_key: LockKey::ClaudeNative,
             display: "claude update".into(),
             program: Some(binary.to_owned()),
             args: vec!["update".into()],
@@ -162,7 +213,11 @@ fn detect(provider: Provider, binary: &Path) -> Plan {
             } else {
                 "homebrew-formula"
             },
-            package,
+            source: VersionSource::Homebrew {
+                kind: if cask { "cask" } else { "formula" },
+                token: token.to_owned(),
+            },
+            lock_key: LockKey::Homebrew,
             display: format!("brew {}", args.join(" ")),
             program: brew(),
             args,
@@ -174,14 +229,26 @@ fn detect(provider: Provider, binary: &Path) -> Plan {
     {
         let package = package_name(&resolved).unwrap_or(package);
         let spec = format!("{package}@latest");
+        let mut args = vec![
+            "install".into(),
+            "-g".into(),
+            "--no-audit".into(),
+            "--no-fund".into(),
+        ];
+        if let Some(prefix) = npm_global_prefix(&resolved) {
+            args.push("--prefix".into());
+            args.push(prefix.to_string_lossy().into_owned());
+        }
+        args.push(spec.clone());
         // Never fall through to another Node installation on PATH.
         let npm = binary.with_file_name(if cfg!(windows) { "npm.cmd" } else { "npm" });
         return Plan {
             method: "npm",
-            package,
+            source: VersionSource::Npm(package),
+            lock_key: LockKey::Npm,
             display: format!("npm i -g {spec}"),
             program: npm.is_file().then_some(npm),
-            args: vec!["install".into(), "-g".into(), spec],
+            args,
         };
     }
     Plan {
@@ -191,7 +258,8 @@ fn detect(provider: Provider, binary: &Path) -> Plan {
         } else {
             format!("npm i -g {package}@latest")
         },
-        package,
+        source: VersionSource::Npm(package),
+        lock_key: LockKey::Manual,
         program: None,
         args: vec![],
     }
@@ -203,14 +271,32 @@ async fn run(plan: Plan, binary: &Path) -> Result<Value, String> {
     };
     // A project's local configuration must not affect a global install.
     let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(program);
+    let mut cmd = Command::new(&program);
     cmd.current_dir(directory.path())
         .args(plan.args)
+        // The service owns stdin. Node can change its blocking mode even without reading.
+        .stdin(Stdio::null())
         .kill_on_drop(true);
-    if let Some(parent) = binary.parent() {
-        let path = env::var_os("PATH").unwrap_or_default();
-        let paths = std::iter::once(parent.to_owned()).chain(env::split_paths(&path));
-        cmd.env("PATH", env::join_paths(paths).map_err(|e| e.to_string())?);
+    let path = env::var_os("PATH").unwrap_or_default();
+    let mut seen = HashSet::new();
+    let paths = [binary.parent(), program.parent()]
+        .into_iter()
+        .flatten()
+        .map(Path::to_owned)
+        .chain(env::split_paths(&path))
+        .filter(|dir| seen.insert(dir.clone()));
+    cmd.env("PATH", env::join_paths(paths).map_err(|e| e.to_string())?);
+    match plan.lock_key {
+        LockKey::Homebrew => {
+            cmd.env("NONINTERACTIVE", "1");
+        }
+        LockKey::Npm => {
+            cmd.env("NPM_CONFIG_PROGRESS", "false")
+                .env("NPM_CONFIG_FUND", "false")
+                .env("NPM_CONFIG_AUDIT", "false")
+                .env("CI", "1");
+        }
+        LockKey::ClaudeNative | LockKey::Manual => {}
     }
     let output = timeout(Duration::from_secs(180), cmd.output())
         .await
@@ -232,28 +318,32 @@ async fn run(plan: Plan, binary: &Path) -> Result<Value, String> {
 }
 
 #[derive(Default)]
-struct Cache(HashMap<String, (Instant, String)>);
+struct Cache(HashMap<VersionSource, (Instant, String)>);
 
 impl Cache {
-    fn insert(&mut self, package: &str, version: &str) {
-        self.0.insert(
-            package.to_owned(),
-            (Instant::now() + TTL, version.to_owned()),
-        );
+    fn insert(&mut self, source: VersionSource, version: &str) {
+        self.0
+            .insert(source, (Instant::now() + TTL, version.to_owned()));
     }
 
-    fn get(&self, package: &str, force: bool) -> Option<String> {
+    fn get(&self, source: &VersionSource, force: bool) -> Option<String> {
         self.0
-            .get(package)
+            .get(source)
             .filter(|(expires, _)| !force && Instant::now() < *expires)
             .map(|(_, v)| v.clone())
     }
 }
 
+#[derive(Default)]
+struct UpdateLocks {
+    running: HashMap<Provider, Arc<Mutex<()>>>,
+    installers: HashMap<LockKey, Arc<Mutex<()>>>,
+}
+
 #[derive(Clone, Default)]
 pub struct CliUpdateState {
     cache: Arc<Mutex<Cache>>,
-    running: Arc<Mutex<HashSet<Provider>>>,
+    locks: Arc<Mutex<UpdateLocks>>,
     // Pi supports a user-selected launcher. Only accept the one verified by check_pi_status.
     pi_binary: Arc<Mutex<Option<PathBuf>>>,
 }
@@ -263,15 +353,15 @@ impl CliUpdateState {
         *self.pi_binary.lock().await = binary.map(PathBuf::from);
     }
 
-    async fn latest(&self, package: &str, force: bool) -> Option<String> {
-        if let Some(hit) = self.cache.lock().await.get(package, force) {
+    async fn latest(&self, source: VersionSource, force: bool) -> Option<String> {
+        if let Some(hit) = self.cache.lock().await.get(&source, force) {
             return Some(hit);
         }
         let bytes = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
             .build()
             .ok()?
-            .get(format!("https://registry.npmjs.org/{package}/latest"))
+            .get(source.url())
             .send()
             .await
             .ok()?
@@ -280,11 +370,17 @@ impl CliUpdateState {
             .bytes()
             .await
             .ok()?;
-        let body: Value = serde_json::from_slice(&bytes).ok()?;
-        let version = body["version"].as_str()?;
-        stable_version(version)?;
-        self.cache.lock().await.insert(package, version);
-        Some(version.to_owned())
+        let version = match &source {
+            VersionSource::Npm(_) => {
+                let body: Value = serde_json::from_slice(&bytes).ok()?;
+                let version = body["version"].as_str()?;
+                stable_version(version)?;
+                version.to_owned()
+            }
+            VersionSource::Homebrew { kind, .. } => parse_homebrew_version(kind, &bytes)?,
+        };
+        self.cache.lock().await.insert(source, &version);
+        Some(version)
     }
 
     async fn check_one(
@@ -299,7 +395,7 @@ impl CliUpdateState {
             return None;
         }
         let plan = detect(provider, &installed.binary_path.unwrap_or_default());
-        let latest = self.latest(&plan.package, force).await;
+        let latest = self.latest(plan.source, force).await;
         Some(UpdateInfo {
             update_available: latest.as_deref().is_some_and(|v| newer(&version, v)),
             installed_version: version,
@@ -326,24 +422,34 @@ impl CliUpdateState {
             .collect()
     }
 
+    async fn lock_installer(&self, key: LockKey) -> tokio::sync::OwnedMutexGuard<()> {
+        let installer = self
+            .locks
+            .lock()
+            .await
+            .installers
+            .entry(key)
+            .or_default()
+            .clone();
+        installer.lock_owned().await
+    }
+
     pub(crate) async fn update(
         &self,
         provider: Provider,
         requested: Option<PathBuf>,
     ) -> Result<Value, String> {
-        if !self.running.lock().await.insert(provider) {
-            return Err("An update is already running for this CLI.".into());
-        }
-        let result = self.update_verified(provider, requested).await;
-        self.running.lock().await.remove(&provider);
-        result
-    }
-
-    async fn update_verified(
-        &self,
-        provider: Provider,
-        requested: Option<PathBuf>,
-    ) -> Result<Value, String> {
+        // Reject duplicate clicks even while queued. Cancellation drops both guards.
+        let _running = self
+            .locks
+            .lock()
+            .await
+            .running
+            .entry(provider)
+            .or_default()
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| "An update is already running for this CLI.")?;
         let binary = match provider {
             Provider::Claude => PathBuf::from(crate::claude::find_claude_binary()?),
             Provider::Codex => PathBuf::from(crate::codex::find_codex_binary()?),
@@ -357,7 +463,9 @@ impl CliUpdateState {
         if requested.as_ref().is_some_and(|p| p != &binary) || !binary.is_file() {
             return Err("The CLI installation changed. Check for updates again.".into());
         }
-        run(detect(provider, &binary), &binary).await
+        let plan = detect(provider, &binary);
+        let _installer = self.lock_installer(plan.lock_key).await;
+        run(plan, &binary).await
     }
 }
 
@@ -392,10 +500,20 @@ mod tests {
         for provider in [Provider::Claude, Provider::Codex, Provider::Pi] {
             let cask = detect(provider, Path::new("/opt/homebrew/Caskroom/codex/1/codex"));
             assert_eq!(cask.method, "homebrew-cask");
+            assert_eq!(
+                cask.source.url(),
+                "https://formulae.brew.sh/api/cask/codex.json"
+            );
+            assert_eq!(cask.lock_key, LockKey::Homebrew);
             assert_eq!(cask.display, "brew upgrade --cask codex");
             assert_eq!(cask.args, ["upgrade", "--cask", "codex"]);
             let formula = detect(provider, Path::new("/usr/local/Cellar/tool@2/2/bin/tool"));
             assert_eq!(formula.method, "homebrew-formula");
+            assert_eq!(
+                formula.source.url(),
+                "https://formulae.brew.sh/api/formula/tool@2.json"
+            );
+            assert_eq!(formula.lock_key, cask.lock_key);
             assert_eq!(formula.args, ["upgrade", "tool@2"]);
             for path in ["/custom/bin/tool", "/Cellar/--force/bin/tool"] {
                 let manual = detect(provider, Path::new(path));
@@ -414,24 +532,70 @@ mod tests {
     }
 
     #[test]
-    fn cache_respects_package_force_and_ttl() {
+    fn reads_only_stable_homebrew_versions() {
+        let body = br#"{"version":"1.2.3","versions":{"stable":"2.3.4"}}"#;
+        assert_eq!(
+            parse_homebrew_version("cask", body).as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            parse_homebrew_version("formula", body).as_deref(),
+            Some("2.3.4")
+        );
+        assert_eq!(
+            parse_homebrew_version("cask", br#"{"version":"1.2.3-rc.1"}"#),
+            None
+        );
+        assert_eq!(
+            parse_homebrew_version("formula", br#"{"versions":{"stable":"1.0.0-beta"}}"#),
+            None
+        );
+        assert_eq!(parse_homebrew_version("formula", b"invalid"), None);
+    }
+
+    #[test]
+    fn finds_only_global_npm_prefixes() {
+        let prefix = Path::new("/Users/me/.nvm/versions/node/v24.21.0");
+        assert_eq!(
+            npm_global_prefix(&prefix.join("lib/node_modules/@scope/pi/dist/index.js")).as_deref(),
+            Some(prefix)
+        );
+        let windows = Path::new("C:/Users/me/AppData/Roaming/npm");
+        assert_eq!(
+            npm_global_prefix(&windows.join("node_modules/pi/cli.js")).as_deref(),
+            Some(windows)
+        );
+        assert_eq!(
+            npm_global_prefix(Path::new("/project/node_modules/pi/cli.js")),
+            None
+        );
+    }
+
+    #[test]
+    fn cache_respects_source_force_and_ttl() {
         let mut cache = Cache::default();
-        cache.insert("a", "1.2.3");
-        assert_eq!(cache.get("a", false).as_deref(), Some("1.2.3"));
-        assert_eq!(cache.get("a", true), None);
-        assert_eq!(cache.get("b", false), None);
-        cache.0.insert("a".into(), (Instant::now(), "1.2.3".into()));
-        assert_eq!(cache.get("a", false), None);
+        let npm = || VersionSource::Npm("codex".into());
+        let brew = |kind| VersionSource::Homebrew {
+            kind,
+            token: "codex".into(),
+        };
+        cache.insert(npm(), "1.2.3");
+        cache.insert(brew("cask"), "1.2.2");
+        assert_eq!(cache.get(&npm(), false).as_deref(), Some("1.2.3"));
+        assert_eq!(cache.get(&npm(), true), None);
+        assert_eq!(cache.get(&brew("cask"), false).as_deref(), Some("1.2.2"));
+        assert_eq!(cache.get(&brew("formula"), false), None);
+        cache.0.insert(npm(), (Instant::now(), "1.2.3".into()));
+        assert_eq!(cache.get(&npm(), false), None);
     }
 
     #[tokio::test]
     async fn skips_unsupported_and_empty_and_returns_cached_results() {
         let state = CliUpdateState::default();
-        state
-            .cache
-            .lock()
-            .await
-            .insert(Provider::Codex.package(), "0.180.0");
+        state.cache.lock().await.insert(
+            VersionSource::Npm(Provider::Codex.package().into()),
+            "0.180.0",
+        );
         let providers = serde_json::from_value(json!({
             "claude":{"version":" "}, "codex":{"version":"codex-cli 0.179.0"},
             "antigravity":{"version":"1.0.0"}
@@ -469,7 +633,16 @@ mod tests {
             .await
             .unwrap_err()
             .contains("npm i -g"));
-        fs::write(&npm, "#!/bin/sh\n[ \"${PATH%%:*}/npm\" = \"$0\" ] || exit 1\nprintf '%s\\n' \"$@\" > \"$0.args\"\n").unwrap();
+        fs::write(
+            &npm,
+            r#"#!/bin/sh
+set -e
+[ "${PATH%%:*}/npm" = "$0" ]
+[ "$NPM_CONFIG_PROGRESS:$NPM_CONFIG_FUND:$NPM_CONFIG_AUDIT:$CI" = false:false:false:1 ]
+printf '%s\n' "$@" > "$0.args"
+"#,
+        )
+        .unwrap();
         fs::set_permissions(&npm, fs::Permissions::from_mode(0o755)).unwrap();
         for name in [
             "@earendil-works/pi-coding-agent",
@@ -482,7 +655,8 @@ mod tests {
             .unwrap();
             let plan = detect(Provider::Pi, &binary);
             assert_eq!(plan.method, "npm");
-            assert_eq!(plan.package, name);
+            assert_eq!(plan.source, VersionSource::Npm(name.to_owned()));
+            assert_eq!(plan.display, format!("npm i -g {name}@latest"));
             let result = state
                 .update(Provider::Pi, Some(binary.clone()))
                 .await
@@ -493,7 +667,10 @@ mod tests {
             );
             assert_eq!(
                 fs::read_to_string(bin.join("npm.args")).unwrap(),
-                format!("install\n-g\n{name}@latest\n")
+                format!(
+                    "install\n-g\n--no-audit\n--no-fund\n--prefix\n{}\n{name}@latest\n",
+                    temp.path().canonicalize().unwrap().display()
+                )
             );
         }
         fs::write(
@@ -505,11 +682,76 @@ mod tests {
             state.update(Provider::Pi, None).await.unwrap_err(),
             "bad install"
         );
-        state.running.lock().await.insert(Provider::Pi);
-        assert!(state
-            .update(Provider::Pi, None)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_isolates_stdin_and_prepends_launcher_and_installer_paths() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("Caskroom/tool/1/tool");
+        let brew = root.path().join("bin/brew");
+        fs::create_dir_all(brew.parent().unwrap()).unwrap();
+        fs::write(
+            &brew,
+            r#"#!/bin/sh
+set -e
+[ /dev/fd/0 -ef /dev/null ]
+[ "$(cat)" = "" ]
+[ "$NONINTERACTIVE" = 1 ]
+[ "${PATH%%:*}" = "$1" ]
+rest=${PATH#*:}
+[ "${rest%%:*}/brew" = "$0" ]
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut plan = detect(Provider::Codex, &binary);
+        plan.program = Some(brew);
+        plan.args = vec![binary.parent().unwrap().display().to_string()];
+        timeout(Duration::from_secs(5), run(plan, &binary))
             .await
-            .unwrap_err()
-            .contains("already running"));
+            .unwrap()
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn npm_queues_other_providers_and_cancellation_allows_retry() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let bin = temp.path().join("lib/node_modules/fixture");
+        fs::create_dir_all(&bin).unwrap();
+        let pi = bin.join("pi");
+        fs::write(&pi, "").unwrap();
+        let npm = bin.join("npm");
+        // Starting npm before the Codex lock is released would fail immediately.
+        fs::write(&npm, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&npm, fs::Permissions::from_mode(0o644)).unwrap();
+        let state = CliUpdateState::default();
+        state.set_pi_binary(pi.to_str()).await;
+        let codex = detect(Provider::Codex, &bin.join("codex"));
+        assert_eq!(codex.lock_key, LockKey::Npm);
+        let active = state.lock_installer(codex.lock_key).await;
+        {
+            let queued = state.update(Provider::Pi, None);
+            tokio::pin!(queued);
+            tokio::select! {
+                biased;
+                result = &mut queued => panic!("Pi ran while Codex held npm: {result:?}"),
+                _ = tokio::task::yield_now() => {}
+            }
+            assert_eq!(
+                state.update(Provider::Pi, None).await.unwrap_err(),
+                "An update is already running for this CLI."
+            );
+        } // Cancel the queued update.
+        fs::set_permissions(&npm, fs::Permissions::from_mode(0o755)).unwrap();
+        drop(active);
+        let retry = timeout(Duration::from_secs(5), state.update(Provider::Pi, None))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(retry["updated"], true);
     }
 }
