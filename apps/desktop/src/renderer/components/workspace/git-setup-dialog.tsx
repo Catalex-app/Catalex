@@ -68,6 +68,7 @@ interface GitRemoteConfiguration {
   remotes: GitRemoteEntry[];
   local_branches: string[];
   current_branch: string | null;
+  head_unborn: boolean;
 }
 
 interface GitRemoteInspection {
@@ -79,13 +80,6 @@ interface DraftRemoteEntry extends GitRemoteEntry {
   originalName: string | null;
   changed: boolean;
   deleted: boolean;
-}
-
-interface InitialRemoteDraft {
-  name: string;
-  url: string;
-  localBranch: string;
-  upstreamBranch: string | null;
 }
 
 interface GitSetupDialogProps {
@@ -101,7 +95,7 @@ interface GitSetupDialogProps {
 type RemoteAction = "apply" | "discard";
 type RemoteEditorTarget =
   | { kind: "existing"; id: string }
-  | { kind: "new" }
+  | { kind: "new"; id: string }
   | null;
 
 function formatError(value: unknown): string {
@@ -123,6 +117,104 @@ function preferredRemoteBranch(
     branches[0] ??
     ""
   );
+}
+
+function remoteChanged(remote: GitRemoteEntry, original?: GitRemoteEntry) {
+  return (
+    !original ||
+    original.name !== remote.name ||
+    original.url !== remote.url ||
+    original.local_branch !== remote.local_branch ||
+    original.remote_branch !== remote.remote_branch
+  );
+}
+
+function editorDraft(
+  target: RemoteEditorTarget,
+  canSave: boolean,
+  entry: GitRemoteEntry,
+  current: DraftRemoteEntry | undefined,
+  configuration: GitRemoteConfiguration | null,
+): DraftRemoteEntry | null {
+  if (!target || !canSave) return null;
+  const originalName = current?.originalName ?? null;
+  const original = configuration?.remotes.find(
+    (remote) => remote.name === originalName,
+  );
+  return {
+    ...entry,
+    draftId: target.id,
+    originalName,
+    changed: remoteChanged(entry, original),
+    deleted: false,
+  };
+}
+
+function remoteCommands(
+  remote: DraftRemoteEntry,
+  unbornBranch: string | null,
+): string[] {
+  if (remote.deleted) {
+    return [
+      formatGitCommand([
+        "remote",
+        "remove",
+        remote.originalName ?? remote.name,
+      ]),
+    ];
+  }
+
+  const commands: string[] = [];
+  if (!remote.originalName) {
+    commands.push(formatGitCommand(["remote", "add", remote.name, remote.url]));
+  } else {
+    if (remote.originalName !== remote.name) {
+      commands.push(
+        formatGitCommand([
+          "remote",
+          "rename",
+          remote.originalName,
+          remote.name,
+        ]),
+      );
+    }
+    commands.push(
+      formatGitCommand(["remote", "set-url", remote.name, remote.url]),
+    );
+  }
+  if (remote.local_branch && remote.remote_branch) {
+    commands.push(
+      formatGitCommand([
+        "fetch",
+        remote.name,
+        `refs/heads/${remote.remote_branch}:refs/remotes/${remote.name}/${remote.remote_branch}`,
+      ]),
+    );
+    if (remote.local_branch === unbornBranch) {
+      commands.push(
+        formatGitCommand([
+          "config",
+          `branch.${unbornBranch}.remote`,
+          remote.name,
+        ]),
+        formatGitCommand([
+          "config",
+          `branch.${unbornBranch}.merge`,
+          `refs/heads/${remote.remote_branch}`,
+        ]),
+      );
+    } else {
+      commands.push(
+        formatGitCommand([
+          "branch",
+          "--set-upstream-to",
+          `${remote.name}/${remote.remote_branch}`,
+          remote.local_branch,
+        ]),
+      );
+    }
+  }
+  return commands;
 }
 
 const DEFAULT_GITIGNORE = `# Editor and OS files
@@ -157,9 +249,11 @@ export function GitSetupDialog({
   const [selectedRemoteIds, setSelectedRemoteIds] = useState<string[]>([]);
   const [remoteAction, setRemoteAction] = useState<RemoteAction>("apply");
   const [isLoadingRemotes, setIsLoadingRemotes] = useState(false);
-  const [originalRemoteName, setOriginalRemoteName] = useState<string | null>(
-    null,
-  );
+  const editingRemote =
+    remoteEditorTarget?.kind === "existing"
+      ? draftRemotes.find((remote) => remote.draftId === remoteEditorTarget.id)
+      : undefined;
+  const originalRemoteName = editingRemote?.name;
   const [remoteName, setRemoteName] = useState("");
   const [remoteUrl, setRemoteUrl] = useState("");
   const [selectedLocalBranch, setSelectedLocalBranch] = useState("");
@@ -171,12 +265,12 @@ export function GitSetupDialog({
   const [isWorking, setIsWorking] = useState(false);
   const [includeGitignore, setIncludeGitignore] = useState(true);
   const [gitignoreContent, setGitignoreContent] = useState(DEFAULT_GITIGNORE);
-  const [initialRemoteDraft, setInitialRemoteDraft] =
-    useState<InitialRemoteDraft | null>(null);
+  const inspectionTimer = useRef<number | undefined>(undefined);
   const inspectRequestIdRef = useRef(0);
   const draftRemoteIdRef = useRef(0);
 
   const clearRemoteInspection = useCallback(() => {
+    window.clearTimeout(inspectionTimer.current);
     inspectRequestIdRef.current += 1;
     setRemoteInspection(null);
     setSelectedRemoteBranch("");
@@ -184,41 +278,16 @@ export function GitSetupDialog({
     setIsInspectingRemote(false);
   }, []);
 
-  const loadRemoteConfiguration = useCallback(async () => {
-    setIsLoadingRemotes(true);
-    try {
-      const configuration = await invoke<GitRemoteConfiguration>(
-        "git_project_remote_configuration",
-        { projectRoot: projectPath },
-      );
-      setRemoteConfiguration(configuration);
-      setDraftRemotes(
-        configuration.remotes.map((remote) => ({
-          ...remote,
-          draftId: remote.name,
-          originalName: remote.name,
-          changed: false,
-          deleted: false,
-        })),
-      );
-      setSelectedRemoteIds([]);
-      return configuration;
-    } finally {
-      setIsLoadingRemotes(false);
-    }
-  }, [projectPath]);
-
   const inspectRemote = useCallback(
     async (nextRemoteUrl: string, preferredBranch?: string | null) => {
+      window.clearTimeout(inspectionTimer.current);
       const trimmedRemoteUrl = nextRemoteUrl.trim();
       if (!trimmedRemoteUrl) return;
       const requestId = ++inspectRequestIdRef.current;
       setIsInspectingRemote(true);
       setInspectionError(null);
-      if (!preferredBranch) {
-        setRemoteInspection(null);
-      }
-      setSelectedRemoteBranch(preferredBranch ?? "");
+      setRemoteInspection(null);
+      setSelectedRemoteBranch("");
       try {
         const inspection = await invoke<GitRemoteInspection>(
           "git_remote_inspect",
@@ -227,11 +296,7 @@ export function GitSetupDialog({
         if (inspectRequestIdRef.current !== requestId) return;
         setRemoteInspection(inspection);
         setSelectedRemoteBranch(
-          inspection.branches.length > 0
-            ? preferredRemoteBranch(inspection.branches, preferredBranch)
-            : hasRepository
-              ? ""
-              : "main",
+          preferredRemoteBranch(inspection.branches, preferredBranch),
         );
       } catch (error) {
         if (inspectRequestIdRef.current !== requestId) return;
@@ -242,40 +307,77 @@ export function GitSetupDialog({
         }
       }
     },
-    [hasRepository],
+    [],
   );
 
-  const showRemoteForm = useCallback(
-    (remote?: DraftRemoteEntry) => {
+  useEffect(() => {
+    if (
+      !open ||
+      !remoteEditorTarget ||
+      remoteInspection ||
+      isInspectingRemote ||
+      inspectionError
+    ) {
+      return;
+    }
+    const url = remoteUrl.trim();
+    if (
+      !url.includes("://") &&
+      !/^(?:[^\s@]+@[^\s:]+:.+|(?:~|\.{1,2})?\/)/.test(url)
+    ) {
+      return;
+    }
+    inspectionTimer.current = window.setTimeout(
+      () => void inspectRemote(url),
+      400,
+    );
+    return () => window.clearTimeout(inspectionTimer.current);
+  }, [
+    open,
+    remoteEditorTarget,
+    remoteUrl,
+    remoteInspection,
+    isInspectingRemote,
+    inspectionError,
+    inspectRemote,
+  ]);
+
+  const openRemoteEditor = useCallback(
+    (
+      configuration: GitRemoteConfiguration | null,
+      defaultName: string,
+      remote?: DraftRemoteEntry,
+    ) => {
       clearRemoteInspection();
-      setOriginalRemoteName(remote?.name ?? null);
-      setRemoteName(remote?.name ?? (hasRepository ? "" : "origin"));
+      setRemoteAction("apply");
+      setRemoteName(remote?.name ?? defaultName);
       setRemoteUrl(remote?.url ?? "");
       setSelectedLocalBranch(
         remote?.local_branch ??
-          remoteConfiguration?.current_branch ??
-          remoteConfiguration?.local_branches[0] ??
+          configuration?.current_branch ??
+          configuration?.local_branches[0] ??
           (hasRepository ? "" : "main"),
       );
-      setSelectedRemoteBranch(remote?.remote_branch ?? "");
-      setRemoteInspection(
-        remote?.remote_branch ? { branches: [remote.remote_branch] } : null,
-      );
       setRemoteEditorTarget(
-        remote ? { kind: "existing", id: remote.draftId } : { kind: "new" },
+        remote
+          ? { kind: "existing", id: remote.draftId }
+          : { kind: "new", id: `new:${++draftRemoteIdRef.current}` },
       );
-      if (remote?.url) {
-        const inspectionGeneration = inspectRequestIdRef.current;
-        window.requestAnimationFrame(() => {
-          window.requestAnimationFrame(() => {
-            if (inspectRequestIdRef.current !== inspectionGeneration) return;
-            void inspectRemote(remote.url, remote.remote_branch);
-          });
-        });
-      }
+      if (remote?.url) void inspectRemote(remote.url, remote.remote_branch);
     },
-    [clearRemoteInspection, hasRepository, inspectRemote, remoteConfiguration],
+    [clearRemoteInspection, hasRepository, inspectRemote],
   );
+
+  function showRemoteForm(remote?: DraftRemoteEntry) {
+    const hasOrigin = draftRemotes.some(
+      (draft) => !draft.deleted && draft.name === "origin",
+    );
+    openRemoteEditor(
+      remoteConfiguration,
+      hasRepository && hasOrigin ? "" : "origin",
+      remote,
+    );
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -284,13 +386,11 @@ export function GitSetupDialog({
     setDraftRemotes([]);
     setSelectedRemoteIds([]);
     setRemoteAction("apply");
-    setOriginalRemoteName(null);
     setRemoteName(hasRepository ? "" : "origin");
     setRemoteUrl("");
     setSelectedLocalBranch(hasRepository ? "" : "main");
     setIncludeGitignore(true);
     setGitignoreContent(DEFAULT_GITIGNORE);
-    setInitialRemoteDraft(null);
     clearRemoteInspection();
     if (!hasRepository) {
       setIsLoadingRemotes(false);
@@ -298,198 +398,123 @@ export function GitSetupDialog({
     }
 
     let cancelled = false;
-    void loadRemoteConfiguration().catch((error) => {
-      if (!cancelled) toast.error(formatError(error));
-    });
+    setIsLoadingRemotes(true);
+    void invoke<GitRemoteConfiguration>("git_project_remote_configuration", {
+      projectRoot: projectPath,
+    })
+      .then((configuration) => {
+        if (cancelled) return;
+        setRemoteConfiguration(configuration);
+        setDraftRemotes(
+          configuration.remotes.map((remote) => ({
+            ...remote,
+            draftId: remote.name,
+            originalName: remote.name,
+            changed: false,
+            deleted: false,
+          })),
+        );
+        if (configuration.remotes.length === 0) {
+          openRemoteEditor(configuration, "origin");
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) toast.error(formatError(error));
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingRemotes(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [clearRemoteInspection, hasRepository, loadRemoteConfiguration, open]);
-
-  const saveRemote = useCallback(async () => {
-    const nextRemoteName = remoteName.trim();
-    const nextRemoteUrl = remoteUrl.trim();
-    if (
-      !nextRemoteName ||
-      !nextRemoteUrl ||
-      isWorking ||
-      !remoteInspection ||
-      !selectedLocalBranch ||
-      !selectedRemoteBranch
-    ) {
-      return;
-    }
-    if (hasRepository) {
-      const nextRemote: GitRemoteEntry = {
-        name: nextRemoteName,
-        url: nextRemoteUrl,
-        local_branch: selectedLocalBranch,
-        remote_branch: selectedRemoteBranch,
-      };
-      if (remoteEditorTarget?.kind === "existing") {
-        const currentRemote = draftRemotes.find(
-          (remote) => remote.draftId === remoteEditorTarget.id,
-        );
-        if (!currentRemote) return;
-        const original = currentRemote.originalName
-          ? remoteConfiguration?.remotes.find(
-              (entry) => entry.name === currentRemote.originalName,
-            )
-          : null;
-        const changed =
-          !original ||
-          original.name !== nextRemote.name ||
-          original.url !== nextRemote.url ||
-          original.local_branch !== nextRemote.local_branch ||
-          original.remote_branch !== nextRemote.remote_branch;
-        setDraftRemotes((current) =>
-          current.map((remote) =>
-            remote.draftId === remoteEditorTarget.id
-              ? {
-                  ...nextRemote,
-                  draftId: remote.draftId,
-                  originalName: remote.originalName,
-                  changed,
-                  deleted: false,
-                }
-              : remote,
-          ),
-        );
-        setSelectedRemoteIds((current) =>
-          changed
-            ? current.includes(currentRemote.draftId)
-              ? current
-              : [...current, currentRemote.draftId]
-            : current.filter((id) => id !== currentRemote.draftId),
-        );
-      } else {
-        draftRemoteIdRef.current += 1;
-        const draftId = `new-${draftRemoteIdRef.current}`;
-        setDraftRemotes((current) => [
-          ...current,
-          {
-            ...nextRemote,
-            draftId,
-            originalName: null,
-            changed: true,
-            deleted: false,
-          },
-        ]);
-        setSelectedRemoteIds((current) => [...current, draftId]);
-      }
-      setRemoteEditorTarget(null);
-      clearRemoteInspection();
-      return;
-    }
-
-    setInitialRemoteDraft({
-      name: nextRemoteName,
-      url: nextRemoteUrl,
-      localBranch: selectedLocalBranch,
-      upstreamBranch:
-        remoteInspection.branches.length > 0 ? selectedRemoteBranch : null,
-    });
-    setRemoteEditorTarget(null);
-    setOriginalRemoteName(null);
-    clearRemoteInspection();
   }, [
     clearRemoteInspection,
-    draftRemotes,
     hasRepository,
-    isWorking,
-    remoteConfiguration,
-    remoteEditorTarget,
-    remoteInspection,
-    remoteName,
-    remoteUrl,
-    selectedLocalBranch,
-    selectedRemoteBranch,
+    openRemoteEditor,
+    open,
+    projectPath,
   ]);
 
+  const hasRemoteBranches = (remoteInspection?.branches.length ?? 0) > 0;
+  const canSaveRemote =
+    Boolean(remoteName.trim()) &&
+    Boolean(remoteUrl.trim()) &&
+    !isWorking &&
+    Boolean(remoteInspection) &&
+    !isInspectingRemote &&
+    (!hasRemoteBranches ||
+      (Boolean(selectedLocalBranch) && Boolean(selectedRemoteBranch)));
+  const candidate = editorDraft(
+    remoteEditorTarget,
+    canSaveRemote,
+    {
+      name: remoteName.trim(),
+      url: remoteUrl.trim(),
+      local_branch: hasRemoteBranches ? selectedLocalBranch : null,
+      remote_branch: hasRemoteBranches ? selectedRemoteBranch : null,
+    },
+    editingRemote,
+    remoteConfiguration,
+  );
+
+  function saveRemote() {
+    if (!candidate) return;
+    if (hasRepository) {
+      setDraftRemotes((current) =>
+        remoteEditorTarget?.kind === "new"
+          ? [...current, candidate]
+          : current.map((remote) =>
+              remote.draftId === candidate.draftId ? candidate : remote,
+            ),
+      );
+      setSelectedRemoteIds((current) => {
+        const others = current.filter((id) => id !== candidate.draftId);
+        return candidate.changed ? [...others, candidate.draftId] : others;
+      });
+    } else {
+      setDraftRemotes([{ ...candidate, changed: false }]);
+    }
+    cancelRemoteEdit();
+  }
+
   const pendingRemotes = draftRemotes.filter((remote) => remote.changed);
-  const selectedPendingCount = pendingRemotes.filter((remote) =>
-    selectedRemoteIds.includes(remote.draftId),
-  ).length;
   const selectedPendingRemotes = pendingRemotes.filter((remote) =>
     selectedRemoteIds.includes(remote.draftId),
   );
+  const selectedPendingCount = selectedPendingRemotes.length;
+  const effectiveApplyRemotes = selectedPendingRemotes.filter(
+    (remote) => remote.draftId !== remoteEditorTarget?.id,
+  );
+  if (candidate?.changed) effectiveApplyRemotes.push(candidate);
+  effectiveApplyRemotes.sort(
+    (left, right) => Number(right.deleted) - Number(left.deleted),
+  );
+  const canApply =
+    !isWorking &&
+    (!remoteEditorTarget || canSaveRemote) &&
+    effectiveApplyRemotes.length > 0;
+  const canDiscard =
+    !isWorking && !remoteEditorTarget && selectedPendingCount > 0;
+  const canContinue = remoteAction === "apply" ? canApply : canDiscard;
+  const unbornBranch = remoteConfiguration?.head_unborn
+    ? remoteConfiguration.current_branch
+    : null;
   const remoteActionCommands =
-    remoteAction === "discard"
-      ? []
-      : selectedPendingRemotes.flatMap((remote) => {
-          if (remote.deleted) {
-            return [
-              formatGitCommand([
-                "remote",
-                "remove",
-                remote.originalName ?? remote.name,
-              ]),
-            ];
-          }
-
-          const commands: string[] = [];
-          if (!remote.originalName) {
-            commands.push(
-              formatGitCommand(["remote", "add", remote.name, remote.url]),
-            );
-          } else {
-            if (remote.originalName !== remote.name) {
-              commands.push(
-                formatGitCommand([
-                  "remote",
-                  "rename",
-                  remote.originalName,
-                  remote.name,
-                ]),
-              );
-            }
-            commands.push(
-              formatGitCommand(["remote", "set-url", remote.name, remote.url]),
-            );
-          }
-          if (remote.local_branch && remote.remote_branch) {
-            commands.push(
-              formatGitCommand([
-                "fetch",
-                remote.name,
-                `refs/heads/${remote.remote_branch}:refs/remotes/${remote.name}/${remote.remote_branch}`,
-              ]),
-              formatGitCommand([
-                "branch",
-                "--set-upstream-to",
-                `${remote.name}/${remote.remote_branch}`,
-                remote.local_branch,
-              ]),
-            );
-          }
-          return commands;
-        });
+    remoteAction === "apply"
+      ? effectiveApplyRemotes.flatMap((remote) =>
+          remoteCommands(remote, unbornBranch),
+        )
+      : [];
+  const effectiveInitialRemoteDraft = hasRepository
+    ? null
+    : remoteEditorTarget
+      ? candidate
+      : draftRemotes[0];
+  const canInitialize = !isWorking && (!remoteEditorTarget || canSaveRemote);
   const initialSetupCommands = [
     formatGitCommand(["init", "-b", "main"]),
-    ...(initialRemoteDraft
-      ? [
-          formatGitCommand([
-            "remote",
-            "add",
-            initialRemoteDraft.name,
-            initialRemoteDraft.url,
-          ]),
-          ...(initialRemoteDraft.upstreamBranch
-            ? [
-                formatGitCommand([
-                  "fetch",
-                  initialRemoteDraft.name,
-                  `refs/heads/${initialRemoteDraft.upstreamBranch}:refs/remotes/${initialRemoteDraft.name}/${initialRemoteDraft.upstreamBranch}`,
-                ]),
-                formatGitCommand([
-                  "branch",
-                  "--set-upstream-to",
-                  `${initialRemoteDraft.name}/${initialRemoteDraft.upstreamBranch}`,
-                  initialRemoteDraft.localBranch,
-                ]),
-              ]
-            : []),
-        ]
+    ...(effectiveInitialRemoteDraft
+      ? remoteCommands(effectiveInitialRemoteDraft, "main")
       : []),
   ];
 
@@ -536,12 +561,7 @@ export function GitSetupDialog({
             (entry) => entry.name === remoteToRestore.originalName,
           )
         : null;
-      const changed =
-        !original ||
-        original.name !== remoteToRestore.name ||
-        original.url !== remoteToRestore.url ||
-        original.local_branch !== remoteToRestore.local_branch ||
-        original.remote_branch !== remoteToRestore.remote_branch;
+      const changed = remoteChanged(remoteToRestore, original ?? undefined);
       setDraftRemotes((current) =>
         current.map((remote) =>
           remote.draftId === remoteToRestore.draftId
@@ -560,17 +580,8 @@ export function GitSetupDialog({
     [remoteConfiguration],
   );
 
-  const continueRemoteAction = useCallback(async () => {
-    const selectedPendingRemotes = pendingRemotes.filter((remote) =>
-      selectedRemoteIds.includes(remote.draftId),
-    );
-    if (
-      isWorking ||
-      remoteEditorTarget ||
-      selectedPendingRemotes.length === 0
-    ) {
-      return;
-    }
+  async function continueRemoteAction() {
+    if (!canContinue) return;
     if (remoteAction === "discard") {
       const discardedRemoteIds = new Set(
         selectedPendingRemotes.map((remote) => remote.draftId),
@@ -608,10 +619,7 @@ export function GitSetupDialog({
 
     setIsWorking(true);
     try {
-      const orderedRemotes = [...selectedPendingRemotes].sort(
-        (left, right) => Number(right.deleted) - Number(left.deleted),
-      );
-      for (const remote of orderedRemotes) {
+      for (const remote of effectiveApplyRemotes) {
         if (remote.deleted) {
           await invoke<GitCommandResult>("git_project_delete_remote", {
             projectRoot: projectPath,
@@ -644,16 +652,17 @@ export function GitSetupDialog({
           localBranch: remote.local_branch,
           upstreamBranch: remote.remote_branch,
         });
+        const applied = {
+          ...remote,
+          originalName: remote.name,
+          changed: false,
+        };
         setDraftRemotes((current) =>
-          current.map((entry) =>
-            entry.draftId === remote.draftId
-              ? {
-                  ...entry,
-                  originalName: entry.name,
-                  changed: false,
-                }
-              : entry,
-          ),
+          current.some((entry) => entry.draftId === remote.draftId)
+            ? current.map((entry) =>
+                entry.draftId === remote.draftId ? applied : entry,
+              )
+            : [...current, applied],
         );
         setSelectedRemoteIds((current) =>
           current.filter((id) => id !== remote.draftId),
@@ -681,13 +690,25 @@ export function GitSetupDialog({
           };
         });
       }
+      if (candidate && !candidate.changed) {
+        // Reverting an earlier staged edit needs no Git command.
+        saveRemote();
+      } else {
+        cancelRemoteEdit();
+      }
       await onRepositoryReady();
       toast.success(
-        selectedPendingRemotes.length === 1
+        effectiveApplyRemotes.length === 1
           ? "Git remote change applied"
-          : `${selectedPendingRemotes.length} Git remote changes applied`,
+          : `${effectiveApplyRemotes.length} Git remote changes applied`,
       );
-      if (pendingRemotes.length === selectedPendingRemotes.length) {
+      if (
+        !pendingRemotes.some(
+          (remote) =>
+            remote.draftId !== candidate?.draftId &&
+            !selectedRemoteIds.includes(remote.draftId),
+        )
+      ) {
         onOpenChange(false);
       }
     } catch (error) {
@@ -695,17 +716,7 @@ export function GitSetupDialog({
     } finally {
       setIsWorking(false);
     }
-  }, [
-    isWorking,
-    onOpenChange,
-    onRepositoryReady,
-    pendingRemotes,
-    projectPath,
-    remoteAction,
-    remoteConfiguration,
-    remoteEditorTarget,
-    selectedRemoteIds,
-  ]);
+  }
 
   const openGithubNewRepository = useCallback(async () => {
     try {
@@ -720,34 +731,8 @@ export function GitSetupDialog({
     setRemoteEditorTarget(null);
   }, [clearRemoteInspection]);
 
-  const showInitialRemoteForm = useCallback(() => {
-    if (!initialRemoteDraft) {
-      showRemoteForm();
-      return;
-    }
-    showRemoteForm({
-      name: initialRemoteDraft.name,
-      url: initialRemoteDraft.url,
-      local_branch: initialRemoteDraft.localBranch,
-      remote_branch: initialRemoteDraft.upstreamBranch ?? "main",
-      draftId: "initial-remote",
-      originalName: initialRemoteDraft.name,
-      changed: true,
-      deleted: false,
-    });
-  }, [initialRemoteDraft, showRemoteForm]);
-
-  const canSaveRemote =
-    Boolean(remoteName.trim()) &&
-    Boolean(remoteUrl.trim()) &&
-    !isWorking &&
-    Boolean(remoteInspection) &&
-    Boolean(selectedLocalBranch) &&
-    Boolean(selectedRemoteBranch) &&
-    !isInspectingRemote;
-
-  const completeInitialSetup = useCallback(async () => {
-    if (isWorking) return;
+  async function completeInitialSetup() {
+    if (!canInitialize) return;
     setIsWorking(true);
     try {
       await invoke<GitCommandResult>("git_project_complete_setup", {
@@ -756,19 +741,19 @@ export function GitSetupDialog({
           ? gitignoreContent.trim() || DEFAULT_GITIGNORE
           : null,
       });
-      if (initialRemoteDraft) {
+      if (effectiveInitialRemoteDraft) {
         await invoke<GitCommandResult>("git_project_connect_remote", {
           projectRoot: projectPath,
-          remoteUrl: initialRemoteDraft.url,
-          remoteName: initialRemoteDraft.name,
-          upstreamBranch: initialRemoteDraft.upstreamBranch,
+          remoteUrl: effectiveInitialRemoteDraft.url,
+          remoteName: effectiveInitialRemoteDraft.name,
+          upstreamBranch: effectiveInitialRemoteDraft.remote_branch,
         });
       }
       onOpenChange(false);
       await onRepositoryReady();
       toast.success(
-        initialRemoteDraft
-          ? `Git repository initialized and connected to ${initialRemoteDraft.name}`
+        effectiveInitialRemoteDraft
+          ? `Git repository initialized and connected to ${effectiveInitialRemoteDraft.name}`
           : "Git repository initialized on main",
       );
     } catch (error) {
@@ -776,15 +761,7 @@ export function GitSetupDialog({
     } finally {
       setIsWorking(false);
     }
-  }, [
-    gitignoreContent,
-    includeGitignore,
-    initialRemoteDraft,
-    isWorking,
-    onOpenChange,
-    onRepositoryReady,
-    projectPath,
-  ]);
+  }
 
   const remoteEditorContent = (
     <div
@@ -809,7 +786,7 @@ export function GitSetupDialog({
           placeholder="origin"
           className="h-8 min-w-0 flex-1 rounded-lg bg-background dark:bg-muted"
           disabled={isWorking}
-          autoFocus={hasRepository && !originalRemoteName}
+          autoFocus={!remoteName}
         />
       </div>
       <div className="space-y-1.5">
@@ -831,14 +808,14 @@ export function GitSetupDialog({
               placeholder="https://github.com/you/project.git"
               className="h-8 rounded-lg bg-background pr-10 dark:bg-muted"
               disabled={isWorking}
-              autoFocus={!hasRepository}
+              autoFocus={Boolean(remoteName)}
               onBlur={() => {
                 if (!remoteInspection && !isInspectingRemote) {
                   void inspectRemote(remoteUrl);
                 }
               }}
               onKeyDown={(event) => {
-                if (event.key === "Enter") {
+                if (event.key === "Enter" && !isInspectingRemote) {
                   event.preventDefault();
                   void inspectRemote(remoteUrl);
                 }
@@ -885,7 +862,9 @@ export function GitSetupDialog({
             <Select
               value={selectedLocalBranch || undefined}
               onValueChange={setSelectedLocalBranch}
-              disabled={!remoteConfiguration?.local_branches.length}
+              disabled={
+                isWorking || !remoteConfiguration?.local_branches.length
+              }
             >
               <SelectTrigger
                 aria-label="Local branch"
@@ -917,31 +896,26 @@ export function GitSetupDialog({
         />
         <div className="min-w-0 flex-1">
           <Select
-            value={selectedRemoteBranch || undefined}
+            value={selectedRemoteBranch}
             onValueChange={setSelectedRemoteBranch}
-            disabled={!remoteInspection || isInspectingRemote}
+            disabled={!hasRemoteBranches || isInspectingRemote || isWorking}
           >
             <SelectTrigger
               aria-label="Remote branch"
-              className="h-8 w-full rounded-lg bg-background shadow-none dark:bg-muted"
+              className="h-8 w-full rounded-lg bg-background shadow-none disabled:opacity-60 data-[placeholder]:text-foreground max-sm:gap-1 max-sm:px-2 dark:bg-muted"
             >
               <SelectValue
                 placeholder={
                   isInspectingRemote
                     ? "Verifying..."
-                    : remoteInspection
-                      ? "Remote branch"
-                      : "No remote branches"
+                    : remoteInspection && !hasRemoteBranches
+                      ? "No branches yet"
+                      : "Remote branch"
                 }
               />
             </SelectTrigger>
             <SelectContent position="popper" align="end" className="rounded-xl">
-              {(remoteInspection?.branches.length
-                ? remoteInspection.branches
-                : remoteInspection && !hasRepository
-                  ? ["main"]
-                  : []
-              ).map((branch) => (
+              {remoteInspection?.branches.map((branch) => (
                 <SelectItem key={branch} value={branch}>
                   {branch}
                 </SelectItem>
@@ -960,7 +934,7 @@ export function GitSetupDialog({
           type="button"
           aria-label={originalRemoteName ? "Save changes" : "Add remote"}
           className="flex size-6 shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-muted-foreground/10 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
-          onClick={() => void saveRemote()}
+          onClick={saveRemote}
           disabled={!canSaveRemote}
         >
           <SaveIcon className="size-3.5" />
@@ -980,6 +954,25 @@ export function GitSetupDialog({
     </>
   );
 
+  const remoteList = (
+    <RemoteList
+      remotes={draftRemotes}
+      initialSetup={!hasRepository}
+      isWorking={isWorking}
+      isLoading={isLoadingRemotes}
+      onEdit={showRemoteForm}
+      onDelete={deleteRemoteDraft}
+      onRestore={restoreRemoteDraft}
+      selectedRemoteIds={selectedRemoteIds}
+      onSelectionChange={setSelectedRemoteIds}
+      onAdd={() => showRemoteForm()}
+      onCreateGithub={openGithubNewRepository}
+      editorTarget={remoteEditorTarget}
+      editor={remoteEditorContent}
+      editorActions={remoteEditorActions}
+    />
+  );
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -997,27 +990,14 @@ export function GitSetupDialog({
 
         {hasRepository ? (
           <div className="app-scrollbar min-h-0 min-w-0 space-y-4 overflow-y-auto pt-3 pr-1">
-            <RemoteList
-              remotes={draftRemotes}
-              isLoading={isLoadingRemotes}
-              onEdit={showRemoteForm}
-              onDelete={deleteRemoteDraft}
-              onRestore={restoreRemoteDraft}
-              selectedRemoteIds={selectedRemoteIds}
-              onSelectionChange={setSelectedRemoteIds}
-              onAdd={() => showRemoteForm()}
-              onCreateGithub={openGithubNewRepository}
-              editorTarget={remoteEditorTarget}
-              editor={remoteEditorContent}
-              editorActions={remoteEditorActions}
-            />
+            {remoteList}
             <RemoteActionSelector
               value={remoteAction}
               onChange={setRemoteAction}
-              selectedCount={selectedRemoteIds.length}
-              disabled={
-                pendingRemotes.length === 0 || selectedRemoteIds.length === 0
-              }
+              applyCount={effectiveApplyRemotes.length}
+              discardCount={selectedPendingCount}
+              canApply={canApply}
+              canDiscard={canDiscard}
               commands={remoteActionCommands}
               showGitCommand={showGitCommand}
               onShowGitCommandChange={onShowGitCommandChange}
@@ -1054,30 +1034,7 @@ export function GitSetupDialog({
                 />
               ) : null}
             </div>
-            <div className="-ml-1 overflow-visible pl-1">
-              {remoteEditorTarget !== null ? (
-                <div
-                  className="flex items-start gap-3 py-3"
-                  data-testid="git-remote-new-row"
-                >
-                  <RemoteRowActionRail actionLabel="New remote actions">
-                    {remoteEditorActions}
-                  </RemoteRowActionRail>
-                  <div className="min-w-0 flex-1">{remoteEditorContent}</div>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="flex w-full items-center gap-2 py-3 text-left font-medium text-sm transition-colors hover:text-foreground disabled:opacity-50"
-                  onClick={showInitialRemoteForm}
-                  disabled={isWorking}
-                >
-                  <PlusIcon className="size-4 text-muted-foreground" />
-                  Add remote
-                </button>
-              )}
-              <GithubNewRepositoryButton onClick={openGithubNewRepository} />
-            </div>
+            {remoteList}
             <div className="space-y-1.5 border-sidebar-border border-t pt-4">
               <div className="font-semibold text-foreground text-sm">
                 Action
@@ -1104,11 +1061,7 @@ export function GitSetupDialog({
               type="button"
               className="rounded-lg"
               onClick={() => void continueRemoteAction()}
-              disabled={
-                isWorking ||
-                remoteEditorTarget !== null ||
-                selectedPendingCount === 0
-              }
+              disabled={!canContinue}
             >
               {isWorking ? "Applying..." : "Continue"}
             </Button>
@@ -1119,7 +1072,7 @@ export function GitSetupDialog({
               type="button"
               className="rounded-lg"
               onClick={() => void completeInitialSetup()}
-              disabled={isWorking || remoteEditorTarget !== null}
+              disabled={!canInitialize}
             >
               {isWorking ? "Initializing..." : "Initialize"}
             </Button>
@@ -1132,6 +1085,8 @@ export function GitSetupDialog({
 
 function RemoteList({
   remotes,
+  initialSetup,
+  isWorking,
   isLoading,
   onEdit,
   onDelete,
@@ -1145,6 +1100,8 @@ function RemoteList({
   editorActions,
 }: {
   remotes: DraftRemoteEntry[];
+  initialSetup: boolean;
+  isWorking: boolean;
   isLoading: boolean;
   onEdit: (remote: DraftRemoteEntry) => void;
   onDelete: (remote: DraftRemoteEntry) => void;
@@ -1173,12 +1130,20 @@ function RemoteList({
 
   return (
     <div className="min-w-0 space-y-1.5">
-      {showConfiguredHeading ? (
+      {!initialSetup && showConfiguredHeading ? (
         <div className="font-semibold text-foreground text-sm">
-          Configured Remote
+          {configuredRemotes.length === 0 && editorTarget?.kind === "new"
+            ? "New Remote"
+            : "Configured Remote"}
         </div>
       ) : null}
-      <div className="-ml-1 max-h-[calc(100vh-23rem)] overflow-y-auto pl-1">
+      <div
+        className={
+          initialSetup
+            ? "-ml-1 overflow-visible pl-1"
+            : "-ml-1 max-h-[calc(100vh-23rem)] overflow-y-auto pl-1"
+        }
+      >
         {isLoading ? (
           <div className="flex items-center gap-2 py-4 text-muted-foreground text-xs">
             <Loader2Icon className="size-3.5 animate-spin" />
@@ -1190,6 +1155,9 @@ function RemoteList({
               editorTarget?.kind === "existing" &&
               editorTarget.id === remote.draftId;
             const isSelected = selectedRemoteIds.includes(remote.draftId);
+            const deleteLabel = remote.deleted
+              ? `Undo delete remote ${remote.name}`
+              : `${initialSetup ? "Remove" : "Delete"} remote ${remote.name}`;
             const isFirstModified =
               remote.changed &&
               (index === 0 || !orderedRemotes[index - 1]?.changed);
@@ -1223,7 +1191,11 @@ function RemoteList({
                   </>
                 ) : null}
                 <div
-                  className="border-sidebar-border border-b py-3"
+                  className={
+                    initialSetup
+                      ? "py-3"
+                      : "border-sidebar-border border-b py-3"
+                  }
                   data-testid={`git-remote-row-${remote.name}`}
                   data-pending-change={remote.changed ? "true" : undefined}
                   data-pending-delete={remote.deleted ? "true" : undefined}
@@ -1261,30 +1233,22 @@ function RemoteList({
                               type="button"
                               aria-label={`Edit remote ${remote.name}`}
                               className="flex size-6 shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-muted-foreground/10 hover:text-foreground"
+                              disabled={isWorking}
                               onClick={() => onEdit(remote)}
                             >
                               <PencilIcon className="size-3.5" />
                             </button>
                           </Hint>
-                          <Hint
-                            content={
-                              remote.deleted
-                                ? `Undo delete remote ${remote.name}`
-                                : `Delete remote ${remote.name}`
-                            }
-                          >
+                          <Hint content={deleteLabel}>
                             <button
                               type="button"
-                              aria-label={
-                                remote.deleted
-                                  ? `Undo delete remote ${remote.name}`
-                                  : `Delete remote ${remote.name}`
-                              }
+                              aria-label={deleteLabel}
                               className={`flex size-6 shrink-0 items-center justify-center border-muted-foreground/10 border-t transition-colors hover:bg-orange-500/15 hover:text-orange-400 ${
                                 remote.deleted
                                   ? "text-orange-400"
                                   : "text-muted-foreground"
                               }`}
+                              disabled={isWorking}
                               onClick={() =>
                                 remote.deleted
                                   ? onRestore(remote)
@@ -1368,15 +1332,15 @@ function RemoteList({
             </RemoteRowActionRail>
             <div className="min-w-0 flex-1">{editor}</div>
           </div>
-        ) : (
+        ) : initialSetup && remotes.length > 0 ? null : (
           <button
             type="button"
             className="flex w-full items-center gap-2 py-3 text-left font-medium text-sm transition-colors hover:text-foreground disabled:opacity-50"
             onClick={onAdd}
-            disabled={isLoading || editorTarget !== null}
+            disabled={isLoading || isWorking || editorTarget !== null}
           >
             <PlusIcon className="size-4 text-muted-foreground" />
-            New remote
+            {initialSetup ? "Add remote" : "New remote"}
           </button>
         )}
         <GithubNewRepositoryButton onClick={onCreateGithub} />
@@ -1429,16 +1393,20 @@ function RemoteRowActionRail({
 function RemoteActionSelector({
   value,
   onChange,
-  selectedCount,
-  disabled,
+  applyCount,
+  discardCount,
+  canApply,
+  canDiscard,
   commands,
   showGitCommand,
   onShowGitCommandChange,
 }: {
   value: RemoteAction;
   onChange: (value: RemoteAction) => void;
-  selectedCount: number;
-  disabled: boolean;
+  applyCount: number;
+  discardCount: number;
+  canApply: boolean;
+  canDiscard: boolean;
   commands: string[];
   showGitCommand: boolean;
   onShowGitCommandChange: (expanded: boolean) => void;
@@ -1451,11 +1419,11 @@ function RemoteActionSelector({
           type="button"
           className="flex w-full items-center justify-between border-sidebar-border border-b py-2 pr-3 pl-2 text-left text-sm transition-colors hover:bg-muted/35 disabled:cursor-not-allowed disabled:opacity-40"
           onClick={() => onChange("apply")}
-          disabled={disabled}
+          disabled={!canApply}
         >
           <span className="inline-flex items-center gap-2">
             <SaveIcon className="size-3.5 text-muted-foreground" />
-            <span>Apply Selected ({selectedCount})</span>
+            <span>Apply Selected ({applyCount})</span>
           </span>
           {value === "apply" ? (
             <CheckIcon className="size-4 text-foreground" />
@@ -1465,11 +1433,11 @@ function RemoteActionSelector({
           type="button"
           className="flex w-full items-center justify-between py-2 pr-3 pl-2 text-left text-sm transition-colors hover:bg-muted/35 disabled:cursor-not-allowed disabled:opacity-40"
           onClick={() => onChange("discard")}
-          disabled={disabled}
+          disabled={!canDiscard}
         >
           <span className="inline-flex items-center gap-2">
             <RotateCcwIcon className="size-3.5 text-muted-foreground" />
-            <span>Discard Selected ({selectedCount})</span>
+            <span>Discard Selected ({discardCount})</span>
           </span>
           {value === "discard" ? (
             <CheckIcon className="size-4 text-foreground" />

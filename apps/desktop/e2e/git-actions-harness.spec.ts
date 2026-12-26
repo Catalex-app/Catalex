@@ -1,4 +1,4 @@
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { saveEvidence } from "./evidence";
 
 async function settleDialog(dialog: Locator) {
@@ -1145,9 +1145,19 @@ test("a project without Git can configure gitignore and a remote inline", async 
     )
     .toBe(0);
   await expect(remoteEditor).toBeHidden();
+  const staged = dialog.getByTestId("git-remote-row-origin");
+  await expect(staged.getByText("origin", { exact: true })).toBeVisible();
   await expect(
-    dialog.getByRole("button", { name: "Add remote" }),
+    staged.getByText("https://github.com/example/paper.git"),
   ).toBeVisible();
+  await expect(
+    staged.getByRole("button", { name: "Edit remote origin" }),
+  ).toBeVisible();
+  await expect(
+    staged.getByRole("button", { name: "Remove remote origin" }),
+  ).toBeVisible();
+  await expect(dialog.getByText("Select All")).toHaveCount(0);
+  await saveEvidence(page, "test-results/git-actions-setup-staged-remote.png");
 
   await dialog.getByRole("button", { name: "Initialize" }).click();
   await expect(dialog).toBeHidden();
@@ -1230,6 +1240,253 @@ test("setup without a remote only initializes Git", async ({ page }) => {
   expect(
     commands.filter((entry) => entry.command === "git_project_connect_remote"),
   ).toHaveLength(0);
+});
+
+const emptyUrl = "https://github.com/example/empty-paper.git";
+const paperUrl = "https://github.com/example/paper.git";
+
+async function openGitRemote(page: Page) {
+  await page.getByRole("button", { name: "More git actions" }).click();
+  await page.getByRole("menuitem", { name: "Git Remote" }).click();
+  return page.getByRole("dialog", { name: "Git remote configuration" });
+}
+
+function gitSetupCommands(page: Page) {
+  return page.evaluate(
+    () =>
+      (
+        window as Window & {
+          __gitSetupCommands?: Array<{
+            command: string;
+            args?: Record<string, unknown>;
+          }>;
+        }
+      ).__gitSetupCommands ?? [],
+  );
+}
+
+test("a fresh repository can add an empty remote directly after pasting its URL", async ({
+  page,
+}) => {
+  await page.goto("/?debug=git-actions&repo=fresh");
+  const dialog = await openGitRemote(page);
+  await expect(dialog.getByText("New Remote", { exact: true })).toBeVisible();
+  const row = dialog.getByTestId("git-remote-new-row");
+  await expect(row.getByLabel("Name:")).toHaveValue("origin");
+  await expect(row.getByLabel("Local branch")).toHaveText("main");
+  const url = row.getByLabel("URL:");
+  await expect(url).toBeFocused();
+  const branch = row.getByLabel("Remote branch");
+  await expect(branch).toHaveText("Remote branch");
+  const proceed = dialog.getByRole("button", { name: "Continue" });
+  await expect(proceed).toBeDisabled();
+  await url.fill(emptyUrl);
+  await expect(
+    row.getByRole("status", { name: "Remote verified" }),
+  ).toBeVisible();
+  await expect(url).toBeFocused();
+  await expect(branch).toBeDisabled();
+  await expect(branch).toHaveText("No branches yet");
+  await expect(
+    dialog.getByRole("button", { name: "Apply Selected (1)" }),
+  ).toBeEnabled();
+  await expect(
+    dialog.getByRole("button", { name: /Discard Selected/ }),
+  ).toBeDisabled();
+  await expect(proceed).toBeEnabled();
+  await dialog.getByRole("button", { name: "Show git command" }).click();
+  await expect(
+    dialog.getByTestId("git-command-preview").locator("code"),
+  ).toHaveText([`git remote add origin ${emptyUrl}`]);
+  await expect(dialog.getByTestId("git-command-preview")).toBeInViewport({
+    ratio: 1,
+  });
+  await saveEvidence(page, "test-results/git-actions-fresh-empty-remote.png");
+  await proceed.click();
+  await expect(dialog).toBeHidden();
+  const commands = await gitSetupCommands(page);
+  expect(
+    commands.filter((entry) => entry.command === "git_remote_inspect"),
+  ).toHaveLength(1);
+  expect(
+    commands.filter((entry) => entry.command === "git_project_save_remote"),
+  ).toEqual([
+    {
+      command: "git_project_save_remote",
+      args: {
+        projectRoot: "/tmp/catalex-git-actions-harness",
+        originalRemoteName: null,
+        remoteName: "origin",
+        remoteUrl: emptyUrl,
+        localBranch: null,
+        upstreamBranch: null,
+      },
+    },
+  ]);
+  const reopened = await openGitRemote(page);
+  await expect(
+    reopened.getByTestId("git-remote-row-origin").getByText("Not configured"),
+  ).toHaveCount(2);
+});
+
+test("a fresh repository can track a populated remote directly", async ({
+  page,
+}) => {
+  await page.goto("/?debug=git-actions&repo=fresh");
+  const dialog = await openGitRemote(page);
+  const url = dialog.getByLabel("URL:");
+  await url.fill(paperUrl);
+  await url.blur();
+  await expect(dialog.getByLabel("Remote verified")).toBeVisible();
+  await expect(dialog.getByLabel("Remote branch")).toHaveText("main");
+  await dialog.getByRole("button", { name: "Show git command" }).click();
+  await expect(
+    dialog.getByTestId("git-command-preview").locator("code"),
+  ).toHaveText([
+    `git remote add origin ${paperUrl}`,
+    "git fetch origin refs/heads/main:refs/remotes/origin/main",
+    "git config branch.main.remote origin",
+    "git config branch.main.merge refs/heads/main",
+  ]);
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(dialog).toBeHidden();
+  const commands = await gitSetupCommands(page);
+  expect(
+    commands.filter((entry) => entry.command === "git_remote_inspect"),
+  ).toHaveLength(1);
+  expect(
+    commands.find((entry) => entry.command === "git_project_save_remote")?.args,
+  ).toMatchObject({
+    remoteName: "origin",
+    remoteUrl: paperUrl,
+    localBranch: "main",
+    upstreamBranch: "main",
+  });
+});
+
+test("initial setup connects an empty remote without staging it first", async ({
+  page,
+}) => {
+  await page.goto("/?debug=git-actions&repo=none");
+  await page.getByRole("button", { name: "Set up Git" }).click();
+  const dialog = page.getByRole("dialog", { name: "Set up Git" });
+  await dialog.getByRole("button", { name: "Add remote" }).click();
+  const initialize = dialog.getByRole("button", { name: "Initialize" });
+  await expect(initialize).toBeDisabled();
+  const url = dialog.getByLabel("URL:");
+  await expect(url).toBeFocused();
+  await url.fill(emptyUrl);
+  await expect(dialog.getByLabel("Remote verified")).toBeVisible();
+  await expect(dialog.getByLabel("Remote branch")).toHaveText(
+    "No branches yet",
+  );
+  await expect(dialog.getByLabel("Remote branch")).toBeDisabled();
+  await expect(initialize).toBeEnabled();
+  await dialog.getByRole("button", { name: "Show git command" }).click();
+  await expect(
+    dialog.getByTestId("git-command-preview").locator("code"),
+  ).toHaveText(["git init -b main", `git remote add origin ${emptyUrl}`]);
+  await initialize.click();
+  await expect(dialog).toBeHidden();
+  const commands = await gitSetupCommands(page);
+  const setup = commands.filter((entry) =>
+    ["git_project_complete_setup", "git_project_connect_remote"].includes(
+      entry.command,
+    ),
+  );
+  expect(setup.map((entry) => entry.command)).toEqual([
+    "git_project_complete_setup",
+    "git_project_connect_remote",
+  ]);
+  expect(setup[1]?.args).toMatchObject({
+    remoteName: "origin",
+    remoteUrl: emptyUrl,
+    upstreamBranch: null,
+  });
+});
+
+test("direct edits apply with checked changes and leave unchecked drafts open", async ({
+  page,
+}) => {
+  await page.goto("/?debug=git-actions");
+  const dialog = await openGitRemote(page);
+  const proceed = dialog.getByRole("button", { name: "Continue" });
+  await dialog.getByRole("button", { name: "Edit remote origin" }).click();
+  await expect(dialog.getByLabel("Remote verified")).toBeVisible();
+  await expect(proceed).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  await dialog.getByRole("button", { name: "New remote" }).click();
+  await expect(dialog.getByLabel("Name:")).toBeFocused();
+  await dialog.getByLabel("Name:").fill("backup");
+  await dialog.getByLabel("URL:").fill(paperUrl);
+  await dialog.getByLabel("URL:").press("Enter");
+  await dialog.getByRole("button", { name: "Add remote" }).click();
+  await dialog.getByRole("button", { name: "Select remote backup" }).click();
+  await dialog.getByRole("button", { name: "Delete remote overleaf" }).click();
+  await dialog.getByRole("button", { name: "Discard Selected (1)" }).click();
+  await dialog.getByRole("button", { name: "Edit remote origin" }).click();
+  await dialog.getByLabel("URL:").fill(emptyUrl);
+  await expect(
+    dialog.getByRole("button", { name: "Apply Selected (2)" }),
+  ).toBeEnabled();
+  await expect(
+    dialog.getByRole("button", { name: "Discard Selected (1)" }),
+  ).toBeDisabled();
+  await dialog.getByRole("button", { name: "Show git command" }).click();
+  await expect(
+    dialog.getByTestId("git-command-preview").locator("code"),
+  ).toHaveText([
+    "git remote remove overleaf",
+    `git remote set-url origin ${emptyUrl}`,
+  ]);
+  await proceed.click();
+  const origin = dialog.getByTestId("git-remote-row-origin");
+  await expect(origin.getByText(emptyUrl)).toBeVisible();
+  await expect(origin.getByText("Not configured")).toHaveCount(2);
+  await expect(dialog.getByTestId("git-remote-row-backup")).toHaveAttribute(
+    "data-pending-change",
+    "true",
+  );
+  await expect(proceed).toBeDisabled();
+  const saves = (await gitSetupCommands(page)).filter(
+    (entry) => entry.command === "git_project_save_remote",
+  );
+  expect(saves).toHaveLength(1);
+  expect(saves[0]?.args).toMatchObject({
+    originalRemoteName: "origin",
+    remoteUrl: emptyUrl,
+    localBranch: null,
+    upstreamBranch: null,
+  });
+});
+
+test("an empty setup draft can be edited, cancelled and removed", async ({
+  page,
+}) => {
+  await page.goto("/?debug=git-actions&repo=none");
+  await page.getByRole("button", { name: "Set up Git" }).click();
+  const dialog = page.getByRole("dialog", { name: "Set up Git" });
+  const add = dialog.getByRole("button", { name: "Add remote" });
+  await add.click();
+  await dialog.getByLabel("URL:").fill("./empty-project");
+  await expect(dialog.getByLabel("Remote verified")).toBeVisible();
+  await add.click();
+  const row = dialog.getByTestId("git-remote-row-origin");
+  await expect(row.getByText("Not configured")).toHaveCount(2);
+  await row.getByRole("button", { name: "Edit remote origin" }).click();
+  await expect(dialog.getByLabel("Remote branch")).toHaveText(
+    "No branches yet",
+  );
+  await dialog.getByLabel("URL:").fill(paperUrl);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(row.getByText("./empty-project")).toBeVisible();
+  await row.getByRole("button", { name: "Remove remote origin" }).click();
+  await expect(add).toBeVisible();
+  await dialog.getByRole("button", { name: "Show git command" }).click();
+  await expect(
+    dialog.getByTestId("git-command-preview").locator("code"),
+  ).toHaveText(["git init -b main"]);
 });
 
 test("a configured repository can manage multiple Git remotes", async ({

@@ -163,6 +163,7 @@ pub struct GitRemoteConfiguration {
     pub remotes: Vec<GitRemoteEntry>,
     pub local_branches: Vec<String>,
     pub current_branch: Option<String>,
+    pub head_unborn: bool,
 }
 
 #[derive(Serialize)]
@@ -2058,6 +2059,115 @@ pub fn git_project_complete_setup(
     })
 }
 
+fn unborn_head_branch(repo: &Repository) -> Option<String> {
+    if repo.head().err()?.code() != git2::ErrorCode::UnbornBranch {
+        return None;
+    }
+    repo.find_reference("HEAD")
+        .ok()?
+        .symbolic_target()?
+        .strip_prefix("refs/heads/")
+        .map(str::to_owned)
+}
+
+fn current_head_branch(repo: &Repository) -> Option<String> {
+    repo.head()
+        .ok()
+        .filter(|head| head.is_branch())
+        .and_then(|head| head.shorthand().map(str::to_owned))
+        .or_else(|| unborn_head_branch(repo))
+}
+
+fn configure_branch_upstream(
+    repo: &Repository,
+    project_root: &str,
+    remote_name: &str,
+    local_branch: &str,
+    upstream_branch: &str,
+) -> Result<(), String> {
+    if !git2::Reference::is_valid_name(&format!("refs/heads/{local_branch}")) {
+        return Err("Local branch name is invalid".to_string());
+    }
+    let full_branch_ref = format!("refs/heads/{upstream_branch}");
+    if !git2::Reference::is_valid_name(&full_branch_ref) {
+        return Err("Remote branch name is invalid".to_string());
+    }
+    let exists = repo
+        .find_branch(local_branch, git2::BranchType::Local)
+        .is_ok();
+    if !exists && unborn_head_branch(repo).as_deref() != Some(local_branch) {
+        return Err(format!("The local branch {local_branch} does not exist"));
+    }
+
+    let tracking_branch = format!("{remote_name}/{upstream_branch}");
+    let refspec = format!("{full_branch_ref}:refs/remotes/{tracking_branch}");
+    let fetch = run_git(project_root, &["fetch", remote_name, &refspec])?;
+    if !fetch.status.success() {
+        let message = parse_git_output(&fetch);
+        return Err(if message.trim().is_empty() {
+            format!("Failed to fetch {tracking_branch}")
+        } else {
+            message
+        });
+    }
+
+    if exists {
+        let output = run_git(
+            project_root,
+            &[
+                "branch",
+                "--set-upstream-to",
+                &tracking_branch,
+                local_branch,
+            ],
+        )?;
+        if !output.status.success() {
+            let message = parse_git_output(&output);
+            return Err(if message.trim().is_empty() {
+                "Failed to set the tracking branch".to_string()
+            } else {
+                message
+            });
+        }
+    } else {
+        // Git cannot set the upstream via 'branch' until the first commit.
+        let mut config = repo
+            .config()
+            .map_err(|error| format!("Failed to open Git configuration: {error}"))?;
+        config
+            .set_str(&format!("branch.{local_branch}.remote"), remote_name)
+            .map_err(|error| format!("Failed to record the upstream remote: {error}"))?;
+        config
+            .set_str(&format!("branch.{local_branch}.merge"), &full_branch_ref)
+            .map_err(|error| format!("Failed to record the upstream branch: {error}"))?;
+    }
+    Ok(())
+}
+
+fn clear_remote_tracking(repo: &Repository, remote_name: &str) -> Result<(), git2::Error> {
+    // Inspect local config directly so unborn branches are covered too.
+    let mut config = repo.config()?.open_level(git2::ConfigLevel::Local)?;
+    let mut branches = BTreeSet::new();
+    config
+        .entries(Some(r"^branch\..+\.remote$"))?
+        .for_each(|entry| {
+            if entry.value() == Some(remote_name) {
+                if let Some(prefix) = entry.name().and_then(|name| name.strip_suffix(".remote")) {
+                    branches.insert(prefix.to_owned());
+                }
+            }
+        })?;
+    for prefix in branches {
+        config.remove(&format!("{prefix}.remote"))?;
+        if let Err(error) = config.remove_multivar(&format!("{prefix}.merge"), ".*") {
+            if error.code() != git2::ErrorCode::NotFound {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn git_project_connect_remote(
     project_root: String,
     remote_url: String,
@@ -2114,66 +2224,15 @@ pub fn git_project_connect_remote(
         .map(str::trim)
         .filter(|branch| !branch.is_empty())
     {
-        let full_branch_ref = format!("refs/heads/{upstream_branch}");
-        if !git2::Reference::is_valid_name(&full_branch_ref) {
-            return Err("Remote branch name is invalid".to_string());
-        }
-        let local_branch_output = run_git(&project_root, &["branch", "--show-current"])?;
-        let local_branch = String::from_utf8_lossy(&local_branch_output.stdout)
-            .trim()
-            .to_string();
-        if !local_branch_output.status.success() || local_branch.is_empty() {
-            return Err("Check out a local branch before setting its upstream".to_string());
-        }
-
-        let remote_tracking_ref = format!("refs/remotes/{remote_name}/{upstream_branch}");
-        let fetch_refspec = format!("{full_branch_ref}:{remote_tracking_ref}");
-        let fetch_output = run_git_dynamic(
+        let local_branch = current_head_branch(&repo)
+            .ok_or_else(|| "Check out a local branch before setting its upstream".to_string())?;
+        configure_branch_upstream(
+            &repo,
             &project_root,
-            &["fetch".to_string(), remote_name.to_string(), fetch_refspec],
+            remote_name,
+            &local_branch,
+            upstream_branch,
         )?;
-        if !fetch_output.status.success() {
-            let combined = parse_git_output(&fetch_output);
-            return Err(if combined.trim().is_empty() {
-                format!("Failed to fetch {remote_name}/{upstream_branch}")
-            } else {
-                combined
-            });
-        }
-
-        if repo
-            .find_branch(&local_branch, git2::BranchType::Local)
-            .is_ok()
-        {
-            let tracking_branch = format!("{remote_name}/{upstream_branch}");
-            let set_upstream_output = run_git_dynamic(
-                &project_root,
-                &[
-                    "branch".to_string(),
-                    "--set-upstream-to".to_string(),
-                    tracking_branch,
-                    local_branch.clone(),
-                ],
-            )?;
-            if !set_upstream_output.status.success() {
-                let combined = parse_git_output(&set_upstream_output);
-                return Err(if combined.trim().is_empty() {
-                    "Failed to set the tracking branch".to_string()
-                } else {
-                    combined
-                });
-            }
-        } else {
-            let mut config = repo
-                .config()
-                .map_err(|error| format!("Failed to open Git configuration: {error}"))?;
-            config
-                .set_str(&format!("branch.{local_branch}.remote"), remote_name)
-                .map_err(|error| format!("Failed to record the upstream remote: {error}"))?;
-            config
-                .set_str(&format!("branch.{local_branch}.merge"), &full_branch_ref)
-                .map_err(|error| format!("Failed to record the upstream branch: {error}"))?;
-        }
     }
 
     Ok(GitCommandResult {
@@ -2249,20 +2308,13 @@ pub fn git_project_remote_configuration(
     project_root: String,
 ) -> Result<GitRemoteConfiguration, String> {
     let repo = open_project_repo(&project_root)?;
-    let current_branch = repo
-        .head()
-        .ok()
-        .filter(|head| head.is_branch())
-        .and_then(|head| head.shorthand().map(str::to_string));
-
+    let current_branch = current_head_branch(&repo);
     let mut local_branches = repo
         .branches(Some(git2::BranchType::Local))
         .map_err(|error| format!("Failed to list local branches: {error}"))?
         .filter_map(Result::ok)
         .filter_map(|(branch, _)| branch.name().ok().flatten().map(str::to_string))
         .collect::<Vec<_>>();
-    local_branches.sort();
-
     let mut remote_names = repo
         .remotes()
         .map_err(|error| format!("Failed to list Git remotes: {error}"))?
@@ -2279,7 +2331,7 @@ pub fn git_project_remote_configuration(
     let mut remote_names_by_length = remote_names.clone();
     remote_names_by_length.sort_by_key(|name| std::cmp::Reverse(name.len()));
 
-    let tracking_branches = repo
+    let mut tracking_branches = repo
         .branches(Some(git2::BranchType::Local))
         .map_err(|error| format!("Failed to inspect local branches: {error}"))?
         .filter_map(Result::ok)
@@ -2297,6 +2349,27 @@ pub fn git_project_remote_configuration(
             Some((remote_name, local_branch, remote_branch))
         })
         .collect::<Vec<_>>();
+
+    let unborn = current_branch
+        .as_ref()
+        .filter(|name| !local_branches.contains(name));
+    if let Some(branch) = unborn {
+        local_branches.push(branch.clone());
+        let config = repo
+            .config()
+            .map_err(|error| format!("Failed to read Git configuration: {error}"))?;
+        if let (Ok(remote), Ok(merge)) = (
+            config.get_string(&format!("branch.{branch}.remote")),
+            config.get_string(&format!("branch.{branch}.merge")),
+        ) {
+            if let Some(upstream) = merge.strip_prefix("refs/heads/") {
+                if remote_names.contains(&remote) {
+                    tracking_branches.push((remote, branch.clone(), upstream.to_owned()));
+                }
+            }
+        }
+    }
+    local_branches.sort();
 
     let remotes = remote_names
         .into_iter()
@@ -2329,6 +2402,7 @@ pub fn git_project_remote_configuration(
     Ok(GitRemoteConfiguration {
         remotes,
         local_branches,
+        head_unborn: unborn.is_some(),
         current_branch,
     })
 }
@@ -2359,11 +2433,11 @@ pub fn git_project_save_remote(
     }
 
     let repo = open_project_repo(&project_root)?;
-    match original_remote_name
+    let original_remote_name = original_remote_name
         .as_deref()
         .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
+        .filter(|name| !name.is_empty());
+    match original_remote_name {
         Some(original_name) => {
             repo.find_remote(original_name)
                 .map_err(|_| format!("The {original_name} remote no longer exists"))?;
@@ -2409,51 +2483,21 @@ pub fn git_project_save_remote(
             .filter(|branch| !branch.is_empty()),
     ) {
         (Some(local_branch), Some(upstream_branch)) => {
-            if !git2::Reference::is_valid_name(&format!("refs/heads/{local_branch}")) {
-                return Err("Local branch name is invalid".to_string());
-            }
-            if !git2::Reference::is_valid_name(&format!("refs/heads/{upstream_branch}")) {
-                return Err("Remote branch name is invalid".to_string());
-            }
-            repo.find_branch(local_branch, git2::BranchType::Local)
-                .map_err(|_| format!("The local branch {local_branch} does not exist"))?;
-
-            let full_branch_ref = format!("refs/heads/{upstream_branch}");
-            let remote_tracking_ref = format!("refs/remotes/{remote_name}/{upstream_branch}");
-            let fetch_refspec = format!("{full_branch_ref}:{remote_tracking_ref}");
-            let fetch_output = run_git_dynamic(
+            configure_branch_upstream(
+                &repo,
                 &project_root,
-                &["fetch".to_string(), remote_name.to_string(), fetch_refspec],
+                remote_name,
+                local_branch,
+                upstream_branch,
             )?;
-            if !fetch_output.status.success() {
-                let combined = parse_git_output(&fetch_output);
-                return Err(if combined.trim().is_empty() {
-                    format!("Failed to fetch {remote_name}/{upstream_branch}")
-                } else {
-                    combined
-                });
-            }
-
-            let tracking_branch = format!("{remote_name}/{upstream_branch}");
-            let set_upstream_output = run_git_dynamic(
-                &project_root,
-                &[
-                    "branch".to_string(),
-                    "--set-upstream-to".to_string(),
-                    tracking_branch,
-                    local_branch.to_string(),
-                ],
-            )?;
-            if !set_upstream_output.status.success() {
-                let combined = parse_git_output(&set_upstream_output);
-                return Err(if combined.trim().is_empty() {
-                    "Failed to set the tracking branch".to_string()
-                } else {
-                    combined
-                });
+        }
+        (None, None) => {
+            if original_remote_name.is_some() {
+                clear_remote_tracking(&repo, remote_name).map_err(|error| {
+                    format!("Failed to clear tracking for {remote_name}: {error}")
+                })?;
             }
         }
-        (None, None) => {}
         _ => return Err("Choose both a local branch and a remote branch".to_string()),
     }
 
@@ -6060,8 +6104,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_git_project_connect_remote_records_upstream_for_unborn_main() {
+    fn bare_remote_with_main() -> TempDir {
         let remote_dir = TempDir::new().unwrap();
         let remote_repo = Repository::init_bare(remote_dir.path()).unwrap();
         let blob_oid = remote_repo.blob(b"remote").unwrap();
@@ -6081,6 +6124,164 @@ mod tests {
             )
             .unwrap();
 
+        remote_dir
+    }
+
+    #[test]
+    fn test_git_project_remote_configuration_includes_unborn_main() {
+        let dir = TempDir::new().unwrap();
+        git_project_init(root(&dir)).unwrap();
+        let configuration = git_project_remote_configuration(root(&dir)).unwrap();
+        assert_eq!(configuration.current_branch.as_deref(), Some("main"));
+        assert!(configuration.head_unborn);
+        assert_eq!(configuration.local_branches, ["main"]);
+        assert!(configuration.remotes.is_empty());
+    }
+
+    #[test]
+    fn test_git_project_save_empty_remote_then_push_first_commit() {
+        let dir = setup_project(&[("main.tex", "local")]);
+        let project = root(&dir);
+        git_project_init(project.clone()).unwrap();
+        let remote = TempDir::new().unwrap();
+        let bare = Repository::init_bare(remote.path()).unwrap();
+        git_project_save_remote(
+            project.clone(),
+            None,
+            "origin".into(),
+            root(&remote),
+            None,
+            None,
+        )
+        .unwrap();
+        let configuration = git_project_remote_configuration(project.clone()).unwrap();
+        assert_eq!(configuration.remotes.len(), 1);
+        assert_eq!(configuration.remotes[0].url, root(&remote));
+        assert_eq!(configuration.remotes[0].local_branch, None);
+        assert_eq!(configuration.remotes[0].remote_branch, None);
+
+        run_test_git(&project, &["config", "user.name", "Catalex Test"]);
+        run_test_git(&project, &["config", "user.email", "test@catalex.local"]);
+        run_test_git(&project, &["add", "main.tex"]);
+        run_test_git(&project, &["commit", "-m", "Initial commit"]);
+        git_panel_push(project.clone()).unwrap();
+        let status = git_project_upstream_status(project.clone()).unwrap();
+        assert_eq!(status.upstream_branch.as_deref(), Some("origin/main"));
+        assert_eq!(
+            bare.refname_to_id("refs/heads/main").unwrap(),
+            Repository::open(&project)
+                .unwrap()
+                .refname_to_id("HEAD")
+                .unwrap(),
+        );
+
+        run_test_git(&project, &["checkout", "--detach"]);
+        let detached = git_project_remote_configuration(project).unwrap();
+        assert!(!detached.head_unborn);
+        assert_eq!(detached.current_branch, None);
+        assert_eq!(detached.local_branches, ["main"]);
+    }
+
+    #[test]
+    fn test_git_project_save_remote_tracks_unborn_main() {
+        let dir = TempDir::new().unwrap();
+        git_project_init(root(&dir)).unwrap();
+        let remote = bare_remote_with_main();
+        git_project_save_remote(
+            root(&dir),
+            None,
+            "origin".into(),
+            root(&remote),
+            Some("main".into()),
+            Some("main".into()),
+        )
+        .unwrap();
+        let repo = Repository::open(dir.path()).unwrap();
+        let config = repo.config().unwrap();
+        assert_eq!(config.get_string("branch.main.remote").unwrap(), "origin");
+        assert_eq!(
+            config.get_string("branch.main.merge").unwrap(),
+            "refs/heads/main"
+        );
+        assert!(repo.find_reference("refs/remotes/origin/main").is_ok());
+        let configuration = git_project_remote_configuration(root(&dir)).unwrap();
+        assert_eq!(configuration.remotes.len(), 1);
+        let origin = &configuration.remotes[0];
+        assert_eq!(origin.name, "origin");
+        assert_eq!(origin.local_branch.as_deref(), Some("main"));
+        assert_eq!(origin.remote_branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn test_git_project_save_empty_remote_clears_only_its_tracking() {
+        let dir = TempDir::new().unwrap();
+        let project = root(&dir);
+        git_project_init(project.clone()).unwrap();
+        let remote = bare_remote_with_main();
+        let empty = TempDir::new().unwrap();
+        Repository::init_bare(empty.path()).unwrap();
+        git_project_save_remote(
+            project.clone(),
+            None,
+            "origin".into(),
+            root(&remote),
+            Some("main".into()),
+            Some("main".into()),
+        )
+        .unwrap();
+        git_project_save_remote(
+            project.clone(),
+            None,
+            "backup".into(),
+            root(&empty),
+            None,
+            None,
+        )
+        .unwrap();
+        let repo = Repository::open(&project).unwrap();
+        let mut config = repo.config().unwrap();
+        assert_eq!(config.get_string("branch.main.remote").unwrap(), "origin");
+        for (branch, name) in [("topic.v1", "origin"), ("other", "backup")] {
+            config
+                .set_str(&format!("branch.{branch}.remote"), name)
+                .unwrap();
+            config
+                .set_str(&format!("branch.{branch}.merge"), "refs/heads/main")
+                .unwrap();
+        }
+
+        git_project_save_remote(
+            project,
+            Some("origin".into()),
+            "renamed".into(),
+            root(&empty),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            repo.find_remote("renamed").unwrap().url(),
+            Some(root(&empty).as_str())
+        );
+        let config = repo.config().unwrap();
+        for branch in ["main", "topic.v1"] {
+            assert!(config
+                .get_string(&format!("branch.{branch}.remote"))
+                .is_err());
+            assert!(config
+                .get_string(&format!("branch.{branch}.merge"))
+                .is_err());
+        }
+        assert_eq!(config.get_string("branch.other.remote").unwrap(), "backup");
+        assert_eq!(
+            config.get_string("branch.other.merge").unwrap(),
+            "refs/heads/main"
+        );
+    }
+
+    #[test]
+    fn test_git_project_connect_remote_records_upstream_for_unborn_main() {
+        let remote_dir = bare_remote_with_main();
         let dir = setup_project(&[("main.tex", "local")]);
         let project_root = root(&dir);
         git_project_connect_remote(

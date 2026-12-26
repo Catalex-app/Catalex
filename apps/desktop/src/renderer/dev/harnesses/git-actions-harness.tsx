@@ -25,8 +25,9 @@ const LONG_PATH =
 function ensureGitActionsHarnessTauriMocks() {
   if (typeof window === "undefined") return;
   window.__gitActionsDocumentStore = useDocumentStore;
-  const startsWithoutRepo =
-    new URLSearchParams(window.location.search).get("repo") === "none";
+  const repo = new URLSearchParams(window.location.search).get("repo");
+  const startsWithoutRepo = repo === "none";
+  const fresh = repo === "fresh";
   const mergeState = new URLSearchParams(window.location.search).get(
     "conflict",
   );
@@ -169,25 +170,30 @@ function ensureGitActionsHarnessTauriMocks() {
     conflictActive = true;
     window.dispatchEvent(new CustomEvent("catalex:git-stats-refresh"));
   };
-  let upstreamRemoteUrl: string | null = repoFound
-    ? "git@github.com:example/current-paper.git"
-    : null;
-  let configuredRemotes = repoFound
-    ? [
-        {
-          name: "origin",
-          url: "git@github.com:example/current-paper.git",
-          local_branch: "dev",
-          remote_branch: "master",
-        },
-        {
-          name: "overleaf",
-          url: "https://git@git.overleaf.com/65539b39f4656f0f8017e6ff",
-          local_branch: "master",
-          remote_branch: "master",
-        },
-      ]
-    : [];
+  let upstreamRemoteUrl: string | null =
+    repoFound && !fresh ? "git@github.com:example/current-paper.git" : null;
+  let configuredRemotes: Array<{
+    name: string;
+    url: string;
+    local_branch: string | null;
+    remote_branch: string | null;
+  }> =
+    repoFound && !fresh
+      ? [
+          {
+            name: "origin",
+            url: "git@github.com:example/current-paper.git",
+            local_branch: "dev",
+            remote_branch: "master",
+          },
+          {
+            name: "overleaf",
+            url: "https://git@git.overleaf.com/65539b39f4656f0f8017e6ff",
+            local_branch: "master",
+            remote_branch: "master",
+          },
+        ]
+      : [];
   const callbacks = new Map<number, (...args: unknown[]) => void>();
   win.__gitSetupCommands = [];
 
@@ -284,12 +290,19 @@ function ensureGitActionsHarnessTauriMocks() {
             : 1;
         return {
           repo_found: repoFound,
-          branch: repoFound ? (startsWithRebase ? "dev" : "master") : null,
-          upstream_branch: repoFound
-            ? startsWithRebase
-              ? "origin/dev"
-              : "origin/master"
-            : null,
+          branch: fresh
+            ? "main"
+            : repoFound
+              ? startsWithRebase
+                ? "dev"
+                : "master"
+              : null,
+          upstream_branch:
+            repoFound && !fresh
+              ? startsWithRebase
+                ? "origin/dev"
+                : "origin/master"
+              : null,
           ahead,
           behind: hasDivergedRebase ? 1 : 0,
           staged:
@@ -514,19 +527,23 @@ function ensureGitActionsHarnessTauriMocks() {
           remote_name: upstreamRemoteUrl ? "origin" : null,
           remote_url: upstreamRemoteUrl,
           upstream_branch: upstreamRemoteUrl ? "origin/master" : null,
-          local_branch: "dev",
+          local_branch: fresh ? "main" : "dev",
         };
       }
       if (cmd === "git_project_remote_configuration") {
         return {
           remotes: configuredRemotes,
-          local_branches: ["dev", "master"],
-          current_branch: "dev",
+          local_branches: fresh ? ["main"] : ["dev", "master"],
+          current_branch: fresh ? "main" : "dev",
+          head_unborn: fresh,
         };
       }
       if (cmd === "git_remote_inspect") {
         win.__gitSetupCommands?.push({ command: cmd, args });
         await new Promise((resolve) => window.setTimeout(resolve, 150));
+        if (String(args?.remoteUrl ?? "").includes("empty-")) {
+          return { branches: [] };
+        }
         if (String(args?.remoteUrl ?? "").includes("unreachable")) {
           throw new Error("The Git remote could not be reached");
         }
@@ -544,8 +561,12 @@ function ensureGitActionsHarnessTauriMocks() {
         const nextRemote = {
           name: String(args?.remoteName ?? ""),
           url: String(args?.remoteUrl ?? ""),
-          local_branch: String(args?.localBranch ?? ""),
-          remote_branch: String(args?.upstreamBranch ?? ""),
+          local_branch:
+            typeof args?.localBranch === "string" ? args.localBranch : null,
+          remote_branch:
+            typeof args?.upstreamBranch === "string"
+              ? args.upstreamBranch
+              : null,
         };
         if (typeof originalName === "string") {
           configuredRemotes = configuredRemotes.map((remote) =>
