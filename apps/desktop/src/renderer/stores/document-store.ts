@@ -1,3 +1,4 @@
+import { ChangeSet, type ChangeDesc } from "@codemirror/state";
 import type { RenameResult, SaveResult } from "../../shared/ipc-contracts";
 import {
   beginProjectOpen,
@@ -146,6 +147,66 @@ export function clearPdfBytesCache() {
   _currentPdfRootId = null;
 }
 
+export interface EditorSelectionRange {
+  start: number;
+  end: number;
+  fileId?: string;
+  filePath?: string;
+  label?: string;
+  selectedText?: string;
+  proposedDraft?: ChatContextBadge["proposedDraft"];
+}
+
+export const clearedSelections = {
+  selectionRange: null,
+  selectionPreviewRange: null,
+  markdownSelectionContext: null,
+  pdfSelectionContext: null,
+  pdfSelectionAnchor: null,
+  commentSelectionContext: null,
+};
+
+// Only the exact file array published by an editor edit owns its change map.
+type EditorChange = {
+  id: string;
+  base: string;
+  changes: ChangeSet | ChangeDesc;
+};
+const editorChanges = new WeakMap<ProjectFile[], EditorChange>();
+
+export function getEditorFileChange(
+  files: ProjectFile[],
+  id: string,
+  base: string,
+): ChangeSet | undefined {
+  const entry = useDocumentStore.getState().getEditorChange(files);
+  if (entry?.id !== id || entry.base !== base) return;
+  // Pop-outs share the owner's lookup, but CodeMirror checks its local constructor.
+  const { changes } = entry;
+  if (changes instanceof ChangeSet) return changes;
+  if ("iterChanges" in changes) return ChangeSet.fromJSON(changes.toJSON());
+}
+
+function syncSelectionPins(
+  state: DocumentState,
+  before: ProjectFile[],
+  after: ProjectFile[],
+  sessionId: string | null,
+) {
+  if (state.projectRole !== "author" || getPanelWindowSession()) return;
+  const chat = useAgentChatStore.getState();
+  if (
+    chat.chatProjectRoot === null ||
+    chat.chatProjectRoot === state.projectRoot
+  )
+    chat.syncPinnedSelectionContexts(
+      before,
+      after,
+      sessionId,
+      editorChanges.get(after),
+    );
+}
+
 export interface DocumentState {
   openProjectInstructionFile: (
     fileName: "AGENTS.md" | "CLAUDE.md",
@@ -166,7 +227,7 @@ export interface DocumentState {
   openFileIds: string[];
   cursorPosition: number;
   outlineScrollPosition: number | null;
-  selectionRange: { start: number; end: number } | null;
+  selectionRange: EditorSelectionRange | null;
   /** Live editor diagnostics, shared with chat pop-outs but never persisted. */
   promptDiagnostics: PromptDiagnosticSnapshot | null;
   commentSelectionContext: ChatContextBadge | null;
@@ -218,9 +279,16 @@ export interface DocumentState {
   deleteFolder: (folderPath: string) => Promise<void>;
   renameFile: (id: string, name: string) => Promise<void>;
   renameFolder: (folderPath: string, name: string) => Promise<string | null>;
-  updateFileContent: (id: string, content: string, base?: string) => void;
+  getEditorChange: (files: ProjectFile[]) => EditorChange | undefined;
+  updateFileContent: (
+    id: string,
+    content: string,
+    base?: string,
+    changes?: ChangeSet | ChangeDesc,
+  ) => void;
   setCursorPosition: (position: number) => void;
-  setSelectionRange: (range: { start: number; end: number } | null) => void;
+  setSelectionRange: (range: EditorSelectionRange | null) => void;
+  syncSelectionRange: (range: EditorSelectionRange | null) => void;
   setSelectionPreviewRange: (
     range: { fileId: string; start: number; end: number } | null,
   ) => void;
@@ -324,7 +392,11 @@ export interface DocumentState {
   get fileName(): string;
   get content(): string;
   setFileName: (name: string) => void;
-  setContent: (content: string, base?: string) => void;
+  setContent: (
+    content: string,
+    base?: string,
+    changes?: ChangeSet | ChangeDesc,
+  ) => void;
 }
 
 function getActiveFile(state: { files: ProjectFile[]; activeFileId: string }) {
@@ -1262,13 +1334,8 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
   openFileIds: [],
   cursorPosition: 0,
   outlineScrollPosition: null,
-  selectionRange: null,
   promptDiagnostics: null,
-  markdownSelectionContext: null,
-  pdfSelectionContext: null,
-  pdfSelectionAnchor: null,
-  commentSelectionContext: null,
-  selectionPreviewRange: null,
+  ...clearedSelections,
   jumpToPosition: null,
   jumpToPositionHighlight: false,
   jumpToSelectionRange: null,
@@ -1389,12 +1456,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
             initialized: true,
             cursorPosition: 0,
             outlineScrollPosition: null,
-            selectionRange: null,
-            markdownSelectionContext: null,
-            pdfSelectionContext: null,
-            pdfSelectionAnchor: null,
-            commentSelectionContext: null,
-            selectionPreviewRange: null,
+            ...clearedSelections,
             jumpToPosition: null,
             jumpToPositionHighlight: false,
             jumpToSelectionRange: null,
@@ -1481,12 +1543,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
           lastCompiledGenerations: new Map(),
           cursorPosition: 0,
           outlineScrollPosition: null,
-          selectionRange: null,
-          markdownSelectionContext: null,
-          pdfSelectionContext: null,
-          pdfSelectionAnchor: null,
-          commentSelectionContext: null,
-          selectionPreviewRange: null,
+          ...clearedSelections,
           jumpToPosition: null,
           jumpToPositionHighlight: false,
           jumpToSelectionRange: null,
@@ -1525,12 +1582,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       openFileIds: s.openFileIds.includes(id)
         ? s.openFileIds
         : [...s.openFileIds, id],
-      selectionRange: null,
-      markdownSelectionContext: null,
-      pdfSelectionContext: null,
-      pdfSelectionAnchor: null,
-      commentSelectionContext: null,
-      selectionPreviewRange: null,
+      ...clearedSelections,
       ...(pdfRootChanged ? { pdfRevision: s.pdfRevision + 1 } : {}),
       compileError: cachedError,
     }));
@@ -1604,6 +1656,15 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       pdfSelectionAnchor: null,
       commentSelectionContext: null,
     }),
+  syncSelectionRange: (range) =>
+    set((state) =>
+      state.selectionRange &&
+      !state.markdownSelectionContext &&
+      !state.pdfSelectionContext &&
+      !state.commentSelectionContext
+        ? { selectionRange: range }
+        : state,
+    ),
   setMarkdownSelectionContext: (markdownSelectionContext) =>
     set({
       markdownSelectionContext,
@@ -1851,27 +1912,29 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     }
   },
 
-  updateFileContent: (id, content, base) => {
+  getEditorChange: (files) => editorChanges.get(files),
+  updateFileContent: (id, content, base, changes) => {
     content = normalizeDocumentText(content);
-    const current = get().files.find((file) => file.id === id)?.content;
+    const state = get();
+    const current = state.files.find((file) => file.id === id)?.content;
     if (current === undefined) return;
     if (base !== undefined)
       content = rebaseDocumentEdit(base, content, current);
     if (current === content) return;
-    if (get().isAgentWorkspaceReadOnly || get().isGitOperationRunning) return;
-    set((state) => ({
-      files: state.files.map((f) =>
-        f.id === id
-          ? {
-              ...f,
-              diskContent: f.diskContent ?? f.content,
-              content,
-              isDirty: true,
-            }
-          : f,
-      ),
-      contentGeneration: state.contentGeneration + 1,
-    }));
+    if (state.isAgentWorkspaceReadOnly || state.isGitOperationRunning) return;
+    const files = state.files.map((file) =>
+      file.id === id
+        ? {
+            ...file,
+            diskContent: file.diskContent ?? file.content,
+            content,
+            isDirty: true,
+          }
+        : file,
+    );
+    if (changes && base === current)
+      editorChanges.set(files, { id, base, changes });
+    set({ files, contentGeneration: state.contentGeneration + 1 });
     scheduleAutoSave();
   },
 
@@ -2949,6 +3012,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       openFileIds.push(activeFileId);
     }
     set({
+      ...clearedSelections,
       agentWorkspaceSessionId: sessionId,
       agentWorkspaceRoot: candidateRoot,
       isAgentWorkspaceReadOnly: true,
@@ -3103,6 +3167,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         : snapshot.currentPdfRootId;
     }
     set({
+      ...clearedSelections,
       agentWorkspaceSessionId: null,
       agentWorkspaceRoot: null,
       // Keep the old source snapshot read-only until fresh disk text is
@@ -3208,6 +3273,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
         openFileIds: snapshot.openFileIds.filter((id) => ids.has(id)),
       },
     });
+    syncSelectionPins(current, snapshot.files, merged, null);
   },
 
   loadFileContent: async (id) => {
@@ -3265,33 +3331,10 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     });
   },
 
-  setContent: (content, base) => {
-    content = normalizeDocumentText(content);
-    const current = getActiveFile(get())?.content ?? "";
-    if (base !== undefined)
-      content = rebaseDocumentEdit(base, content, current);
-    if (current === content) return;
+  setContent: (content, base, changes) => {
     const state = get();
-    if (
-      state.isApplyingAgentDraft ||
-      state.isAgentWorkspaceReadOnly ||
-      state.isGitOperationRunning
-    )
-      return;
-    set({
-      files: state.files.map((f) =>
-        f.id === state.activeFileId
-          ? {
-              ...f,
-              diskContent: f.diskContent ?? f.content,
-              content,
-              isDirty: true,
-            }
-          : f,
-      ),
-      contentGeneration: state.contentGeneration + 1,
-    });
-    scheduleAutoSave();
+    if (!state.isApplyingAgentDraft)
+      state.updateFileContent(state.activeFileId, content, base, changes);
   },
 }));
 
@@ -3301,6 +3344,26 @@ storeRef = useDocumentStore;
 // Observe transitions rather than comparing root strings: A → B → A is a new
 // workspace even when an old disk request still refers to A.
 useDocumentStore.subscribe((state, previous) => {
+  // Include implicit file changes from deletion, rename or a refreshed tree.
+  if (
+    state.selectionRange &&
+    state.selectionRange === previous.selectionRange &&
+    (state.activeFileId !== previous.activeFileId ||
+      (state.files !== previous.files && !getActiveFile(state)))
+  )
+    useDocumentStore.setState(clearedSelections);
+
+  const preview = state.selectionPreviewRange;
+  if (preview && state.files !== previous.files) {
+    const file = state.files.find((item) => item.id === preview.fileId);
+    if (
+      !file ||
+      file.content !==
+        previous.files.find((item) => item.id === preview.fileId)?.content
+    )
+      state.setSelectionPreviewRange(null);
+  }
+
   // Manual prompt visibility lasts for one file visit. Only the owner resets
   // shared chat state; pinned editor/preview windows have local file selections.
   if (
@@ -3329,6 +3392,13 @@ useDocumentStore.subscribe((state, previous) => {
   ) {
     workspaceGeneration += 1;
     cancelAutoSave();
+  } else if (state.files !== previous.files) {
+    syncSelectionPins(
+      state,
+      previous.files,
+      state.files,
+      state.agentWorkspaceSessionId,
+    );
   }
 });
 

@@ -621,6 +621,145 @@ test("selection menu tracks open windows, status, and keyboard dismissal", async
   await editor.close();
 });
 
+const liveEditorRange = (page: Page) =>
+  page.evaluate(() => (window as any).panelTest.doc.getState().selectionRange);
+
+for (const origin of ["main window", "pop-out"]) {
+  test(`repeated text keeps the same pin and highlight after an edit in the ${origin}`, async ({
+    page,
+  }) => {
+    await page.goto("/?debug=comment-workspace&pdf");
+    await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
+    await stores(page);
+    await page.evaluate(() =>
+      (window as any).panelTest.doc.getState().setContent("text text"),
+    );
+    const editor = await open(page, "editor");
+    await stores(editor);
+    const [writer, reader] =
+      origin === "main window" ? [page, editor] : [editor, page];
+    const content = reader.locator(".cm-content");
+    await expect(content).toContainText("text text");
+    await content.focus();
+    await reader.keyboard.press("ControlOrMeta+Home");
+    for (let i = 0; i < 4; i++) await reader.keyboard.press("Shift+ArrowRight");
+    await expect
+      .poll(() => liveEditorRange(reader))
+      .toMatchObject({ start: 0, end: 4, selectedText: "text" });
+    await reader
+      .getByRole("button", {
+        name: reader === editor ? "Send to chat" : "Pin selection",
+        exact: true,
+      })
+      .click();
+    const pins = () =>
+      page.evaluate(
+        () =>
+          (window as any).panelTest.chat.getState().tabs[0].draft
+            .pinnedContexts,
+      );
+    await expect.poll(pins).toMatchObject([{ label: "@sample.tex:1:1-1:5" }]);
+    const edit = (from: number, to: number, insert: string) =>
+      writer.locator(".cm-content").evaluate(
+        async (node, changes) => {
+          const path = "/@id/@codemirror/view";
+          const { EditorView } = await import(path);
+          EditorView.findFromDOM(node).dispatch({ changes });
+        },
+        { from, to, insert },
+      );
+    await edit(0, 0, "text ");
+    const moved = { label: "@sample.tex:1:6-1:10", selectedText: "text" };
+    await expect.poll(pins).toMatchObject([moved]);
+    await expect
+      .poll(() => liveEditorRange(reader))
+      .toMatchObject({ ...moved, start: 5, end: 9 });
+    const chips = page.locator('[data-selection-chip="true"]:visible');
+    await expect(chips).toHaveCount(1);
+    await expect(chips).toContainText(moved.label);
+    await saveEvidence(reader, `test-results/selection-repeated-${origin}.png`);
+    await edit(5, 9, "other");
+    await expect(content).toContainText("text other text");
+    await expect.poll(pins).toEqual([]);
+    await expect.poll(() => liveEditorRange(reader)).toBeNull();
+    await editor.close();
+  });
+}
+
+test("reference editor follows main edits before sending the highlighted passage to chat", async ({
+  page,
+}) => {
+  await page.goto("/?debug=comment-workspace&pdf");
+  await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
+  await stores(page);
+  const chat = await open(page, "chat");
+  const editor = await open(page, "editor");
+  await stores(editor);
+  await selectEditor(editor);
+  const original = await page.evaluate(() => {
+    const doc = (window as any).panelTest.doc.getState();
+    return doc.files.find((file: any) => file.id === doc.activeFileId)
+      .content as string;
+  });
+  const update = (text: string) =>
+    page.evaluate(
+      (text) => (window as any).panelTest.doc.getState().setContent(text),
+      text,
+    );
+  const firstLine = original.split("\n")[0];
+  const shifted = `% heading\n${original}`;
+  await update(shifted);
+  await expect
+    .poll(() => liveEditorRange(editor))
+    .toMatchObject({ start: 10, selectedText: firstLine });
+  const edited = shifted.replace("12pt", "11pt,twocolumn");
+  const selectedText = edited.split("\n")[1];
+  const label = `@sample.tex:2:1-2:${selectedText.length + 1}`;
+  await update(edited);
+  await expect
+    .poll(() => liveEditorRange(editor))
+    .toMatchObject({ label, selectedText });
+  expect(await liveEditorRange(page)).toBeNull();
+  const send = editor.getByRole("button", {
+    name: "Send to chat",
+    exact: true,
+  });
+  await send.hover();
+  await saveEvidence(editor, {
+    path: "test-results/selection-updated-editor.png",
+    animations: "disabled",
+  });
+  await send.click();
+  const chip = chat.locator('[data-selection-pinned="true"]:visible');
+  await expect(chip).toContainText(label);
+  const pinned = () =>
+    page.evaluate(() =>
+      (window as any).panelTest.chat
+        .getState()
+        .tabs[0].draft.pinnedContexts.filter((ctx: any) => ctx.selectionPinned),
+    );
+  await expect
+    .poll(pinned)
+    .toEqual([expect.objectContaining({ label, selectedText })]);
+  await update(`% more\n${edited}`);
+  const moved = label.replace(":2:1-2:", ":3:1-3:");
+  await expect
+    .poll(pinned)
+    .toEqual([expect.objectContaining({ label: moved, selectedText })]);
+  await expect(chip).toHaveCount(1);
+  await expect(chip).toContainText(moved);
+  await saveEvidence(chat, {
+    path: "test-results/selection-updated-chat.png",
+    animations: "disabled",
+  });
+  await chip.click();
+  await expect
+    .poll(() => liveEditorRange(page))
+    .toMatchObject({ start: 17, end: 17 + selectedText.length });
+  await editor.close();
+  await chat.close();
+});
+
 test("a pinned editor survives source-to-review transitions and applies its shared proposal", async ({
   page,
 }) => {
@@ -631,10 +770,23 @@ test("a pinned editor survives source-to-review transitions and applies its shar
     (window as any).panelTest.doc.getState().restoreSourceWorkspace(),
   );
   const editor = await open(page, "editor", "manuscript.md");
+  await stores(editor);
+  await selectEditor(editor);
+  expect(await liveEditorRange(editor)).toMatchObject({
+    selectedText: "# Figure review",
+  });
   await page.evaluate(async () =>
     (window as any).panelTest.reviews.getState().show("figure-review"),
   );
   await expect(editor.locator("[data-proposed-changes-panel]")).toBeVisible();
+  await expect.poll(() => liveEditorRange(editor)).toBeNull();
+  await expect(editor.locator("[data-selection-toolbar]")).toHaveCount(0);
+  await editor.locator(".cm-content").focus();
+  await editor.keyboard.press("ControlOrMeta+Home");
+  await editor.keyboard.press("Shift+End");
+  await expect
+    .poll(() => liveEditorRange(editor))
+    .toMatchObject({ proposedDraft: { sessionId: "figure-review" } });
   await page.evaluate(() =>
     (window as any).panelTest.doc.getState().setActiveFile("results.png"),
   );
@@ -647,6 +799,7 @@ test("a pinned editor survives source-to-review transitions and applies its shar
     .click();
   await expect(editor.locator("[data-proposed-changes-panel]")).toHaveCount(0);
   await expect(editor.locator(".cm-content")).toBeVisible();
+  await expect.poll(() => liveEditorRange(editor)).toBeNull();
   expect(editor.isClosed()).toBe(false);
   await saveEvidence(editor, test.info().outputPath("accepted-editor.png"));
   await editor.close();

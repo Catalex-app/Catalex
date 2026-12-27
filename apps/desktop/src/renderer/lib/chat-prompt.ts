@@ -38,6 +38,10 @@ function formatAttachment(context: ChatContextBadge): string {
   const range = context.label.match(
     /:(\d+):(\d+)-(\d+):(\d+)(?: · PDF p\.\d+)?$/,
   );
+  const rangeLabel =
+    context.staleRange && !context.proposedDraft
+      ? "Range (captured snapshot; location changed or unavailable, locate by Text)"
+      : "Range";
   return [
     context.imageDataUrl
       ? "[Attached image]"
@@ -62,7 +66,7 @@ function formatAttachment(context: ChatContextBadge): string {
       : []),
     ...(range
       ? [
-          `Range: line ${range[1]}, column ${range[2]} to line ${range[3]}, column ${range[4]}`,
+          `${rangeLabel}: line ${range[1]}, column ${range[2]} to line ${range[3]}, column ${range[4]}`,
         ]
       : [`Label: ${context.label}`]),
     `Text:\n${context.selectedText}`,

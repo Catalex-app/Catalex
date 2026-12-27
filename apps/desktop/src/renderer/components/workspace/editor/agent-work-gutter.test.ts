@@ -7,6 +7,7 @@ import {
   getAgentWorkBlocks,
   setAgentWorkRangesEffect,
 } from "./agent-work-gutter";
+import { createDocumentChangeSet, diskRefresh } from "./document-changes";
 
 describe("agentWorkRangesField", () => {
   it("maps active work ranges across live edits, collapses deleted spans, and preserves mapped offsets on concurrent tab updates", () => {
@@ -41,6 +42,12 @@ describe("agentWorkRangesField", () => {
     ]);
     expect(agentWorkOwnsLine(state, 2)).toBe(true);
     expect(agentWorkOwnsLine(state, 4)).toBe(false);
+
+    const replaced = state.update({
+      changes: { from: targetStart, to: targetEnd, insert: "New content" },
+    }).state;
+    expect(collectMappedAgentWorkRanges(replaced).get("work-1")).toBeNull();
+    expect(getAgentWorkBlocks(replaced)).toEqual([]);
 
     // Inserting two lines at the top slides the active range down automatically.
     state = state.update({
@@ -83,5 +90,35 @@ describe("agentWorkRangesField", () => {
     }).state;
     expect(getAgentWorkBlocks(state)).toHaveLength(1);
     expect(getAgentWorkBlocks(state)[0].tabs[0].tabId).toBe("tab-2");
+  });
+
+  it("clears a work range on inferred whole-span replacement", () => {
+    const before = "hello world\n";
+    const after = "totally different\n";
+    let state = EditorState.create({
+      doc: before,
+      extensions: [agentWorkRangesField],
+    });
+    state = state.update({
+      effects: setAgentWorkRangesEffect.of([
+        {
+          id: "work-inferred",
+          tabId: "tab-1",
+          tabTitle: "Refine",
+          provider: "claude",
+          filePath: "main.tex",
+          start: 0,
+          end: 5,
+        },
+      ]),
+    }).state;
+    expect(getAgentWorkBlocks(state)).toHaveLength(1);
+
+    state = state.update({
+      changes: createDocumentChangeSet(before, after),
+      annotations: [diskRefresh.of("inferred")],
+    }).state;
+    expect(collectMappedAgentWorkRanges(state).get("work-inferred")).toBeNull();
+    expect(getAgentWorkBlocks(state)).toEqual([]);
   });
 });

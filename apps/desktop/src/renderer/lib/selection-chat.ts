@@ -1,12 +1,13 @@
+import { useAgentChatStore, type TabState } from "@/stores/agent-chat-store";
+import type { Text } from "@codemirror/state";
 import {
-  offsetToLineCol,
-  useAgentChatStore,
-  type TabState,
-} from "@/stores/agent-chat-store";
-import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
+  useDocumentStore,
+  type EditorSelectionRange,
+} from "@/stores/document-store";
 import { agentRuntimeProject } from "./agent-runtime-project";
 import {
-  captureProposedDraft,
+  editorSelectionBadge,
+  editorSelectionContext,
   isSameSelectionContext,
   isSelectionRangeContextLabel,
   type ChatContextBadge,
@@ -74,22 +75,21 @@ export function pinFileToChat(
   );
 }
 
-export function editorSelectionContext(
-  files: readonly ProjectFile[],
-  activeFileId: string | null,
-  selectionRange: { start: number; end: number } | null,
-  draftSessionId: string | null,
-): ChatContextBadge | null {
-  if (!selectionRange) return null;
-  const file = files.find((f) => f.id === activeFileId);
-  if (!file?.content) return null;
-  const start = offsetToLineCol(file.content, selectionRange.start);
-  const end = offsetToLineCol(file.content, selectionRange.end);
+export { editorSelectionContext };
+
+export function createEditorSelectionSnapshot(
+  doc: Text,
+  fileId: string,
+  filePath: string,
+  start: number,
+  end: number,
+  sessionId: string | null,
+): EditorSelectionRange {
   return {
-    proposedDraft: captureProposedDraft(draftSessionId, file.content),
-    label: `@${file.relativePath}:${start.line}:${start.col}-${end.line}:${end.col}`,
-    filePath: file.relativePath,
-    selectedText: file.content.slice(selectionRange.start, selectionRange.end),
+    fileId,
+    start,
+    end,
+    ...editorSelectionBadge(doc, filePath, start, end, sessionId),
   };
 }
 

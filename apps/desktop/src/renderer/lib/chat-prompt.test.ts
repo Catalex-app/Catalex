@@ -239,3 +239,20 @@ it("keeps an unknown extension snapshot out of the file and selection formatters
   expect(prompt).not.toContain("File:");
   expect(prompt).not.toContain("[Selected text]");
 });
+
+it("marks only stale captured ranges and keeps the original excerpt", () => {
+  const captured = { ...text, staleRange: true };
+  const location = "line 12, column 1 to line 15, column 4";
+  expect(formatChatPrompt("Edit", undefined, text)).toContain(
+    `Range: ${location}`,
+  );
+  expect(formatChatPrompt("Edit", undefined, captured)).toContain(
+    `Range (captured snapshot; location changed or unavailable, locate by Text): ${location}\nText:\n${text.selectedText}`,
+  );
+  expect(
+    formatChatPrompt("Edit", undefined, {
+      ...captured,
+      proposedDraft: { sessionId: "old" },
+    }),
+  ).toContain(`Range: ${location}`);
+});

@@ -77,6 +77,28 @@ for (const version of ["starting", "current", "agent"] as const) {
   });
 }
 
+test("the first three-way edit preserves resolved source lines", async ({
+  page,
+}) => {
+  await open(page, "interleaved");
+  const content = page.locator(".cm-content[contenteditable=true]");
+  await content.press("ControlOrMeta+End");
+  await page.keyboard.insertText("!");
+  const saved = await page.evaluate(async () => {
+    const path = "/src/renderer/stores/document-store.ts";
+    const { useDocumentStore } = await import(path);
+    const doc = useDocumentStore.getState();
+    return doc.files.find(
+      (file: { id: string }) => file.id === doc.activeFileId,
+    )?.content;
+  });
+  expect(saved).toMatch(/!$/);
+  expect(saved).toContain("Sites: two clinics.");
+  expect(saved).toContain("Calibration: twice per day.");
+  await expect(content).toContainText("Review: automated inspection.");
+  await saveEvidence(page, "test-results/selection-three-way.png");
+});
+
 test("three-way review keeps edits matching the raw agent draft when its buffer is clean", async ({
   page,
 }) => {
@@ -615,7 +637,11 @@ test("disconnected comment toast opens the existing manager with the sidebar sec
   page,
 }) => {
   await open(page, "interleaved");
-  await expect(page.locator("[data-comment-clear-row]")).toBeHidden();
+  // Collapsing clips the section but keeps its rows mounted.
+  await expect(
+    page.getByRole("button", { name: "Comments", exact: true }),
+  ).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("[data-comment-clear-row]")).not.toBeInViewport();
   await page
     .getByRole("button", { name: "Disconnected comments", exact: true })
     .click();

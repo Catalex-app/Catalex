@@ -1,7 +1,11 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { Text, ChangeSet } from "@codemirror/state";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as projectFiles from "@/lib/project-files";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
 import {
+  createEditorSelectionSnapshot,
+  editorSelectionContext,
   pinFileToChat,
   pinSelectionToChat,
   selectionChatTargets,
@@ -40,6 +44,7 @@ beforeEach(() => {
   ]);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   useAgentChatStore.setState(initialChat, true);
   useDocumentStore.setState(initialDocument, true);
   delete window.__catalexPanelSessions;
@@ -170,4 +175,137 @@ it("refuses whole-file sends to stale projects or chats that are no longer avail
   } as Window;
   expect(pinFileToChat("popout", "paper.pdf", "", "/project")).toBe(false);
   expect(useAgentChatStore.getState().tabs).toBe(before);
+});
+
+const file = {
+  id: "main.tex",
+  relativePath: "main.tex",
+  name: "main.tex",
+  absolutePath: "/project/main.tex",
+  content: "text text",
+  type: "tex" as const,
+  isDirty: false,
+};
+
+it("reads the editor snapshot even during a store refresh and rejects other identities", () => {
+  const snapshot = createEditorSelectionSnapshot(
+    Text.of(["first", "passage"]),
+    file.id,
+    file.relativePath,
+    6,
+    13,
+    "review",
+  );
+  const read = (id: string, session: string | null) =>
+    editorSelectionContext(
+      [file, { ...file, id: "other" }],
+      id,
+      snapshot,
+      session,
+    );
+  expect(read(file.id, "review")).toMatchObject({
+    filePath: file.id,
+    label: "@main.tex:2:1-2:8",
+    selectedText: "passage",
+    proposedDraft: { sessionId: "review" },
+  });
+  expect(read("other", "review")).toBeNull();
+  expect(read(file.id, null)).toBeNull();
+  expect(read(file.id, "new")).toBeNull();
+  const legacy = (start: number, end: number) =>
+    editorSelectionContext([file], file.id, { start, end }, null);
+  expect(legacy(0, 4)).toEqual(context);
+  expect(legacy(4, 4)).toBeNull();
+  expect(legacy(-1, 3)).toBeNull();
+  expect(legacy(1, 20)).toBeNull();
+});
+
+function pinAcrossTabs() {
+  const chat = useAgentChatStore.getState();
+  const pin = { ...context, selectionPinned: true };
+  for (const id of ["main", "closed"])
+    chat.saveDraft(id, { input: id, pinnedContexts: [pin] });
+  const tab = (id: string) =>
+    useAgentChatStore.getState().tabs.find((item) => item.id === id)!;
+  return { pin, tab };
+}
+
+it.each([
+  "load",
+  "delete",
+])("handles saved pins across tabs on %s of an unloaded file", (action) => {
+  useDocumentStore.setState({ files: [{ ...file, content: undefined }] });
+  const { pin, tab } = pinAcrossTabs();
+  useDocumentStore.setState({ files: action === "load" ? [file] : [] });
+  for (const id of ["main", "closed"])
+    expect(tab(id).draft.pinnedContexts).toEqual(
+      action === "load" ? [pin] : [],
+    );
+});
+
+it("maps repeated text once across tabs using the editor edit, leaving submitted snapshots alone", () => {
+  useDocumentStore.setState({ files: [file], activeFileId: file.id });
+  const { pin, tab } = pinAcrossTabs();
+  expect(
+    useAgentChatStore.getState().enqueuePrompt("main", "Review", [pin]),
+  ).toBe(true);
+  const original = tab("main");
+  const edit = ChangeSet.of({ from: 0, insert: "text " }, file.content.length);
+  useDocumentStore
+    .getState()
+    .setContent("text text text", file.content, edit.desc);
+  for (const id of ["main", "closed"])
+    expect(tab(id).draft.pinnedContexts).toEqual([
+      { ...pin, label: "@main.tex:1:6-1:10" },
+    ]);
+  useDocumentStore.setState({ files: [] });
+  for (const id of ["main", "closed"])
+    expect(tab(id).draft.pinnedContexts).toEqual([]);
+  expect(tab("main").queuedPrompts).toBe(original.queuedPrompts);
+  expect(tab("main").queuedPrompts?.[0].context).toEqual([pin]);
+  expect(tab("main").messages).toBe(original.messages);
+});
+
+it("clears the hover preview only when its file changes or disappears", () => {
+  const preview = { fileId: file.id, start: 0, end: 4 };
+  useDocumentStore.setState({ files: [file] });
+  useDocumentStore.getState().setSelectionPreviewRange(preview);
+  useDocumentStore.setState({ files: [{ ...file, isDirty: true }] });
+  expect(useDocumentStore.getState().selectionPreviewRange).toBe(preview);
+  useDocumentStore.setState({ files: [{ ...file, content: "new text" }] });
+  expect(useDocumentStore.getState().selectionPreviewRange).toBeNull();
+  useDocumentStore.getState().setSelectionPreviewRange(preview);
+  useDocumentStore.setState({ files: [] });
+  expect(useDocumentStore.getState().selectionPreviewRange).toBeNull();
+});
+
+it("moves source pins after partial acceptance while the draft remains visible", async () => {
+  const draft = { ...file, content: "draft" };
+  useDocumentStore.setState({
+    files: [draft],
+    agentWorkspaceRoot: "/draft",
+    agentWorkspaceSessionId: "review",
+    sourceViewSnapshot: {
+      ...initialDocument,
+      files: [file],
+      activeFileId: file.id,
+      openFileIds: [file.id],
+      pdfBytesCache: new Map(),
+      currentPdfRootId: null,
+    },
+  });
+  const { pin, tab } = pinAcrossTabs();
+  vi.spyOn(projectFiles, "scanProjectFolder").mockResolvedValue({
+    files: [{ ...file, fileSize: 17 }],
+    folders: [],
+  });
+  vi.spyOn(projectFiles, "readTexFileContent").mockResolvedValue(
+    "heading\ntext text",
+  );
+  await useDocumentStore.getState().refreshSourceViewSnapshot([file.id]);
+  expect(useDocumentStore.getState().files[0]).toBe(draft);
+  for (const id of ["main", "closed"])
+    expect(tab(id).draft.pinnedContexts).toEqual([
+      { ...pin, label: "@main.tex:2:1-2:5" },
+    ]);
 });

@@ -1,5 +1,9 @@
 import type { StoreApi, UseBoundStore } from "zustand";
-import { resolveTexRoot, type DocumentState } from "@/stores/document-store";
+import {
+  clearedSelections,
+  resolveTexRoot,
+  type DocumentState,
+} from "@/stores/document-store";
 import { getPanelWindowSession } from "./panel-window-runtime";
 
 /** A file-pinned view over the owner's document store; only view state is local. */
@@ -28,6 +32,7 @@ export function connectPanelDocumentView(
     closeOpenFile: () => {},
     setCursorPosition: local.setCursorPosition,
     setSelectionRange: local.setSelectionRange,
+    syncSelectionRange: local.syncSelectionRange,
     setSelectionPreviewRange: local.setSelectionPreviewRange,
     setCommentSelectionContext: local.setCommentSelectionContext,
     setMarkdownSelectionContext: local.setMarkdownSelectionContext,
@@ -38,9 +43,9 @@ export function connectPanelDocumentView(
     insertAtCursor: local.insertAtCursor,
     replaceSelection: local.replaceSelection,
     findAndReplace: local.findAndReplace,
-    setContent: (content: string, base?: string) => {
+    setContent: (...args: Parameters<DocumentState["setContent"]>) => {
       if (!parent.getState().isApplyingAgentDraft)
-        parent.getState().updateFileContent(session.fileId, content, base);
+        parent.getState().updateFileContent(session.fileId, ...args);
     },
     saveCurrentFile: () => parent.getState().saveFile(session.fileId),
     setFileName: (name: string) => {
@@ -61,7 +66,8 @@ export function connectPanelDocumentView(
         (file) => file.id === session.fileId,
       );
     const changedWorkspace =
-      source.agentWorkspaceRoot !== current.agentWorkspaceRoot;
+      source.agentWorkspaceRoot !== current.agentWorkspaceRoot ||
+      source.agentWorkspaceSessionId !== current.agentWorkspaceSessionId;
     applying = true;
     try {
       store.setState(
@@ -77,16 +83,7 @@ export function connectPanelDocumentView(
                     isAgentWorkspaceReadOnly: true,
                   }
                 : {}),
-              ...(changedWorkspace
-                ? {
-                    selectionRange: null,
-                    selectionPreviewRange: null,
-                    commentSelectionContext: null,
-                    markdownSelectionContext: null,
-                    pdfSelectionContext: null,
-                    pdfSelectionAnchor: null,
-                  }
-                : {}),
+              ...(changedWorkspace || !liveFile ? clearedSelections : {}),
               activeFileId: session.fileId,
               openFileIds: [session.fileId],
               compileError:

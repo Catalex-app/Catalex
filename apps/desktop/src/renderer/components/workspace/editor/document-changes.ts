@@ -1,5 +1,7 @@
-import { ChangeSet } from "@codemirror/state";
+import { Annotation, ChangeSet } from "@codemirror/state";
 import { documentReplacementEdits } from "@/lib/document-model";
+
+export const diskRefresh = Annotation.define<"exact" | "inferred">();
 
 export function createDocumentChangeSet(
   before: string,

@@ -1,3 +1,8 @@
+import { Text, type ChangeDesc } from "@codemirror/state";
+import type {
+  EditorSelectionRange,
+  ProjectFile,
+} from "@/stores/document-store";
 import {
   resolveChatContextProvider,
   isExtensionChatContext,
@@ -31,6 +36,8 @@ export interface ChatContextBadge {
   filePath: string;
   selectedText: string;
   selectionPinned?: boolean;
+  staleRange?: boolean;
+  markdown?: boolean;
   selectionKey?: string;
   pdf?: {
     /** Project-relative TeX root or directly opened PDF path. */
@@ -241,6 +248,7 @@ export function pinnedContextsEqual(
       context.imageDataUrl === other.imageDataUrl &&
       context.selectionPinned === other.selectionPinned &&
       context.selectionKey === other.selectionKey &&
+      context.markdown === other.markdown &&
       JSON.stringify(context.pdf) === JSON.stringify(other.pdf) &&
       JSON.stringify(context.proposedDraft) ===
         JSON.stringify(other.proposedDraft) &&
@@ -317,11 +325,10 @@ export function parseSelectionContextLabel(
 }
 
 function lineColToOffset(
-  content: string,
+  lines: string[],
   lineNumber: number,
   colNumber: number,
 ): number | null {
-  const lines = content.split("\n");
   const lineIndex = lineNumber - 1;
   const line = lines[lineIndex];
   if (line === undefined) return null;
@@ -362,13 +369,17 @@ export function resolveSelectionContextTargetInFiles(
   )
     return null;
 
-  const start = lineColToOffset(
-    file.content,
-    parsed.startLine,
-    parsed.startCol,
-  );
-  const end = lineColToOffset(file.content, parsed.endLine, parsed.endCol);
+  const lines = file.content.split("\n");
+  const start = lineColToOffset(lines, parsed.startLine, parsed.startCol);
+  const end = lineColToOffset(lines, parsed.endLine, parsed.endCol);
   if (start === null || end === null || start >= end) return null;
+  if (
+    !context.pdf &&
+    !context.markdown &&
+    context.selectedText &&
+    file.content.slice(start, end) !== context.selectedText
+  )
+    return null;
 
   return {
     fileId: file.id,
@@ -376,4 +387,174 @@ export function resolveSelectionContextTargetInFiles(
     start,
     end,
   };
+}
+
+export function editorSelectionBadge(
+  doc: Text,
+  filePath: string,
+  start: number,
+  end: number,
+  sessionId: string | null,
+): ChatContextBadge {
+  const from = doc.lineAt(start);
+  const to = doc.lineAt(end);
+  return {
+    filePath,
+    label: `@${filePath}:${from.number}:${start - from.from + 1}-${to.number}:${end - to.from + 1}`,
+    selectedText: doc.sliceString(start, end),
+    proposedDraft: sessionId
+      ? captureProposedDraft(sessionId, doc.toString())
+      : undefined,
+  };
+}
+
+export function editorSelectionContext(
+  files: readonly ProjectFile[],
+  activeFileId: string | null,
+  range: EditorSelectionRange | null,
+  draftSessionId: string | null,
+): ChatContextBadge | null {
+  if (!range || range.start < 0 || range.start >= range.end) return null;
+  const file = files.find((item) => item.id === activeFileId);
+  if (!file) return null;
+  const { start, end, fileId, filePath, label, selectedText, proposedDraft } =
+    range;
+  if (
+    "fileId" in range ||
+    "filePath" in range ||
+    "label" in range ||
+    "selectedText" in range ||
+    "proposedDraft" in range
+  ) {
+    if (
+      fileId !== activeFileId ||
+      filePath !== file.relativePath ||
+      !label ||
+      !selectedText ||
+      (proposedDraft?.sessionId ?? null) !== draftSessionId
+    )
+      return null;
+    return { label, filePath, selectedText, proposedDraft };
+  }
+  // Legacy offset-only callers have no captured document.
+  if (!file.content || end > file.content.length) return null;
+  return editorSelectionBadge(
+    Text.of(file.content.split("\n")),
+    file.relativePath,
+    start,
+    end,
+    draftSessionId,
+  );
+}
+
+export function selectionReplaced(
+  changes: ChangeDesc,
+  start: number,
+  end: number,
+  inferred = false,
+) {
+  let covered = false;
+  let touchesStart = false;
+  let touchesEnd = false;
+  let removedInside = false;
+  changes.iterChangedRanges((from, to) => {
+    if (from <= start && to >= end) covered = true;
+    if (from <= start && (to > start || from === start)) touchesStart = true;
+    if (to >= end && (from < end || to === end)) touchesEnd = true;
+    if (from < to && from < end && to > start) removedInside = true;
+  });
+  // A diff can split a replacement around coincidentally matching characters.
+  return covered || (inferred && removedInside && touchesStart && touchesEnd);
+}
+
+export function isEditorSelection(context: ChatContextBadge) {
+  return (
+    !context.pdf &&
+    !context.markdown &&
+    !context.comment &&
+    !context.attachment &&
+    !context.imageDataUrl &&
+    !context.selectionKey?.startsWith("file:") &&
+    !isExtensionChatContext(context) &&
+    !!parseSelectionContextLabel(context.label)
+  );
+}
+
+export function isPinnedEditorSelection(
+  context: ChatContextBadge,
+  sessionId: string | null,
+) {
+  return (
+    context.selectionPinned &&
+    (context.proposedDraft?.sessionId ?? null) === sessionId &&
+    isEditorSelection(context)
+  );
+}
+
+const BADGE_TRACK_ID = Symbol.for("catalex.badgeTrackId");
+let nextBadgeTrackId = 1;
+
+export function badgeTrackId(context: ChatContextBadge): number | undefined {
+  return (context as { [BADGE_TRACK_ID]?: number })[BADGE_TRACK_ID];
+}
+
+function preserveBadgeTrackId(
+  previous: ChatContextBadge,
+  next: ChatContextBadge,
+): ChatContextBadge {
+  const id = badgeTrackId(previous) ?? nextBadgeTrackId++;
+  if (badgeTrackId(previous) === undefined && Object.isExtensible(previous))
+    Object.defineProperty(previous, BADGE_TRACK_ID, { value: id });
+  Object.defineProperty(next, BADGE_TRACK_ID, { value: id });
+  return next;
+}
+
+export function remapDraftSelectionContexts(
+  contexts: ChatContextBadge[],
+  file: Pick<ProjectFile, "id" | "relativePath" | "content">,
+  update: { doc: Text; changes: ChangeDesc; inferred?: boolean } | null,
+  sessionId: string | null,
+): ChatContextBadge[] {
+  const next = contexts.flatMap((context) => {
+    if (
+      context.filePath !== file.relativePath ||
+      !isPinnedEditorSelection(context, sessionId)
+    )
+      return [context];
+    const target = resolveSelectionContextTargetInFiles(
+      context,
+      [file],
+      sessionId,
+    );
+    if (!target)
+      return isEarlierDraftContext(context, sessionId, file.content)
+        ? [context]
+        : [];
+    if (!update) return [];
+    const { doc, changes, inferred } = update;
+    if (selectionReplaced(changes, target.start, target.end, inferred))
+      return [];
+    const start = changes.mapPos(target.start, 1);
+    const end = changes.mapPos(target.end, -1);
+    if (start >= end) return [];
+    const badge = editorSelectionBadge(
+      doc,
+      file.relativePath,
+      start,
+      end,
+      sessionId,
+    );
+    if (
+      badge.label === context.label &&
+      badge.selectedText === context.selectedText &&
+      badge.proposedDraft?.contentVersion ===
+        context.proposedDraft?.contentVersion
+    )
+      return [context];
+    return [preserveBadgeTrackId(context, { ...context, ...badge })];
+  });
+  return next.length === contexts.length &&
+    next.every((item, i) => item === contexts[i])
+    ? contexts
+    : next;
 }

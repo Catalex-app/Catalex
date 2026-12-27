@@ -9,6 +9,8 @@ import {
   formatAgentWorkTooltip,
   mergeAgentWorkBlocks,
 } from "@/lib/agent-work-focus";
+import { selectionReplaced } from "@/lib/chat-context";
+import { diskRefresh } from "./document-changes";
 import "./agent-work-gutter.css";
 
 export const AGENT_WORK_UPDATE_EVENT = "catalex:agent-work-update";
@@ -26,7 +28,15 @@ export const agentWorkRangesField = StateField.define<AgentWorkTabRange[]>({
         if (entry.start >= entry.end) return entry;
         const start = tr.changes.mapPos(entry.start, 1);
         const end = tr.changes.mapPos(entry.end, -1);
-        if (start >= end) {
+        if (
+          start >= end ||
+          selectionReplaced(
+            tr.changes,
+            entry.start,
+            entry.end,
+            tr.annotation(diskRefresh) === "inferred",
+          )
+        ) {
           changed = true;
           return { ...entry, start: 0, end: 0 };
         }

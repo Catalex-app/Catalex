@@ -1,3 +1,4 @@
+import { ChangeSet, Text } from "@codemirror/state";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -6,6 +7,7 @@ import {
   createZoteroContextBadge,
   pdfSelectionKey,
   pdfSelectionLabel,
+  remapDraftSelectionContexts,
 } from "@/lib/chat-context";
 import { ContextBadge, ContextBadgeList } from "./context-badge-list";
 
@@ -163,6 +165,73 @@ it("renders Zotero context badges in the attachment group with BookOpenIcon and 
   } finally {
     act(() => root.unmount());
     container.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("updates a remapped pinned editor badge in place without exit or slide duplication", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = (contexts: ChatContextBadge[]) =>
+    act(() =>
+      root.render(
+        <ContextBadgeList
+          contexts={contexts}
+          isLive={(context) => !context.selectionPinned}
+          renderContext={(context) => context.label}
+        />,
+      ),
+    );
+  const entries = () => [
+    ...container.querySelectorAll<HTMLElement>("[data-context-entry]"),
+  ];
+  const file = {
+    id: "main.tex",
+    relativePath: "main.tex",
+    content: "first\ntarget\nlast",
+  };
+  const pinned: ChatContextBadge = {
+    label: "@main.tex:2:1-2:7",
+    filePath: "main.tex",
+    selectedText: "target",
+    selectionPinned: true,
+  };
+
+  try {
+    render([pinned]);
+    const initial = entries();
+    expect(initial).toHaveLength(1);
+    const initialId = initial[0].dataset.contextEntry;
+
+    const changes = ChangeSet.of(
+      { from: 0, insert: "top\n" },
+      file.content.length,
+    );
+    const updated = remapDraftSelectionContexts(
+      [pinned],
+      file,
+      { doc: changes.apply(Text.of(file.content.split("\n"))), changes },
+      null,
+    );
+    expect(updated[0].label).toBe("@main.tex:3:1-3:7");
+
+    render(updated);
+    const after = entries();
+    expect(after).toHaveLength(1);
+    expect(after[0].dataset.contextEntry).toBe(initialId);
+    expect(after[0].dataset.contextPresence).toBe("present");
+    expect(after[0].textContent).toBe("@main.tex:3:1-3:7");
+  } finally {
+    act(() => root.unmount());
     vi.unstubAllGlobals();
   }
 });

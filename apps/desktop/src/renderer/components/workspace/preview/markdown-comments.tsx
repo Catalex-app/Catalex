@@ -243,6 +243,7 @@ export function MarkdownComments({
         new CustomEvent(SELECTION_OWNER_EVENT, { detail: "markdown" }),
       );
       publishedContext = {
+        markdown: true,
         label:
           start && end
             ? `@${filePath}:${start.line}:${start.col}-${end.line}:${end.col}`

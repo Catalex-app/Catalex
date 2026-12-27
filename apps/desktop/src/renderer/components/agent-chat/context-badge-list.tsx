@@ -15,6 +15,7 @@ import {
 import "./context-badge-list.css";
 
 import {
+  badgeTrackId,
   isSelectionRangeContextLabel,
   type ChatContextBadge,
 } from "@/lib/chat-context";
@@ -35,8 +36,12 @@ interface Entry {
 
 const EXIT_MS = 120;
 const BADGE_ROW_HEIGHT = 22;
-const keyOf = (context: ChatContextBadge) =>
-  context.selectionKey ?? `${context.label}\u0000${context.selectedText}`;
+const keyOf = (context: ChatContextBadge) => {
+  const trackId = badgeTrackId(context);
+  return trackId === undefined
+    ? (context.selectionKey ?? `${context.label}\u0000${context.selectedText}`)
+    : `track:${trackId}`;
+};
 
 /** Preserve badge identity while a live selection changes or becomes pinned. */
 export function ContextBadgeList({

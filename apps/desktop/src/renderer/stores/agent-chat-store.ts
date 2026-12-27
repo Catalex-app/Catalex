@@ -1,3 +1,5 @@
+import { Text, type ChangeDesc } from "@codemirror/state";
+import { createDocumentChangeSet } from "@/components/workspace/editor/document-changes";
 import {
   agentProjectRoot,
   agentRuntimeProject,
@@ -33,6 +35,11 @@ import {
 import { isChatProvider } from "../../chat-provider";
 import {
   chatContextItems,
+  editorSelectionContext,
+  isEditorSelection,
+  isPinnedEditorSelection,
+  remapDraftSelectionContexts,
+  resolveSelectionContextTargetInFiles,
   isSelectionRangeContextLabel,
   mergePendingAttachments,
   type ChatContextBadge,
@@ -56,7 +63,11 @@ import {
   type AgentContextUsage,
 } from "@/lib/agent-context-usage";
 import { invoke } from "@/lib/desktop/core";
-import { getLatexProjectOptions, useDocumentStore } from "./document-store";
+import {
+  getLatexProjectOptions,
+  useDocumentStore,
+  type ProjectFile,
+} from "./document-store";
 import type { AgentQuestion, SavedAgentQuestion } from "./agent-question-store";
 import {
   codexPermissionForThread,
@@ -268,31 +279,12 @@ function getCurrentSelectionDraftContext():
   if (docState.markdownSelectionContext)
     return docState.markdownSelectionContext;
   if (docState.pdfSelectionContext) return docState.pdfSelectionContext;
-  const selectionRange = docState.selectionRange;
-  if (!selectionRange) return null;
-
-  const activeFile = docState.files.find(
-    (file) => file.id === docState.activeFileId,
+  return editorSelectionContext(
+    docState.files,
+    docState.activeFileId,
+    docState.selectionRange,
+    docState.agentWorkspaceSessionId,
   );
-  if (!activeFile?.content) return null;
-
-  const start = Math.max(
-    0,
-    Math.min(selectionRange.start, activeFile.content.length),
-  );
-  const end = Math.max(
-    start,
-    Math.min(selectionRange.end, activeFile.content.length),
-  );
-  if (start === end) return null;
-
-  const startLC = offsetToLineCol(activeFile.content, start);
-  const endLC = offsetToLineCol(activeFile.content, end);
-  return {
-    label: `@${activeFile.relativePath}:${startLC.line}:${startLC.col}-${endLC.line}:${endLC.col}`,
-    filePath: activeFile.relativePath,
-    selectedText: activeFile.content.slice(start, end),
-  };
 }
 
 function getPinnedSelectionContext(
@@ -915,6 +907,12 @@ interface AgentChatState {
   setActiveTab: (tabId: string, finishSessionLoad?: boolean) => void;
   setMiniPromptsExpanded: (tabId: string, expanded: boolean) => void;
   saveDraft: (tabId: string, draft: TabDraft) => void;
+  syncPinnedSelectionContexts: (
+    before: ProjectFile[],
+    after: ProjectFile[],
+    sessionId: string | null,
+    edit?: { id: string; changes: ChangeDesc },
+  ) => void;
   syncActiveWorkRanges: (
     filePath: string,
     mappedById: ReadonlyMap<string, { start: number; end: number } | null>,
@@ -2180,32 +2178,18 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
     const activeFile = runtime.documentEditor
       ? docState.files.find((f) => f.id === docState.activeFileId)
       : undefined;
-    let contextLabel: string | null = null;
-
-    if (contextOverride) {
-      contextLabel = chatContextItems(contextOverride)
-        .map((context) => context.label)
-        .join(", ");
-    } else if (activeFile) {
-      const selRange = docState.selectionRange;
-      if (selRange && activeFile.content) {
-        const content = activeFile.content;
-        const startLC = offsetToLineCol(content, selRange.start);
-        const endLC = offsetToLineCol(content, selRange.end);
-        contextLabel = `@${activeFile.relativePath}:${startLC.line}:${startLC.col}-${endLC.line}:${endLC.col}`;
-      }
-    }
+    contextOverride ??= getCurrentSelectionDraftContext() ?? undefined;
+    const contexts = chatContextItems(contextOverride);
+    const contextLabel = contexts.map((context) => context.label).join(", ");
 
     // Add user message to the list for display (with context label visible)
     const displayText = contextLabel
       ? `${contextLabel}\n${userPrompt}`
       : userPrompt;
-    const contextImageDataUrls = chatContextItems(contextOverride).flatMap(
-      (context) => [
-        ...(context.imageDataUrl ? [context.imageDataUrl] : []),
-        ...(context.imageDataUrls ?? []),
-      ],
-    );
+    const contextImageDataUrls = contexts.flatMap((context) => [
+      ...(context.imageDataUrl ? [context.imageDataUrl] : []),
+      ...(context.imageDataUrls ?? []),
+    ]);
     const userMessage: AgentStreamMessage = {
       type: "user",
       sentAt: Date.now(),
@@ -2268,7 +2252,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       } else messages.push(userMessage);
       const activeWorkRanges = runtime.documentEditor
         ? extractAgentWorkRanges(
-            chatContextItems(contextOverride),
+            contexts,
             docState.files,
             docState.agentWorkspaceSessionId,
           )
@@ -2299,9 +2283,7 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
         pausedRequest: { prompt: userPrompt, context: contextOverride },
         retryRequest: {
           prompt: userPrompt,
-          context: structuredClone(
-            contextOverride ?? getCurrentSelectionDraftContext() ?? [],
-          ),
+          context: structuredClone(contextOverride ?? []),
           provider: selectedProvider,
         },
         error: null,
@@ -2369,14 +2351,14 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
 
     const workspaceMode = executionMode === "edit" ? "edit" : "ask";
     let agentWorkspace: AgentWorkspaceSession | null = null;
+    const sourceView = (doc: typeof docState) =>
+      runtime.documentEditor
+        ? doc
+        : { ...doc, files: [], sourceViewSnapshot: null };
+    let savedSource = sourceView(docState);
     try {
       // New drafts must start from saved source, not an unsaved-buffer overlay.
       // An active draft continuation keeps its existing isolated workspace.
-      const sourceView = (doc: typeof docState) =>
-        runtime.documentEditor
-          ? doc
-          : { ...doc, files: [], sourceViewSnapshot: null };
-      let savedSource = sourceView(docState);
       const startIsCurrent = () => {
         const tab = get().tabs.find((tab) => tab.id === activeTabId);
         return (
@@ -2553,12 +2535,31 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       selectedProvider === "pi"
         ? userPrompt.match(/^\/skill:\S+/)?.[0]
         : undefined;
+    const current = useDocumentStore.getState();
+    const promptSessionId = resumableAgentWorkspace?.sessionId ?? null;
+    const promptFiles = !resumableAgentWorkspace
+      ? savedSource.files
+      : current.agentWorkspaceSessionId === promptSessionId
+        ? current.files
+        : [];
+    const promptContexts = contexts.map((context) =>
+      runtime.documentEditor &&
+      !context.proposedDraft &&
+      isEditorSelection(context) &&
+      !resolveSelectionContextTargetInFiles(
+        context,
+        promptFiles,
+        promptSessionId,
+      )
+        ? { ...context, staleRange: true }
+        : context,
+    );
     let prompt = formatChatPrompt(
       piSkillCommand
         ? userPrompt.slice(piSkillCommand.length).trimStart()
         : userPrompt,
       activeFile?.relativePath,
-      contextOverride ?? getCurrentSelectionDraftContext() ?? undefined,
+      promptContexts,
     );
     const previousReview =
       [...activeTab.messages]
@@ -3810,6 +3811,53 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
       });
       return changed ? { tabs } : state;
     });
+  },
+
+  syncPinnedSelectionContexts: (before, after, sessionId, edit) => {
+    const { tabs } = get();
+    const paths = new Set<string>();
+    for (const tab of tabs) {
+      for (const context of tab.draft.pinnedContexts) {
+        if (isPinnedEditorSelection(context, sessionId))
+          paths.add(context.filePath);
+      }
+    }
+    if (!paths.size) return;
+    // Only diff files with unsent pins, once per file across all tabs.
+    let next = tabs;
+    for (const path of paths) {
+      const file = before.find((item) => item.relativePath === path);
+      const updated = after.find((item) => item.relativePath === path);
+      if (
+        !file ||
+        (updated &&
+          (file.content === undefined || updated.content === file.content))
+      )
+        continue;
+      const changes = file.id === edit?.id ? edit.changes : undefined;
+      const update =
+        updated?.content !== undefined && file.content !== undefined
+          ? {
+              doc: Text.of(updated.content.split("\n")),
+              changes:
+                changes ??
+                createDocumentChangeSet(file.content, updated.content),
+              inferred: !changes,
+            }
+          : null;
+      next = next.map((tab) => {
+        const pinnedContexts = remapDraftSelectionContexts(
+          tab.draft.pinnedContexts,
+          file,
+          update,
+          sessionId,
+        );
+        return pinnedContexts === tab.draft.pinnedContexts
+          ? tab
+          : { ...tab, draft: { ...tab.draft, pinnedContexts } };
+      });
+    }
+    if (next.some((tab, index) => tab !== tabs[index])) set({ tabs: next });
   },
 
   saveDraft: (tabId: string, draft: TabDraft) => {

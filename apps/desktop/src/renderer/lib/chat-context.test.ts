@@ -1,6 +1,14 @@
+import { createDocumentChangeSet } from "@/components/workspace/editor/document-changes";
+import { ChangeSet, Text, type ChangeSpec } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import {
+  badgeTrackId,
   captureProposedDraft,
+  isEditorSelection,
+  pinnedContextsEqual,
+  selectionReplaced,
+  remapDraftSelectionContexts,
+  resolveSelectionContextTargetInFiles,
   createZoteroContextBadge,
   isEarlierDraftContext,
   isSameSelectionContext,
@@ -195,4 +203,173 @@ it("keeps old reference snapshots distinct from similarly labelled selections", 
   expect(isSameSelectionContext(saved, selection)).toBe(false);
   expect(isSameSelectionContext(selection, saved)).toBe(false);
   expect(mergePendingAttachments([selection], [saved])).toHaveLength(2);
+});
+
+describe("editor selection anchors", () => {
+  const file = {
+    id: "main.tex",
+    relativePath: "main.tex",
+    content: "a\ntext\nz",
+  };
+  const pin = {
+    label: "@main.tex:2:1-2:5",
+    filePath: file.id,
+    selectedText: "text",
+    selectionPinned: true,
+  };
+  const pdf = {
+    ...pin,
+    selectedText: "PDF quote",
+    pdf: { kind: "compiled" as const, documentPath: file.id, page: 1 },
+  };
+  const remap = (edit: ChangeSpec) => {
+    const changes = ChangeSet.of(edit, file.content.length);
+    return remapDraftSelectionContexts(
+      [pin],
+      file,
+      { doc: changes.apply(Text.of(file.content.split("\n"))), changes },
+      null,
+    );
+  };
+  it("rejects a stale location even when in bounds, except for mapped PDF quotes", () => {
+    const target = { fileId: file.id, filePath: file.id, start: 2, end: 6 };
+    expect(resolveSelectionContextTargetInFiles(pin, [file])).toEqual(target);
+    expect(
+      resolveSelectionContextTargetInFiles({ ...pin, selectedText: "gone" }, [
+        file,
+      ]),
+    ).toBeNull();
+    expect(resolveSelectionContextTargetInFiles(pdf, [file])).toEqual(target);
+  });
+  it("keeps a rendered Markdown quote at its source coordinates without checking raw text", () => {
+    const source = {
+      id: "notes.md",
+      relativePath: "notes.md",
+      content: "one **two** three",
+    };
+    const quote = {
+      label: "@notes.md:1:1-1:18",
+      filePath: source.id,
+      selectedText: "one two three",
+      selectionPinned: true,
+      markdown: true,
+    };
+    expect(resolveSelectionContextTargetInFiles(quote, [source])).toMatchObject(
+      { start: 0, end: 17 },
+    );
+    expect(isEditorSelection(quote)).toBe(false);
+    expect(
+      pinnedContextsEqual([quote], [{ ...quote, markdown: undefined }]),
+    ).toBe(false);
+    const doc = Text.of([`${source.content}!`]);
+    const changes = createDocumentChangeSet(source.content, doc.toString());
+    expect(
+      remapDraftSelectionContexts([quote], source, { doc, changes }, null),
+    ).toEqual([quote]);
+  });
+  it.each([
+    ["hello world\n", "totally different\n", 0, 5, true],
+    ["a\ntext\nz", "a\nother\nz", 2, 6, true],
+    ["a\ntext\nz", "A\nteXt\nZ", 2, 6, false],
+    ["a\ntext\nz", "a\n!text?\nz", 2, 6, false],
+    ["(text)", "[teXt]", 1, 5, false],
+    ["\\emph{text}", "\\textbf{teXt}", 6, 10, false],
+    ["Hello harness", "Hello world", 0, 13, false],
+    ["Hello harness", "Hello new harness", 0, 13, false],
+  ] as const)("checks both selection boundaries when inferring edits from %s to %s", (before, after, start, end, replaced) => {
+    expect(
+      selectionReplaced(
+        createDocumentChangeSet(before, after),
+        start,
+        end,
+        true,
+      ),
+    ).toBe(replaced);
+  });
+  it("leaves a stationary pin untouched when text changes after it", () => {
+    const original = { ...pin };
+    const doc = Text.of(["a", "text", "z!"]);
+    const changes = createDocumentChangeSet(file.content, doc.toString());
+    expect(
+      remapDraftSelectionContexts([original], file, { doc, changes }, null)[0],
+    ).toBe(original);
+    expect(badgeTrackId(original)).toBeUndefined();
+  });
+  it("excludes boundary insertions, follows preceding lines and refreshes internal edits", () => {
+    expect(
+      remap([
+        { from: 0, insert: "top\n" },
+        { from: 2, insert: "!" },
+        { from: 6, insert: "?" },
+      ]),
+    ).toEqual([{ ...pin, label: "@main.tex:3:2-3:6" }]);
+    expect(remap({ from: 7, insert: "after" })).toEqual([pin]);
+    expect(remap({ from: 4, insert: "a\nb" })).toEqual([
+      { ...pin, label: "@main.tex:2:1-3:4", selectedText: "tea\nbxt" },
+    ]);
+    expect(remap({ from: 2, to: 6 })).toEqual([]);
+    expect(remap({ from: 2, to: 6, insert: "other" })).toEqual([]);
+    expect(remap({ from: 0, to: 8, insert: "new file" })).toEqual([]);
+    // The character diff for "text" → "other" preserves a stray t and e.
+    const doc = Text.of(["a", "other", "z"]);
+    const changes = createDocumentChangeSet(file.content, doc.toString());
+    expect(
+      remapDraftSelectionContexts(
+        [pin],
+        file,
+        { doc, changes, inferred: true },
+        null,
+      ),
+    ).toEqual([]);
+  });
+  it("removes a deleted file's pins alone and leaves previous drafts untouched", () => {
+    const others = [
+      pdf,
+      { ...pin, comment: { id: "a", agent: false, text: "one" } },
+      { ...pin, label: "@main.tex", selectionKey: "file:main.tex" },
+      { ...pin, filePath: "other.tex" },
+      { ...pin, selectionPinned: false },
+      { ...pin, proposedDraft: captureProposedDraft("old", file.content) },
+      { ...pin, imageDataUrl: "image" },
+      {
+        ...pin,
+        zotero: {
+          libraryId: "user",
+          itemKey: "X",
+          title: "title",
+          citekey: "X",
+        },
+      },
+    ];
+    expect(
+      remapDraftSelectionContexts([pin, ...others], file, null, null),
+    ).toEqual(others);
+    const draft = {
+      ...pin,
+      proposedDraft: captureProposedDraft("session", file.content),
+    };
+    const previous = {
+      ...pin,
+      proposedDraft: captureProposedDraft("session", "older"),
+    };
+    const changes = ChangeSet.of({ from: 3, insert: "!" }, 8);
+    const doc = changes.apply(Text.of(["a", "text", "z"]));
+    expect(
+      remapDraftSelectionContexts(
+        [draft, previous, pin],
+        file,
+        { doc, changes },
+        "session",
+      ),
+    ).toEqual([
+      {
+        ...draft,
+        label: "@main.tex:2:1-2:6",
+        selectedText: "t!ext",
+        proposedDraft: captureProposedDraft("session", doc.toString()),
+      },
+      previous,
+      pin,
+    ]);
+  });
 });

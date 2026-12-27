@@ -75,7 +75,11 @@ import {
 } from "./comment-draft-history";
 import { getActiveComment, setActiveComment } from "./active-comment";
 import { attachCommentToChat } from "@/lib/comment-chat-context";
-import { captureProposedDraft } from "@/lib/chat-context";
+import { selectionReplaced } from "@/lib/chat-context";
+import {
+  createEditorSelectionSnapshot,
+  editorSelectionContext,
+} from "@/lib/selection-chat";
 import {
   getPanelWindowSession,
   isReferencePanelWindow,
@@ -139,7 +143,6 @@ import {
 import { createPortal } from "react-dom";
 import { invoke } from "@/lib/desktop/core";
 import {
-  Annotation,
   Compartment,
   EditorState,
   EditorSelection,
@@ -152,6 +155,7 @@ import {
   EditorView,
   GutterMarker,
   ViewPlugin,
+  type ViewUpdate,
   gutter,
   keymap,
 } from "@codemirror/view";
@@ -179,7 +183,11 @@ import {
 } from "@codemirror/merge";
 import { latexLinter } from "codemirror-lang-latex";
 import { forEachDiagnostic, type Diagnostic } from "@codemirror/lint";
-import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
+import {
+  getEditorFileChange,
+  useDocumentStore,
+  type ProjectFile,
+} from "@/stores/document-store";
 import {
   useProposedChangesStore,
   settleFileReview,
@@ -298,6 +306,7 @@ import {
   type EditorResolvedTheme,
 } from "./editor-appearance";
 import { MERGE_PREVIEW_REFRESH_EVENT } from "@/lib/workspace-events";
+import { diskRefresh } from "./document-changes";
 import {
   captureEditorHistory,
   createDocumentChangeSet,
@@ -334,7 +343,22 @@ import {
 
 const log = createLogger("merge-view");
 const GIT_STATS_REFRESH_EVENT = "catalex:git-stats-refresh";
-const diskRefresh = Annotation.define<boolean>();
+
+function storeRefresh(
+  files: ProjectFile[],
+  id: string,
+  before: string,
+  after: string,
+) {
+  const exact = getEditorFileChange(files, id, before);
+  return {
+    changes: exact ?? createDocumentChangeSet(before, after),
+    annotations: [
+      Transaction.addToHistory.of(false),
+      diskRefresh.of(exact ? "exact" : "inferred"),
+    ],
+  };
+}
 const gitConflictMergeClass = EditorView.editorAttributes.of({
   class: "cm-gitConflictMerge",
 });
@@ -1287,13 +1311,13 @@ export function LatexEditor({
   const clearSelectionUiState = useCallback(() => {
     toolbarStickyRef.current = false;
     setSelectionCoords(null);
-    setSelectionRange(null);
+    useDocumentStore.getState().syncSelectionRange(null);
     setSelectionRangeForSearch(null);
     setSearchScopeRange(null);
     setSearchState((prev) =>
       prev.findInSelection ? { ...prev, findInSelection: false } : prev,
     );
-  }, [setSelectionRange]);
+  }, []);
 
   useEffect(() => {
     isSearchOpenRef.current = isSearchOpen;
@@ -2314,6 +2338,85 @@ export function LatexEditor({
     if (!containerRef.current || !isTextFile || activeGitFileConflict) return;
     const currentContent = getActiveFileContent();
 
+    const updateEditorSelection = (update: ViewUpdate, fromDisk: boolean) => {
+      const focused = update.view.hasFocus;
+      if (
+        !update.docChanged &&
+        !update.selectionSet &&
+        !(update.focusChanged && focused)
+      )
+        return;
+      const store = useDocumentStore.getState();
+      const filePath = activeFileRelativePathRef.current;
+      if (!filePath || store.activeFileId !== activeFileId) return;
+      const { from, to, head } = update.state.selection.main;
+      const { doc } = update.state;
+      const merge = isMergeActiveRef.current;
+      const draft = pendingChangeRef.current;
+      // Only the main proposal document can supply a review selection.
+      if (
+        merge &&
+        (draft?.source !== "proposal" ||
+          !draft.workspaceSessionId ||
+          draft.workspaceSessionId !== store.agentWorkspaceSessionId)
+      ) {
+        setEditorSelectedText(update.state.sliceDoc(from, to));
+        if (draft?.source !== "external") clearSelectionUiState();
+        return;
+      }
+      const mapped = update.docChanged && !update.selectionSet;
+      const restoredFromCollapsed =
+        update.docChanged &&
+        update.selectionSet &&
+        update.startState.selection.main.empty;
+      const passive =
+        !focused || fromDisk || (update.docChanged && !restoredFromCollapsed);
+      // Skip Cmd+A, but keep an existing span if surrounding text disappears.
+      const range =
+        from < to && (merge || mapped || from !== 0 || to !== doc.length)
+          ? createEditorSelectionSnapshot(
+              doc,
+              activeFileId,
+              filePath,
+              from,
+              to,
+              store.agentWorkspaceSessionId,
+            )
+          : null;
+      setCursorPosition(head);
+      const text = range?.selectedText ?? doc.sliceString(from, to);
+      setEditorSelectedText(text);
+      if (!merge) {
+        setSelectionRangeForSearch(from < to ? { from, to } : null);
+        if (text) {
+          lastNonEmptySelectionTextRef.current = text;
+          lastNonEmptySelectionAtRef.current = Date.now();
+        }
+      }
+      // Clicking a toolbar action may collapse an unfocused editor.
+      if (!focused && !update.docChanged && !range && toolbarStickyRef.current)
+        return;
+      if (range && !passive) {
+        window.dispatchEvent(
+          new CustomEvent(SELECTION_OWNER_EVENT, { detail: "editor" }),
+        );
+        setSelectionRange(range);
+      } else {
+        store.syncSelectionRange(range);
+      }
+      if (merge || (passive && !toolbarStickyRef.current)) return;
+      if (!range || update.state.field(searchSelectionField)) {
+        toolbarStickyRef.current = false;
+        setSelectionCoords(null);
+        return;
+      }
+      toolbarStickyRef.current = true;
+      const start = update.view.coordsAtPos(from);
+      const end = update.view.coordsAtPos(to);
+      if (start && end)
+        setSelectionCoords({ top: end.bottom, left: start.left });
+    };
+
     const updateListener = EditorView.updateListener.of((update) => {
       setIsTextEditorEditable(
         !update.state.readOnly && update.state.facet(EditorView.editable),
@@ -2325,9 +2428,11 @@ export function LatexEditor({
       if (update.selectionSet || update.docChanged) {
         citationControls.current?.update();
         followingPdfRef.current = null;
-        const { from, to } = update.state.selection.main;
-        setEditorSelectedText(update.state.sliceDoc(from, to));
       }
+      const fromDisk = update.transactions.some((transaction) =>
+        transaction.annotation(diskRefresh),
+      );
+      updateEditorSelection(update, fromDisk);
 
       // A replayed target can be measured against the collapsed editor.
       // Recompute its pixel offset as CodeMirror replaces stale line heights.
@@ -2373,30 +2478,6 @@ export function LatexEditor({
             }));
           }
           return;
-        }
-        if (
-          update.selectionSet ||
-          (update.focusChanged && update.view.hasFocus)
-        ) {
-          const { from, to, head } = update.state.selection.main;
-          setCursorPosition(head);
-          const draft = pendingChangeRef.current;
-          if (
-            draft?.source === "proposal" &&
-            draft.workspaceSessionId &&
-            useDocumentStore.getState().agentWorkspaceSessionId ===
-              draft.workspaceSessionId &&
-            from !== to
-          ) {
-            // The main CodeMirror document is the proposed version. Deleted
-            // original-text widgets do not become draft selection context.
-            window.dispatchEvent(
-              new CustomEvent(SELECTION_OWNER_EVENT, { detail: "editor" }),
-            );
-            setSelectionRange({ start: from, end: to });
-          } else {
-            clearSelectionUiState();
-          }
         }
         const pendingChange = pendingChangeRef.current;
         const pendingHistory = pendingHistoryRef.current;
@@ -2463,12 +2544,21 @@ export function LatexEditor({
             }));
           } else {
             editedDraftRef.current = true;
-            useDocumentStore
-              .getState()
-              .updateFileContent(
-                pendingChange.filePath,
-                update.state.doc.toString(),
-              );
+            const store = useDocumentStore.getState();
+            const base = update.startState.doc.toString();
+            const storeFile = store.files.find(
+              (file) => file.id === pendingChange.filePath,
+            );
+            const matches = storeFile?.content === base;
+            // A clean three-way buffer can still contain the raw agent draft;
+            // once dirty, rebase concurrent edits from another view normally.
+            const rawDraft = !storeFile?.isDirty && !matches;
+            store.updateFileContent(
+              pendingChange.filePath,
+              update.state.doc.toString(),
+              rawDraft ? undefined : base,
+              matches ? update.changes : undefined,
+            );
           }
         }
         const chunks = getChunks(update.state);
@@ -2482,9 +2572,7 @@ export function LatexEditor({
           if (
             info.total === 0 &&
             getThreeWayRegions(update.state).length === 0 &&
-            !update.transactions.some((transaction) =>
-              transaction.annotation(diskRefresh),
-            )
+            !fromDisk
           ) {
             const change = pendingChangeRef.current;
             if (change) {
@@ -2548,20 +2636,21 @@ export function LatexEditor({
       }
       if (update.docChanged) {
         const nextContent = update.state.doc.toString();
-        const fromStore = update.transactions.some((transaction) =>
-          transaction.annotation(diskRefresh),
-        );
         // Persist the text before optional comment bookkeeping. A broken
         // anchor must never prevent autosave or automatic compilation.
-        if (!fromStore)
-          setContent(nextContent, update.startState.doc.toString());
+        if (!fromDisk)
+          setContent(
+            nextContent,
+            update.startState.doc.toString(),
+            update.changes,
+          );
         const filePath = activeFileRelativePathRef.current;
         // Clean file refreshes have already reached disk. Let native recovery
         // decide continuity; persisting this display diff would race it and
         // treat an unknown replacement as an app-owned edit. Dirty store updates
         // (such as toolbar edits) still belong to the local document operation.
         const localEdit =
-          !fromStore ||
+          !fromDisk ||
           useDocumentStore
             .getState()
             .files.some(
@@ -2631,65 +2720,6 @@ export function LatexEditor({
               },
             );
           }
-        }
-      }
-      // Refocusing preserves the CodeMirror range, so no selection transaction
-      // occurs. Restore the dismissed toolbar from that range on focus as well.
-      if (
-        update.selectionSet ||
-        (update.focusChanged && update.view.hasFocus)
-      ) {
-        const { from, to, head } = update.state.selection.main;
-        if (update.selectionSet && update.view.hasFocus && from !== to) {
-          window.dispatchEvent(
-            new CustomEvent(SELECTION_OWNER_EVENT, { detail: "editor" }),
-          );
-        }
-        setCursorPosition(head);
-        if (from !== to) {
-          lastNonEmptySelectionTextRef.current = update.state.sliceDoc(
-            from,
-            to,
-          );
-          lastNonEmptySelectionAtRef.current = Date.now();
-        }
-        setSelectionRangeForSearch(
-          from !== to
-            ? {
-                from: Math.min(from, to),
-                to: Math.max(from, to),
-              }
-            : null,
-        );
-
-        // Compute toolbar position below the selection end
-        // Skip toolbar for "select all" (Cmd+A) to avoid overlay issues
-        const hasSelection =
-          from !== to && (from !== 0 || to !== update.state.doc.length);
-        if (hasSelection) {
-          setSelectionRange({ start: from, end: to });
-        }
-        if (update.state.field(searchSelectionField)) {
-          toolbarStickyRef.current = false;
-          setSelectionCoords(null);
-        } else if (hasSelection) {
-          const startCoords = update.view.coordsAtPos(from);
-          const endCoords = update.view.coordsAtPos(to);
-          if (endCoords && startCoords) {
-            setSelectionCoords({
-              top: endCoords.bottom, // below last line of selection
-              left: startCoords.left, // aligned to selection start
-            });
-          }
-          toolbarStickyRef.current = true;
-        } else if (update.view.hasFocus || !toolbarStickyRef.current) {
-          // Only clear selection/coords if the toolbar is not being interacted with.
-          // Clicking a toolbar action can cause CM to lose focus and collapse the selection,
-          // but we want to keep the toolbar visible until explicitly dismissed.
-          if (update.view.hasFocus) {
-            setSelectionRange(null);
-          }
-          setSelectionCoords(null);
         }
       }
 
@@ -2969,6 +2999,31 @@ export function LatexEditor({
         inlineCommentsCompartmentRef.current.of(
           createInlineCommentExtension([]),
         ),
+        // CodeMirror otherwise selects the replacement at identical boundaries
+        // and republishes unrelated text the next time the editor gains focus.
+        EditorState.transactionFilter.of((tr) => {
+          const { from, to } = tr.startState.selection.main;
+          if (
+            !tr.docChanged ||
+            tr.selection ||
+            tr.startState.selection.ranges.length > 1 ||
+            from === to ||
+            !selectionReplaced(
+              tr.changes,
+              from,
+              to,
+              tr.annotation(diskRefresh) === "inferred",
+            )
+          )
+            return tr;
+          return [
+            tr,
+            {
+              sequential: true,
+              selection: { anchor: tr.newSelection.main.head },
+            },
+          ];
+        }),
         updateListener,
         editorMinimapUpdateListener,
         editorTextSurfaceExtensions,
@@ -3489,10 +3544,7 @@ export function LatexEditor({
     const content = activeFileContent ?? "";
     const currentContent = view.state.doc.toString();
     if (currentContent !== content) {
-      view.dispatch({
-        changes: createDocumentChangeSet(currentContent, content),
-        annotations: [Transaction.addToHistory.of(false), diskRefresh.of(true)],
-      });
+      view.dispatch(storeRefresh(files, activeFileId, currentContent, content));
       const cached = editorStateCache.get(editorCacheKey);
       if (cached?.reviewViewport) {
         const anchor = cached.reviewViewport;
@@ -3923,7 +3975,7 @@ export function LatexEditor({
     const draftContent = hasRawDraft ? activeMergeChange.newContent : buffer;
     if (content === draftContent && original === baseline) return;
     view.dispatch({
-      changes: createDocumentChangeSet(content, draftContent),
+      ...storeRefresh(files, activeFileId, content, draftContent),
       effects:
         original === baseline
           ? []
@@ -3933,7 +3985,6 @@ export function LatexEditor({
                 createDocumentChangeSet(original, baseline),
               ),
             ],
-      annotations: [Transaction.addToHistory.of(false), diskRefresh.of(true)],
     });
   }, [
     activeFileContent,
@@ -4054,35 +4105,16 @@ export function LatexEditor({
 
   // Selection toolbar: compute context label and container-relative position
   const selectionRange = useDocumentStore((s) => s.selectionRange);
-  const selectionLabel = useMemo(() => {
-    const view = viewRef.current;
-    if (!selectionRange || !view || !activeFile) return null;
-    try {
-      const startLine = view.state.doc.lineAt(selectionRange.start);
-      const endLine = view.state.doc.lineAt(selectionRange.end);
-      const startCol = selectionRange.start - startLine.from + 1;
-      const endCol = selectionRange.end - endLine.from + 1;
-      const fileName = activeFile.relativePath;
-      return `@${fileName}:${startLine.number}:${startCol}-${endLine.number}:${endCol}`;
-    } catch {
-      return null;
-    }
-  }, [selectionRange, activeFile]);
-  const selectionContext =
-    selectionLabel && selectionRange && activeFile?.content
-      ? {
-          label: selectionLabel,
-          filePath: activeFile.relativePath,
-          selectedText: activeFile.content.slice(
-            selectionRange.start,
-            selectionRange.end,
-          ),
-          proposedDraft: captureProposedDraft(
-            promptDraftSessionId,
-            activeFile.content,
-          ),
-        }
-      : null;
+  const selectionContext = useMemo(
+    () =>
+      editorSelectionContext(
+        files,
+        activeFileId,
+        selectionRange,
+        promptDraftSessionId,
+      ),
+    [files, activeFileId, selectionRange, promptDraftSessionId],
+  );
 
   useEffect(() => {
     const clearForPdfSelection = (event: Event) => {
@@ -4093,12 +4125,12 @@ export function LatexEditor({
       toolbarStickyRef.current = false;
       view.dispatch({ selection: { anchor: view.state.selection.main.head } });
       setSelectionCoords(null);
-      setSelectionRange(null);
+      useDocumentStore.getState().syncSelectionRange(null);
     };
     window.addEventListener(SELECTION_OWNER_EVENT, clearForPdfSelection);
     return () =>
       window.removeEventListener(SELECTION_OWNER_EVENT, clearForPdfSelection);
-  }, [setSelectionRange]);
+  }, []);
 
   const toolbarPosition = useMemo(() => {
     if (!selectionCoords || !parentRef.current) return null;
@@ -4128,6 +4160,7 @@ export function LatexEditor({
   useEffect(() => {
     if (
       !selectionRange ||
+      (selectionRange.fileId && !toolbarStickyRef.current) ||
       selectionCoords ||
       !parentRef.current ||
       isMergeActiveRef.current
@@ -5966,26 +5999,23 @@ export function LatexEditor({
                 {reviewingSnapshot && historyDiffResult && (
                   <HistoryDiffView diffs={historyDiffResult} />
                 )}
-                {(editorToolbarActions.length > 0 || selectionContext) &&
-                  toolbarPosition &&
-                  selectionLabel &&
-                  !isReviewDisplay && (
-                    <SelectionToolbar
-                      position={toolbarPosition}
-                      getAnchor={getToolbarAnchor}
-                      contextLabel={selectionLabel}
-                      selectionContext={selectionContext}
-                      actions={editorToolbarActions}
-                      commentColorsDisabled={!addCommentAction.enabled}
-                      onHighlight={
-                        editorToolbarActions.length
-                          ? openCommentForSelection
-                          : undefined
-                      }
-                      onAction={addCommentAction.run}
-                      onDismiss={handleToolbarDismiss}
-                    />
-                  )}
+                {selectionContext && toolbarPosition && !isReviewDisplay && (
+                  <SelectionToolbar
+                    position={toolbarPosition}
+                    getAnchor={getToolbarAnchor}
+                    contextLabel={selectionContext.label}
+                    selectionContext={selectionContext}
+                    actions={editorToolbarActions}
+                    commentColorsDisabled={!addCommentAction.enabled}
+                    onHighlight={
+                      editorToolbarActions.length
+                        ? openCommentForSelection
+                        : undefined
+                    }
+                    onAction={addCommentAction.run}
+                    onDismiss={handleToolbarDismiss}
+                  />
+                )}
                 {displayComments &&
                   !isReviewDisplay &&
                   (!selectionRange ||

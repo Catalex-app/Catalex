@@ -466,3 +466,256 @@ test("in-flight agent turn shows a neutral traveling gutter beam and minimap mar
   await expect(bar).toHaveCount(0);
   await expect(minimapMark).toHaveCount(0);
 });
+
+test("live and pinned editor excerpts follow edits while chat has focus", async ({
+  page,
+}) => {
+  await page.goto("/?debug=input-transfer");
+  const editor = page.locator(".cm-content");
+  await expect(editor).toBeVisible();
+  await page
+    .locator("[data-input-transfer-harness-overlay]")
+    .evaluate((node) => node.remove());
+  const panel = page.locator('[data-chat-drawer-panel="true"]:visible');
+  const chips = panel.locator('[data-selection-chip="true"]:visible');
+  const input = panel.locator("textarea:visible");
+  const toolbar = page.locator("[data-selection-toolbar]");
+  const original = await editor.evaluate(async (node) => {
+    // @ts-expect-error Vite browser module
+    const { EditorView } = await import("/@id/@codemirror/view");
+    const path = "/src/renderer/stores/document-store.ts";
+    const { useDocumentStore } = await import(path);
+    const view = EditorView.findFromDOM(node);
+    Object.assign(window, { selectionTest: { view, store: useDocumentStore } });
+    return view.state.doc.toString() as string;
+  });
+  const select = async (text: string) => {
+    await page.evaluate((text) => {
+      const { view } = (window as any).selectionTest;
+      const anchor = view.state.doc.toString().indexOf(text);
+      view.focus();
+      view.dispatch({ selection: { anchor, head: anchor + text.length } });
+    }, text);
+    await expect(toolbar).toBeVisible();
+  };
+  const update = (content: string) =>
+    page.evaluate((content) => {
+      (window as any).selectionTest.store
+        .getState()
+        .updateFileContent("main.tex", content);
+    }, content);
+  const live = () =>
+    page.evaluate(
+      () => window.__getInputTransferHarnessSelectionState?.().selectionRange,
+    );
+  const pin = async () => {
+    await chips
+      .getByRole("button", { name: "Pin selection", exact: true })
+      .click();
+    await expect(chips).toHaveAttribute("data-selection-pinned", "true");
+    await input.click();
+    await expect(toolbar).toHaveCount(0);
+  };
+
+  await select("Hello harness");
+  await pin();
+  const pinnedEntry = panel.locator("[data-context-entry]").first();
+  const pinnedEntryId = await pinnedEntry.getAttribute("data-context-entry");
+  const shifted = `% heading\n${original}`;
+  await update(shifted);
+  await expect.poll(live).toMatchObject({
+    label: "@main.tex:6:1-6:14",
+    selectedText: "Hello harness",
+  });
+  await expect(chips).toHaveCount(1);
+  await expect(chips).toContainText("@main.tex:6:1-6:14");
+  await expect(panel.locator("[data-context-entry]")).toHaveCount(1);
+  await expect(pinnedEntry).toHaveAttribute(
+    "data-context-entry",
+    pinnedEntryId!,
+  );
+  const edited = shifted.replace("Hello harness", "Hello new harness");
+  await update(edited);
+  await expect.poll(live).toMatchObject({
+    label: "@main.tex:6:1-6:18",
+    selectedText: "Hello new harness",
+  });
+  await expect(chips).toHaveCount(1);
+  await expect(chips).toContainText("@main.tex:6:1-6:18");
+  await expect(panel.locator("[data-context-entry]")).toHaveCount(1);
+  await expect(pinnedEntry).toHaveAttribute(
+    "data-context-entry",
+    pinnedEntryId!,
+  );
+  await expect(input).toBeFocused();
+  await expect(toolbar).toHaveCount(0);
+  await select("Introduction");
+  await input.click();
+  await expect(chips).toHaveCount(2);
+  await expect(chips.last()).toContainText("@main.tex:5:10-5:22");
+  await saveEvidence(page, {
+    path: "test-results/selection-updated-main.png",
+    animations: "disabled",
+  });
+  await update(
+    edited.replace("Hello new harness", "").replace("Introduction", ""),
+  );
+  await expect.poll(live).toBeNull();
+  await expect(chips).toHaveCount(0);
+  await update(original);
+  await expect(editor).toContainText("Hello harness");
+  await select("Hello harness");
+  await pin();
+  await page.evaluate(() => {
+    const { view } = (window as any).selectionTest;
+    view.dispatch({
+      changes: { from: view.state.selection.main.from + 5, insert: "!" },
+    });
+  });
+  await expect.poll(live).toMatchObject({ selectedText: "Hello! harness" });
+  await editor.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(live).toMatchObject({ selectedText: "Hello harness" });
+  await expect(chips).toHaveCount(1);
+  await expect(chips).toContainText("@main.tex:5:1-5:14");
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(live).toMatchObject({ selectedText: "Hello! harness" });
+  await expect(chips).toHaveCount(1);
+  await expect(chips).toContainText("@main.tex:5:1-5:15");
+  await input.click();
+  await update("A different document with unrelated text.");
+  await expect.poll(live).toBeNull();
+  await expect(chips).toHaveCount(0);
+  await expect(toolbar).toHaveCount(0);
+
+  for (const owner of ["pdfSelectionContext", "commentSelectionContext"]) {
+    await select("different");
+    await input.click();
+    await page.evaluate((key) => {
+      const { store, view } = (window as any).selectionTest;
+      const badge = {
+        label: "Other selection",
+        filePath: "main.tex",
+        selectedText: "quote",
+      };
+      if (key === "pdfSelectionContext")
+        store.getState().setPdfSelectionContext(badge);
+      else store.getState().setCommentSelectionContext(badge);
+      store.getState().setContent(`x${view.state.doc.toString()}`);
+    }, owner);
+    await expect(editor).toContainText(
+      owner === "pdfSelectionContext" ? "xA different" : "xxA different",
+    );
+    expect(
+      await page.evaluate(
+        (key) =>
+          (window as any).selectionTest.store.getState()[key]?.selectedText,
+        owner,
+      ),
+    ).toBe("quote");
+    await expect(toolbar).toHaveCount(0);
+  }
+});
+
+test("a fresh turn validates excerpts against source while another chat's draft is open", async ({
+  page,
+}) => {
+  await page.goto("/?debug=agent-file-review&textReview");
+  await expect(page.locator("[data-proposed-changes-panel]")).toBeVisible();
+  const prompt = await page.evaluate(async () => {
+    const chatPath = "/src/renderer/stores/agent-chat-store.ts";
+    const bridgePath = "/src/renderer/lib/desktop/bridge.ts";
+    const { useAgentChatStore } = await import(chatPath);
+    const bridge = (await import(bridgePath)).browserHarness();
+    const invoke = bridge.invoke;
+    const chat = useAgentChatStore.getState();
+    const review = chat.tabs[0].agentWorkspace;
+    const tabId = chat.createTab();
+    // This demo normally only resumes the existing draft.
+    bridge.invoke = (command: string, ...args: unknown[]) =>
+      command === "prepare_agent_workspace"
+        ? {
+            ...review,
+            sessionId: "fresh",
+            tabId,
+            status: "active",
+            candidateRoot: "/browser-demo/fresh",
+          }
+        : invoke(command, ...args);
+    const excerpt = (selectedText: string) => ({
+      filePath: "manuscript.md",
+      label: "@manuscript.md:3:5-3:12",
+      selectedText,
+    });
+    await useAgentChatStore
+      .getState()
+      .sendPrompt("Compare", [excerpt("initial"), excerpt("revised")]);
+    const state = await invoke("demo_state");
+    return state.submittedPrompts[0];
+  });
+  expect(prompt).toContain(
+    "Range: line 3, column 5 to line 3, column 12\nText:\ninitial",
+  );
+  expect(prompt).toMatch(
+    /Range \(captured snapshot.*locate by Text\): line 3, column 5 to line 3, column 12\nText:\nrevised/,
+  );
+  await expect(page.locator("[data-proposed-changes-panel]")).toBeVisible();
+});
+
+test("a queued editor excerpt sends its original text with a stale range warning", async ({
+  page,
+}) => {
+  await page.goto("/?debug=agent-file-review&textReview&queueDemo");
+  await expect(
+    page.locator('[data-chat-drawer-panel="true"] [data-chat-prompt-queue] li'),
+  ).toHaveCount(2);
+  const captured = await page.evaluate(async () => {
+    const chatPath = "/src/renderer/stores/agent-chat-store.ts";
+    const docPath = "/src/renderer/stores/document-store.ts";
+    const { useAgentChatStore } = await import(chatPath);
+    const { useDocumentStore } = await import(docPath);
+    const chat = useAgentChatStore.getState();
+    const tab = chat.tabs.find((t: any) => t.id === chat.activeTabId);
+    for (const item of tab.queuedPrompts)
+      chat.removeQueuedPrompt(tab.id, item.id);
+    const doc = useDocumentStore.getState();
+    const file = doc.files.find((f: any) => f.id === "manuscript.md");
+    const start = file.content.indexOf("Figure review");
+    doc.setActiveFile(file.id);
+    doc.setSelectionRange({ start, end: start + "Figure review".length });
+    chat.enqueuePrompt(tab.id, "Check title");
+    doc.setSelectionRange(null);
+    // A refinement reloads the source tree from the demo's in-memory disk.
+    const fsPath = "/src/renderer/lib/desktop/fs.ts";
+    await (await import(fsPath)).writeTextFile(
+      file.absolutePath,
+      file.content.replace("Figure review", "Changed title"),
+    );
+    await doc.refreshFiles();
+    return useAgentChatStore.getState().tabs.find((t: any) => t.id === tab.id)
+      .queuedPrompts[0].context;
+  });
+  expect(captured).toEqual([
+    expect.objectContaining({
+      label: "@manuscript.md:1:3-1:16",
+      selectedText: "Figure review",
+    }),
+  ]);
+  await page
+    .getByRole("button", { name: "Finish first turn", exact: true })
+    .click();
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const path = "/src/renderer/lib/desktop/bridge.ts";
+        const state = await (await import(path))
+          .browserHarness()
+          .invoke("demo_state");
+        return state.submittedPrompts[0];
+      }),
+    )
+    .toMatch(
+      /Range \(captured snapshot.*locate by Text\): line 1, column 3 to line 1, column 16\nText:\nFigure review/,
+    );
+  await expect(page.locator("[data-agent-work-bar]")).toHaveCount(0);
+});
