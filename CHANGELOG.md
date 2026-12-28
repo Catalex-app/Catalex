@@ -1,5 +1,52 @@
 # Changelog
 
+## [0.6.0]
+
+### TL;DR
+
+One last big update for 2026, thanks to the Christmas resets from Codex and Antigravity :)
+
+Catalex is now reorganized a bit under the hood, bringing Zotero citation integration, a brand new extension system, and a redesigned Settings window.
+
+- **Zotero citation integration:** Connect to your local Zotero app (or Web API), press `⌘⇧K` to search and add citations into your `.bib` files without losing manual edits, use `\cite{` autocomplete as you type, and let Author agents read references from the libraries you turn on.
+- **Extensions:** Turn built-in extensions (Zotero, Spell Check) on or off and install local extensions with their own sidebar panels and agent tools in **Settings → Extensions**.
+- **Redesigned Settings:** Settings and Onboarding are reorganized with cleaner controls and consistent styling across light and dark mode.
+- **Agents, editor, and fixes:** Update agent CLIs in one click right from the app, see a moving bar in the gutter while an agent edits a passage, keep selection badges synced as you edit, and fixed linking remotes on freshly initialized Git repos.
+
+### Full Changelog
+
+**Zotero and citations**
+
+- Local and Web Zotero: Connects to Zotero's Local API with automatic Better BibTeX detection and optional Zotero Web API fallback. Scope each project to all of Zotero or specific libraries, nested collections, and tags.
+- Cite dialog (`⌘⇧K`): Search, filter, inspect abstracts, notes, PDF highlights, and BibTeX, open items in Zotero, attach references to chat, or insert `\cite{...}` into your active `.tex` or Markdown file.
+- Safe `.bib` merging: Keeps comments, `@preamble`, `@string`, and manual entries intact, lets you choose Skip or Update for duplicates, and creates a `[zotero]` Rewind checkpoint with one-click Undo.
+- Editor `\cite{` autocomplete and hover: Suggests matches grouped by local `.bib` files and Zotero results, and hovering a citekey shows its entry with a link to jump straight into the `.bib` file.
+- Agent reference tools: When Zotero is turned on for an Author project, agents can browse, search, and read items in your chosen scope. Attached references appear as badges in chat.
+
+**Extensions**
+
+- Extensions Manager (**Settings → Extensions → Manage**): Toggle built-in extensions (Zotero, Spell Check) and install, review diffs, update, or remove local extensions with integrity verification.
+- Custom panels and settings: Local extensions can add sidebar panels, settings, and stored secrets, and you can reorder extension panels in the sidebar separately for Author and Reviewer.
+- Agent tools: Run local MCP tools from enabled extensions, with master and per-tool switches in Settings.
+- Authoring Kit: Export starter extension templates and copy authoring instructions from Settings.
+
+**Settings and UI**
+
+- Settings and Onboarding: Grouped Settings into **General**, **Extensions**, and **System**, added visual Appearance pickers, a live Welcome Cat preview in **Settings → Cat**, a redesigned Storage bar, and a stepped Solarize slider.
+- Controls and alignment: Unified keyboard shortcut badges and focus outlines across Settings, sidebars, menus, and review bars, and balanced light/dark diff line counts (`+N −M` with true minus signs).
+
+**Agents and editor**
+
+- CLI updates and provider icons: Added official icons for OpenAI, Claude, Antigravity, and Pi, added Antigravity to Welcome Environment, and added background version checks with one-click CLI updates (Homebrew, npm, or native).
+- Selection badges and Prompt Library: Live editor selections and pinned unsent badges now track edits and partial review changes across main and pop-out windows (dropping spans that get deleted), sent selections clear automatically, and Prompt Library actions share the chat composer's readiness checks and attachments.
+- Agent-work indicator: A moving bar in the left editor gutter (and a minimap marker) shows where an agent is working, with a reserved gutter lane so line numbers do not shift.
+
+**Fixes**
+
+- Fixed linking empty or existing remotes during initial **Set up Git** on a newly initialized repository before the first commit.
+- Fixed Solar Mode disappearing during Project ↔ Welcome transitions and missing in pop-out Editor, PDF, and Chat windows.
+- Fixed background CLI update subprocesses occasionally interrupting the desktop service pipe.
+
 ## [0.5.2]
 
 ### TL;DR
