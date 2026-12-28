@@ -56,6 +56,7 @@ import {
   formatGitCommand,
   GitCommandDisclosure,
 } from "./git-command-disclosure";
+import { DiffLineStats } from "./diff-line-stats";
 import { GitSetupDialog } from "./git-setup-dialog";
 import { GitHistoryDialog } from "./git-history-dialog";
 
@@ -2125,11 +2126,7 @@ export const GitActionsControl = memo(function GitActionsControl({
                 ) : (
                   changedFiles.map((file) => {
                     const selected = selectedFiles.includes(file.path);
-                    const stats = lineStatsByPath[file.path] ?? {
-                      file_path: file.path,
-                      added: 0,
-                      deleted: 0,
-                    };
+                    const stats = lineStatsByPath[file.path];
                     const content = (
                       <>
                         {isMergeOperation ? (
@@ -2156,16 +2153,11 @@ export const GitActionsControl = memo(function GitActionsControl({
                           </span>
                         </Hint>
                         <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
-                          {stats.added > 0 ? (
-                            <span className="font-medium text-[10px] text-emerald-600">
-                              +{stats.added}
-                            </span>
-                          ) : null}
-                          {stats.deleted > 0 ? (
-                            <span className="font-medium text-[10px] text-rose-600">
-                              -{stats.deleted}
-                            </span>
-                          ) : null}
+                          <DiffLineStats
+                            added={stats?.added}
+                            deleted={stats?.deleted}
+                            className="font-medium text-[10px]"
+                          />
                           {file.staged ? (
                             <span className="whitespace-nowrap rounded border border-sidebar-border px-1.5 py-0.5 text-[10px]">
                               staged
@@ -2925,11 +2917,7 @@ export const GitActionsControl = memo(function GitActionsControl({
                   </button>
                   {trackedChangedFiles.map((file) => {
                     const selected = pullStashSelectedFiles.includes(file.path);
-                    const stats = lineStatsByPath[file.path] ?? {
-                      file_path: file.path,
-                      added: 0,
-                      deleted: 0,
-                    };
+                    const stats = lineStatsByPath[file.path];
                     return (
                       <button
                         key={file.path}
@@ -2955,16 +2943,11 @@ export const GitActionsControl = memo(function GitActionsControl({
                           </span>
                         </Hint>
                         <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
-                          {stats.added > 0 ? (
-                            <span className="font-medium text-[10px] text-emerald-600">
-                              +{stats.added}
-                            </span>
-                          ) : null}
-                          {stats.deleted > 0 ? (
-                            <span className="font-medium text-[10px] text-rose-600">
-                              -{stats.deleted}
-                            </span>
-                          ) : null}
+                          <DiffLineStats
+                            added={stats?.added}
+                            deleted={stats?.deleted}
+                            className="font-medium text-[10px]"
+                          />
                           {file.conflicted ? (
                             <span className="whitespace-nowrap rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-800 dark:text-amber-200">
                               conflict
@@ -3227,11 +3210,7 @@ export const GitActionsControl = memo(function GitActionsControl({
                 ) : (
                   changedFiles.map((file) => {
                     const selected = resetSelectedFiles.includes(file.path);
-                    const stats = lineStatsByPath[file.path] ?? {
-                      file_path: file.path,
-                      added: 0,
-                      deleted: 0,
-                    };
+                    const stats = lineStatsByPath[file.path];
                     return (
                       <button
                         key={file.path}
@@ -3257,16 +3236,11 @@ export const GitActionsControl = memo(function GitActionsControl({
                           </span>
                         </Hint>
                         <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
-                          {stats.added > 0 ? (
-                            <span className="font-medium text-[10px] text-emerald-600">
-                              +{stats.added}
-                            </span>
-                          ) : null}
-                          {stats.deleted > 0 ? (
-                            <span className="font-medium text-[10px] text-rose-600">
-                              -{stats.deleted}
-                            </span>
-                          ) : null}
+                          <DiffLineStats
+                            added={stats?.added}
+                            deleted={stats?.deleted}
+                            className="font-medium text-[10px]"
+                          />
                           {file.conflicted ? (
                             <span className="whitespace-nowrap rounded border border-amber-500/50 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-800 dark:text-amber-200">
                               conflict

@@ -807,7 +807,7 @@ test("Reviewer uses shared Git actions and file marks", async ({ page }) => {
   await page.getByRole("separator", { name: "Resize sidebar" }).press("End");
   const notes = sidebar.locator('[data-sidebar-file-id="notes.md"]');
   await expect(notes.getByText("+3", { exact: true })).toBeVisible();
-  await expect(notes.getByText("-1", { exact: true })).toBeVisible();
+  await expect(notes.getByText("−1", { exact: true })).toBeVisible();
   await notes.click();
   await expect(
     page.locator('[data-reviewer-workspace="writing"] .cm-gitChangeGutter'),

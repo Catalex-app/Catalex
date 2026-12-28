@@ -19,6 +19,7 @@ import { isNewCommentDraft } from "./editor/inline-comments";
 import { CommentDeleteButtons } from "./editor/comment-delete-buttons";
 import { PROJECT_COMMENTS_REFRESH_EVENT } from "@/lib/workspace-events";
 import { toast } from "sonner";
+import { DiffLineStats } from "./diff-line-stats";
 import { SidebarFileContextActions } from "./sidebar-file-context-actions";
 import { fileTreeCollisionDetection } from "./sidebar-file-drop";
 import { Hint } from "@/components/ui/tooltip";
@@ -1871,16 +1872,11 @@ export function EditableSidebarFiles({
           fileId={file.id}
           commentCounts={commentCountsByPath.get(file.relativePath)}
         />
-        {lineStats?.added ? (
-          <span className="font-mono text-[11px] text-green-600">
-            +{lineStats.added}
-          </span>
-        ) : null}
-        {lineStats?.deleted ? (
-          <span className="font-mono text-[11px] text-red-600">
-            -{lineStats.deleted}
-          </span>
-        ) : null}
+        <DiffLineStats
+          added={lineStats?.added}
+          deleted={lineStats?.deleted}
+          className="font-mono text-[11px]"
+        />
         {isConflicted ? (
           <GitMergeIcon
             aria-label="Unresolved Git conflict"
@@ -2550,7 +2546,7 @@ function FileTreeNode({
               className={cn(
                 "py-1.5",
                 showReviewed
-                  ? "text-[color:var(--review-row-color)] [&_*]:text-inherit"
+                  ? "text-[color:var(--review-row-color)] [&_*]:text-inherit dark:[&_*]:text-inherit"
                   : file.id === activeFileId || file.id === writeFileId
                     ? isConflicted
                       ? CONFLICT_SELECTED_CLASS
@@ -2570,16 +2566,11 @@ function FileTreeNode({
                     fileId={file.id}
                     commentCounts={commentCountsByPath.get(file.relativePath)}
                   />
-                  {lineStats?.added ? (
-                    <span className="font-mono text-[11px] text-green-600">
-                      +{lineStats.added}
-                    </span>
-                  ) : null}
-                  {lineStats?.deleted ? (
-                    <span className="font-mono text-[11px] text-red-600">
-                      -{lineStats.deleted}
-                    </span>
-                  ) : null}
+                  <DiffLineStats
+                    added={lineStats?.added}
+                    deleted={lineStats?.deleted}
+                    className="font-mono text-[11px]"
+                  />
                   {isConflicted && (
                     <GitMergeIcon
                       aria-label="Unresolved Git conflict"
