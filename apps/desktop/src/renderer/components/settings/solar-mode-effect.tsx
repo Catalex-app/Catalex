@@ -29,12 +29,28 @@ export function broadcastSolarModePreview(level: SolarModeLevel) {
   });
 }
 
+function solarModeOpacity(level: SolarModeLevel) {
+  return Number((level * 0.06).toFixed(2));
+}
+
+// Match the body overlay's multiply blend on the transition snapshots.
+export function solarModeFilterMatrix(level: SolarModeLevel): string {
+  const alpha = solarModeOpacity(level);
+  const r = 1 - alpha * (1 - 244 / 255);
+  const g = 1 - alpha * (1 - 198 / 255);
+  const b = 1 - alpha * (1 - 126 / 255);
+  return `${r} 0 0 0 0  0 ${g} 0 0 0  0 0 ${b} 0 0  0 0 0 1 0`;
+}
+
 export function applySolarModeLevel(level: SolarModeLevel) {
   document.documentElement.classList.toggle("solar-mode", level > 0);
   document.documentElement.style.setProperty(
     "--solar-mode-opacity",
-    String(Number((level * 0.06).toFixed(2))),
+    String(solarModeOpacity(level)),
   );
+  document
+    .getElementById("catalex-solar-mode-matrix")
+    ?.setAttribute("values", solarModeFilterMatrix(level));
 }
 
 export function SolarModeEffect() {
@@ -76,5 +92,29 @@ export function SolarModeEffect() {
     };
   }, []);
 
-  return null;
+  return (
+    <svg
+      aria-hidden="true"
+      width={0}
+      height={0}
+      className="pointer-events-none fixed"
+    >
+      <defs>
+        <filter
+          id="catalex-solar-mode-filter"
+          colorInterpolationFilters="sRGB"
+          x="0%"
+          y="0%"
+          width="100%"
+          height="100%"
+        >
+          <feColorMatrix
+            id="catalex-solar-mode-matrix"
+            type="matrix"
+            values={solarModeFilterMatrix(solarModeLevel)}
+          />
+        </filter>
+      </defs>
+    </svg>
+  );
 }

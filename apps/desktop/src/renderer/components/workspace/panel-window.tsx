@@ -1,4 +1,5 @@
 import { ProviderIcon } from "@/components/ui/provider-icon";
+import { SolarModeEffect } from "@/components/settings/solar-mode-effect";
 import { ZoteroDialog, type ZoteroDialogTab } from "./zotero-dialog";
 import { ZoteroApiKeyDialog } from "./zotero-panel";
 import { useZoteroStore } from "@/stores/zotero-store";
@@ -300,6 +301,7 @@ export function PanelWindow() {
         enableSystem
       >
         <TooltipProvider>
+          <SolarModeEffect />
           <PanelContent />
           <Toaster />
         </TooltipProvider>

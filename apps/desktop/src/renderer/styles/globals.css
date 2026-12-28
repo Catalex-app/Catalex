@@ -220,6 +220,10 @@ html.solar-mode body::after {
   mix-blend-mode: multiply;
 }
 
+html.solar-mode::view-transition {
+  filter: url(#catalex-solar-mode-filter);
+}
+
 .settings-number-input::-webkit-outer-spin-button,
 .settings-number-input::-webkit-inner-spin-button {
   margin: 0;

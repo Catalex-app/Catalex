@@ -336,6 +336,12 @@ test("browser demo opens synchronized editor and PDF pop-outs", async ({
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/?debug=comment-workspace&pdf");
   await expect(page.locator(".mupdf-text-layer").first()).toBeVisible();
+  await page.evaluate(async () => {
+    const { useSettingsStore } = await import(
+      "/src/renderer/stores/settings-store.ts"
+    );
+    useSettingsStore.getState().setSolarModeLevel(2);
+  });
   const opened = page.waitForEvent("popup");
   await page
     .getByRole("button", { name: "More Editor view actions", exact: true })
@@ -394,6 +400,34 @@ test("browser demo opens synchronized editor and PDF pop-outs", async ({
   const pdf = await pdfOpened;
   pdf.on("pageerror", (error) => errors.push(error.message));
   await expect(pdf.locator(".mupdf-text-layer").first()).toBeVisible();
+  const panels = [editor.locator("html"), pdf.locator("html")];
+  for (const panel of panels) {
+    await expect(panel).toHaveClass(/solar-mode/);
+    await expect(panel).toHaveCSS("--solar-mode-opacity", "0.12");
+  }
+  await page.evaluate(async () => {
+    const { broadcastSolarModePreview } = await import(
+      "/src/renderer/components/settings/solar-mode-effect.tsx"
+    );
+    broadcastSolarModePreview(4);
+  });
+  for (const panel of panels) {
+    await expect(panel).toHaveCSS("--solar-mode-opacity", "0.24");
+  }
+  await page.evaluate(async () => {
+    const { broadcastSettingsChanged } = await import(
+      "/src/renderer/components/settings/solar-mode-effect.tsx"
+    );
+    // Simulate a separate Settings window saving before it broadcasts.
+    const saved = JSON.parse(localStorage.getItem("catalex-settings")!);
+    saved.state.solarModeLevel = 0;
+    localStorage.setItem("catalex-settings", JSON.stringify(saved));
+    broadcastSettingsChanged();
+  });
+  for (const panel of panels) {
+    await expect(panel).not.toHaveClass(/solar-mode/);
+    await expect(panel).toHaveCSS("--solar-mode-opacity", "0");
+  }
   await expect(
     pdf.getByRole("button", { name: "More PDF view actions", exact: true }),
   ).toBeVisible();

@@ -87,7 +87,111 @@ async function finishTransition(page: Page) {
   );
 }
 
+function expectRgb(actual: number[], expected: number[]) {
+  for (const [i, channel] of actual.entries()) {
+    expect(
+      Math.abs(channel - expected[i]),
+      `${actual} vs ${expected}`,
+    ).toBeLessThanOrEqual(2);
+  }
+}
+
 for (const theme of ["light", "dark"] as const) {
+  test(`Solar Mode stays tinted through open and close (${theme})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1120, height: 780 });
+    await page.emulateMedia({
+      colorScheme: theme,
+      reducedMotion: "no-preference",
+    });
+    await page.addInitScript(
+      (theme) => localStorage.setItem("theme", theme),
+      theme,
+    );
+    await prepare(page, true);
+    await page.evaluate(async () => {
+      const { useSettingsStore } = await import(
+        "/src/renderer/stores/settings-store.ts"
+      );
+      useSettingsStore.getState().setSolarModeLevel(4);
+    });
+    await expect(page.locator("html.solar-mode")).toHaveCSS(
+      "--solar-mode-opacity",
+      "0.24",
+    );
+    await expect(page.locator("#loading-screen")).toHaveCount(0);
+    const button = await page
+      .getByTestId("welcome-new-project-trigger")
+      .boundingBox();
+
+    async function sample(stage: string) {
+      const png = await page.screenshot({
+        path:
+          process.env.CATALEX_SAVE_SHOTS === "1"
+            ? test.info().outputPath(`solar-transition-${theme}-${stage}.png`)
+            : undefined,
+      });
+      return page.evaluate(
+        async ({ data, button }) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${data}`;
+          await image.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = image.width;
+          canvas.height = image.height;
+          const ctx = canvas.getContext("2d")!;
+          ctx.drawImage(image, 0, 0);
+          const pixel = (x: number, y: number) =>
+            Array.from(ctx.getImageData(x, y, 1, 1).data.slice(0, 3));
+          return {
+            frame: pixel(3, 3),
+            button: pixel(button.x + 16, button.y + button.height / 2),
+          };
+        },
+        { data: png.toString("base64"), button: button! },
+      );
+    }
+
+    const before = await sample("before");
+    expect(before.frame[0]).toBeGreaterThan(before.frame[2]);
+    async function checkFrame(stage: string, welcomeOpacity = 0) {
+      const current = await sample(stage);
+      expectRgb(current.frame, before.frame);
+      // The bright button exposes a lost or doubled tint even on a dark frame.
+      if (welcomeOpacity > 0) {
+        expectRgb(
+          current.button,
+          before.button.map(
+            (channel, i) =>
+              channel * welcomeOpacity + before.frame[i] * (1 - welcomeOpacity),
+          ),
+        );
+      }
+    }
+
+    await page.getByRole("button", { name: /^Research notes/ }).click();
+    await expect(page.locator(".cm-content").first()).toBeVisible();
+    await checkFrame("open-65", (await captureFrame(page, 65)).oldOpacity);
+    await captureFrame(page, 180);
+    await checkFrame("open-180");
+    await captureFrame(page, 245);
+    await checkFrame("open-245");
+    await finishTransition(page);
+    await checkFrame("after-open");
+    await page
+      .getByRole("button", { name: "Close project", exact: true })
+      .click();
+    await expect(page.getByTestId("welcome-layout")).toBeVisible();
+    await captureFrame(page, 65);
+    await checkFrame("close-65");
+    await captureFrame(page, 190);
+    await checkFrame("close-190");
+    await checkFrame("close-280", (await captureFrame(page, 280)).newOpacity);
+    await finishTransition(page);
+    await checkFrame("after-close", 1);
+  });
+
   test(`hands off right on open and left toward the returning project (${theme})`, async ({
     page,
   }) => {
