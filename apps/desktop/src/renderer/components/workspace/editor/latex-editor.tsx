@@ -327,6 +327,7 @@ import {
   isNewCommentDraft,
   saveCommentText,
   type InlineEditorComment,
+  type InlineCommentActions,
 } from "./inline-comments";
 import {
   applyCommentPatch,
@@ -659,6 +660,7 @@ interface CachedEditorState extends EditorScrollPosition {
 
 /** Session-only editor state, isolated by project, draft workspace, and file. */
 const editorStateCache = new Map<string, CachedEditorState>();
+let editorProjectEpoch = 0;
 
 window.addEventListener(COMMENT_PATHS_CHANGED_EVENT, (event) => {
   const { projectRoot, changes } = (
@@ -703,10 +705,19 @@ function restoreEditorScroll(
     : cached.scrollTop;
 }
 
-/** Clear editor state cache (e.g., on project close). */
-export function clearEditorStateCache(): void {
+export function clearEditorStateCache(options?: {
+  endProjectSession?: boolean;
+}): void {
+  // A closing view can unmount after the same project has reopened. Rewind
+  // clears history within the existing session and keeps that view writable.
+  if (options?.endProjectSession) editorProjectEpoch += 1;
   editorStateCache.clear();
   clearCommentDraftHistory();
+}
+
+function clearPromptDiagnostics() {
+  if (useDocumentStore.getState().promptDiagnostics !== null)
+    useDocumentStore.setState({ promptDiagnostics: null });
 }
 
 function editorScrollAxis(view: EditorView) {
@@ -2338,6 +2349,10 @@ export function LatexEditor({
 
   useEffect(() => {
     if (!containerRef.current || !isTextFile || activeGitFileConflict) return;
+    const mountProjectEpoch = editorProjectEpoch;
+    const inCurrentProject = () =>
+      editorProjectEpoch === mountProjectEpoch &&
+      useDocumentStore.getState().projectRoot === projectRoot;
     const currentContent = getActiveFileContent();
 
     const updateEditorSelection = (update: ViewUpdate, fromDisk: boolean) => {
@@ -3297,6 +3312,7 @@ export function LatexEditor({
 
     let retainedCacheKey = editorCacheKey;
     const moved = (event: Event) => {
+      if (!inCurrentProject()) return;
       const { projectRoot: root, changes } = (
         event as CustomEvent<{
           projectRoot: string;
@@ -3325,36 +3341,38 @@ export function LatexEditor({
       for (const event of reviewNavigationEvents) {
         view.dom.removeEventListener(event, stopMergeAutoCenter, true);
       }
-      // Save per-file cursor + viewport before destroying.
-      const markers = view.state.field(compileDiagnosticField, false);
-      editorStateCache.set(retainedCacheKey, {
-        ...captureEditorState(view),
-        ...(cached?.reviewViewport
-          ? {
-              reviewViewport: cached.reviewViewport,
-              cursor: cached.reviewViewport.cursor,
-            }
-          : {}),
-        document: view.state.doc.toString(),
-        history: retainEditorHistory(view.state),
-        review:
-          isMergeActiveRef.current &&
-          pendingChangeRef.current?.source === "proposal" &&
-          pendingHistoryRef.current
+      if (inCurrentProject()) {
+        // Save per-file cursor + viewport before destroying.
+        const markers = view.state.field(compileDiagnosticField, false);
+        editorStateCache.set(retainedCacheKey, {
+          ...captureEditorState(view),
+          ...(cached?.reviewViewport
             ? {
-                change: pendingChangeRef.current,
-                original: getOriginalDoc(view.state).toString(),
-                baseline: pendingHistoryRef.current,
-                needsCenter: proposalNeedsCenterRef.current,
-                editedDraft: editedDraftRef.current,
-                threeWayRegions: getThreeWayRegions(view.state),
-                threeWaySelections: getThreeWaySelections(view.state),
+                reviewViewport: cached.reviewViewport,
+                cursor: cached.reviewViewport.cursor,
               }
+            : {}),
+          document: view.state.doc.toString(),
+          history: retainEditorHistory(view.state),
+          review:
+            isMergeActiveRef.current &&
+            pendingChangeRef.current?.source === "proposal" &&
+            pendingHistoryRef.current
+              ? {
+                  change: pendingChangeRef.current,
+                  original: getOriginalDoc(view.state).toString(),
+                  baseline: pendingHistoryRef.current,
+                  needsCenter: proposalNeedsCenterRef.current,
+                  editedDraft: editedDraftRef.current,
+                  threeWayRegions: getThreeWayRegions(view.state),
+                  threeWaySelections: getThreeWaySelections(view.state),
+                }
+              : undefined,
+          compilerDiagnostics: markers
+            ? { doc: view.state.doc, markers }
             : undefined,
-        compilerDiagnostics: markers
-          ? { doc: view.state.doc, markers }
-          : undefined,
-      });
+        });
+      }
       view.scrollDOM.removeEventListener("scroll", handleOutlineScroll);
       view.contentDOM.removeEventListener("click", handleOutlineClick);
       view.contentDOM.removeEventListener("dblclick", handleLocateDoubleClick);
@@ -3382,6 +3400,7 @@ export function LatexEditor({
   }, [
     activeFileId,
     editorCacheKey,
+    projectRoot,
     isLatexDocument,
     isTextFile,
     reviewerSource,
@@ -3562,13 +3581,20 @@ export function LatexEditor({
     }
   }, [activeFileContent, activeMergeChange, isTextFile]);
 
+  useEffect(
+    () => () => {
+      if (!isReferencePanelWindow()) clearPromptDiagnostics();
+    },
+    [],
+  );
+
   // Share the same mapped diagnostics used by the selection actions. Read from
   // the mounted editor so a file switch cannot publish the previous file's list.
   useEffect(() => {
     if (isReferencePanelWindow()) return;
     const view = viewRef.current;
     if (!view || !isTextFile || !activeFile) {
-      useDocumentStore.setState({ promptDiagnostics: null });
+      clearPromptDiagnostics();
       return;
     }
     const issues: PromptDiagnostic[] = [];
@@ -3594,6 +3620,10 @@ export function LatexEditor({
           message: diagnostic.message,
         });
       }
+    }
+    if (issues.length === 0) {
+      clearPromptDiagnostics();
+      return;
     }
     useDocumentStore.setState({
       promptDiagnostics: {
@@ -5001,6 +5031,60 @@ export function LatexEditor({
     });
   }, [activeFileId, isTextFile, selectionPreviewRange]);
 
+  // CodeMirror retains these callbacks across edits. Bind them to the file
+  // identity so comment updates don't capture successive editor renders.
+  const commentFileActions = useMemo<InlineCommentActions>(
+    () => ({
+      onAttach:
+        selectionAiEnabled && inlineCommentFilePath
+          ? (comment) => {
+              const filter =
+                useSettingsStore.getState().editorCommentFilterByProject[
+                  JSON.stringify(projectRoot)
+                ] ?? "all";
+              if (
+                filter === "all" ||
+                (filter === "agent") === !!comment.origin
+              ) {
+                setCommentNavigationSelection({
+                  fileId: activeFileId,
+                  id: comment.id,
+                });
+              }
+              attachCommentToChat(projectRoot, inlineCommentFilePath, comment);
+            }
+          : undefined,
+      onResize: inlineCommentFilePath
+        ? (id, range) => {
+            const filePath = inlineCommentFilePath;
+            setInlineCommentsByFile(
+              (current) => ({
+                ...current,
+                [filePath]: (current[filePath] ?? []).map((comment) =>
+                  comment.id === id
+                    ? {
+                        ...comment,
+                        ...range,
+                        positionReset: false,
+                        removedAnchor: undefined,
+                      }
+                    : comment,
+                ),
+              }),
+              true,
+            );
+          }
+        : undefined,
+    }),
+    [
+      activeFileId,
+      inlineCommentFilePath,
+      projectRoot,
+      selectionAiEnabled,
+      setInlineCommentsByFile,
+    ],
+  );
+
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !isTextFile) return;
@@ -5017,50 +5101,7 @@ export function LatexEditor({
               ? { root: commentScope, filePath: activeFile.relativePath }
               : undefined,
           selectedCommentIds,
-          onAttach:
-            selectionAiEnabled && activeFile
-              ? (comment) => {
-                  const filter =
-                    useSettingsStore.getState().editorCommentFilterByProject[
-                      JSON.stringify(projectRoot)
-                    ] ?? "all";
-                  if (
-                    filter === "all" ||
-                    (filter === "agent") === !!comment.origin
-                  ) {
-                    setCommentNavigationSelection({
-                      fileId: activeFile.id,
-                      id: comment.id,
-                    });
-                  }
-                  attachCommentToChat(
-                    projectRoot,
-                    activeFile.relativePath,
-                    comment,
-                  );
-                }
-              : undefined,
-          onResize: activeFile
-            ? (id, range) => {
-                const filePath = activeFile.relativePath;
-                setInlineCommentsByFile(
-                  (current) => ({
-                    ...current,
-                    [filePath]: (current[filePath] ?? []).map((comment) =>
-                      comment.id === id
-                        ? {
-                            ...comment,
-                            ...range,
-                            positionReset: false,
-                            removedAnchor: undefined,
-                          }
-                        : comment,
-                    ),
-                  }),
-                  true,
-                );
-              }
-            : undefined,
+          ...commentFileActions,
           onSave: handleSaveInlineComment,
           onResolve: handleResolveInlineComment,
           onEdit: handleEditInlineComment,
@@ -5071,7 +5112,7 @@ export function LatexEditor({
       }),
     });
   }, [
-    allActiveFileInlineComments,
+    commentFileActions,
     activeFileDocumentComments,
     displayComments,
     selectedCommentIds,
@@ -5082,10 +5123,8 @@ export function LatexEditor({
     handleResolveInlineComment,
     handleSaveInlineComment,
     selectAnnotation,
-    projectRoot,
     commentScope,
     activeFile?.relativePath,
-    selectionAiEnabled,
     isReviewDisplay,
     isTextFile,
   ]);

@@ -1,5 +1,6 @@
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
-import { act } from "react";
+import { act, Profiler } from "react";
+import * as chatContext from "@/lib/chat-context";
 import { createRoot } from "react-dom/client";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useZoteroStore } from "@/stores/zotero-store";
@@ -494,6 +495,19 @@ it("clears Author live text selection and focused comment on accepted send witho
 
   // 1. Live editor text selection clears on accepted send and stays gone after file updates.
   expect(presentChips('[data-selection-chip="true"]')).toHaveLength(1);
+  const chip = presentChips('[data-selection-chip="true"]')[0] as HTMLElement;
+  act(() => chip.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+  expect(useDocumentStore.getState().selectionPreviewRange).toEqual({
+    fileId: file.id,
+    start: 0,
+    end: 5,
+  });
+  act(() => chip.click());
+  expect(useDocumentStore.getState().selectionPreviewRange).toBeNull();
+  expect(useDocumentStore.getState().jumpToSelectionRange).toEqual({
+    start: 0,
+    end: 5,
+  });
   await typeAndSend("Rewrite alpha");
   expect(sendPrompt).toHaveBeenCalledOnce();
   expect(useDocumentStore.getState().selectionRange).toBeNull();
@@ -725,6 +739,15 @@ it("predefined prompts send all attached badges, clear badges and live selection
   });
   expect(textarea().value).toBe("Keep my typed draft");
 
+  // With no badges, the button resolves the latest whole file at click time.
+  act(() =>
+    useDocumentStore.setState({ files: [{ ...file, content: "Revised" }] }),
+  );
+  await act(async () => improveButton().click());
+  expect(sendPrompt.mock.calls[1]?.[1]).toMatchObject([
+    { filePath: file.id, selectedText: "Revised" },
+  ]);
+
   // Disabled provider blocks predefined prompts just like manual Send,
   // and while streaming leaves Stop clickable while marking Send blocked.
   await act(async () => {
@@ -934,11 +957,27 @@ it("removes only sent badges added before deferred acceptance and preserves an o
     pendingAttachments: [firstBadge],
     sendPrompt,
   });
-  await act(async () => root.render(<ChatComposer isOpen />));
-  const editedFiles = [mainFile, { ...notesFile, content: "Edited notes" }];
-  const filter = vi.spyOn(editedFiles, "filter");
-  act(() => useDocumentStore.setState({ files: editedFiles }));
-  expect(filter).not.toHaveBeenCalled();
+  const rendered = vi.fn();
+  await act(async () =>
+    root.render(
+      <Profiler id="composer" onRender={rendered}>
+        <ChatComposer isOpen />
+      </Profiler>,
+    ),
+  );
+  rendered.mockClear();
+  const comparePins = vi.spyOn(chatContext, "pinnedContextsEqual");
+  act(() =>
+    useDocumentStore.setState({
+      files: [
+        { ...mainFile, content: "Edited main", isDirty: true },
+        notesFile,
+      ],
+    }),
+  );
+  expect(rendered).not.toHaveBeenCalled();
+  expect(comparePins).not.toHaveBeenCalled();
+  comparePins.mockRestore();
 
   // Open an @mention picker while the initial badge is attached, then trigger a predefined prompt.
   const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -955,8 +994,9 @@ it("removes only sent badges added before deferred acceptance and preserves an o
     document.body.querySelector('[data-ui-surface="popover"]'),
   ).not.toBeNull();
 
-  expect(filter).toHaveBeenCalledOnce();
-  filter.mockRestore();
+  expect(
+    document.body.querySelector('[data-ui-surface="popover"]')?.textContent,
+  ).toContain("notes.tex");
   act(() =>
     useDocumentStore.setState({
       files: [mainFile, makeFile("notebook.tex", "tex")],
@@ -988,4 +1028,69 @@ it("removes only sent badges added before deferred acceptance and preserves an o
   expect(
     document.body.querySelector('[data-ui-surface="popover"]'),
   ).not.toBeNull();
+
+  // A body-only edit leaves the picker mounted, but choosing the row must
+  // snapshot the new contents and track the version of the proposed file.
+  act(() => useDocumentStore.setState({ agentWorkspaceSessionId: "draft" }));
+  rendered.mockClear();
+  const revised = { ...notesFile, content: "Updated after opening" };
+  act(() => useDocumentStore.setState({ files: [mainFile, revised] }));
+  expect(rendered).not.toHaveBeenCalled();
+  const row = document.body.querySelector(
+    '[data-ui-surface="popover"] button',
+  )!;
+  act(() => row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+  expect(
+    useAgentChatStore.getState().tabs[0].draft.pinnedContexts[1],
+  ).toMatchObject({
+    selectedText: revised.content,
+    proposedDraft: captureProposedDraft("draft", revised.content),
+  });
+  expect(host.textContent).not.toContain("Earlier draft");
+  act(() => useDocumentStore.setState({ files: [mainFile, notesFile] }));
+  expect(host.textContent).toContain("Earlier draft");
+
+  // Background autosave clearing isDirty must not reset keyboard @mention highlight.
+  if (!HTMLElement.prototype.scrollIntoView) {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+  }
+  const dirtyMain = { ...mainFile, content: "Main edited", isDirty: true };
+  const freshNotes = {
+    ...notesFile,
+    content: "Notes live body",
+    isDirty: false,
+  };
+  act(() => {
+    useDocumentStore.setState({
+      agentWorkspaceSessionId: null,
+      files: [dirtyMain, freshNotes],
+    });
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )!.set!;
+    setter.call(textarea, "@");
+    textarea.selectionStart = textarea.selectionEnd = 1;
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  act(() => {
+    textarea.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
+  });
+  act(() =>
+    useDocumentStore.setState({
+      files: [{ ...dirtyMain, isDirty: false }, freshNotes],
+    }),
+  );
+  act(() => {
+    textarea.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+  });
+  const pinned = useAgentChatStore.getState().tabs[0].draft.pinnedContexts;
+  expect(pinned[pinned.length - 1]).toMatchObject({
+    filePath: "notes.tex",
+    selectedText: "Notes live body",
+  });
 });

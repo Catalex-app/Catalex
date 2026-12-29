@@ -50,6 +50,8 @@ import {
 } from "@dnd-kit/sortable";
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import { QueuedPromptRow } from "./queued-prompt-row";
+import { useShallow } from "zustand/react/shallow";
+import { createFilesSelector } from "@/lib/file-selectors";
 import { getAssetUrl } from "@/lib/project-files";
 import { usePopupExit } from "@/components/ui/use-popup-exit";
 import { ModelPickerTransition } from "./model-picker-transition";
@@ -209,7 +211,33 @@ import {
 } from "./agent-question-prompt";
 
 const log = createLogger("chat-composer");
-const EMPTY_MENTION_FILES: ProjectFile[] = [];
+type MentionFile = Pick<ProjectFile, "id" | "name" | "relativePath" | "type">;
+const EMPTY_MENTION_FILES: MentionFile[] = [];
+
+function createMentionFileSelector() {
+  let entries: MentionFile[] = [];
+  return createFilesSelector((files) => {
+    const unchanged =
+      files.length === entries.length &&
+      files.every((file, i) => {
+        const previous = entries[i];
+        return (
+          file.id === previous.id &&
+          file.name === previous.name &&
+          file.relativePath === previous.relativePath &&
+          file.type === previous.type
+        );
+      });
+    if (!unchanged)
+      entries = files.map(({ id, name, relativePath, type }) => ({
+        id,
+        name,
+        relativePath,
+        type,
+      }));
+    return entries;
+  });
+}
 const MINI_INPUT_TEXT = "app-scrollbar-rail pr-2 pl-1.5 text-sm leading-[18px]";
 
 // Re-export for other modules
@@ -228,7 +256,7 @@ export function resolveSelectionContextTarget(
   );
 }
 
-function getFileIcon(file: ProjectFile) {
+function getFileIcon(file: MentionFile) {
   if (file.type === "image")
     return <ImageIcon className="size-3.5 shrink-0 text-muted-foreground" />;
   if (file.type === "pdf")
@@ -303,7 +331,7 @@ function hasHiddenDirectory(relativePath: string): boolean {
   return parts.slice(0, -1).some((part) => part.startsWith("."));
 }
 
-function getMentionFileTypeRank(file: ProjectFile): number {
+function getMentionFileTypeRank(file: MentionFile): number {
   switch (file.type) {
     case "tex":
       return 0;
@@ -322,16 +350,16 @@ function getMentionFileTypeRank(file: ProjectFile): number {
   }
 }
 
-function compareMentionFiles(a: ProjectFile, b: ProjectFile): number {
+function compareMentionFiles(a: MentionFile, b: MentionFile): number {
   const typeDiff = getMentionFileTypeRank(a) - getMentionFileTypeRank(b);
   if (typeDiff !== 0) return typeDiff;
   return a.relativePath.localeCompare(b.relativePath);
 }
 
-export function getMentionFileMatches(
-  files: ProjectFile[],
+export function getMentionFileMatches<T extends MentionFile>(
+  files: T[],
   mentionQuery: string,
-): ProjectFile[] {
+): T[] {
   const q = mentionQuery.toLowerCase();
   return files
     .filter(
@@ -956,7 +984,11 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     (s) => s.commentSelectionContext,
   );
   const activeFileId = useDocumentStore((s) => s.activeFileId);
-  const files = useDocumentStore((s) => s.files);
+  const selectionFile = useDocumentStore((s) =>
+    documentEditor && selectionRange !== null
+      ? s.files.find((file) => file.id === s.activeFileId)
+      : null,
+  );
   const draftSessionId = useDocumentStore((s) => s.agentWorkspaceSessionId);
   const setActiveFile = useDocumentStore(
     (s) => s.openFileInSlot ?? s.setActiveFile,
@@ -1523,19 +1555,28 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
 
   const editorSelection = useMemo(
     () =>
-      documentEditor
+      selectionFile
         ? editorSelectionContext(
-            files,
-            activeFileId,
+            [selectionFile],
+            selectionFile.id,
             selectionRange,
             draftSessionId,
           )
         : null,
-    [documentEditor, draftSessionId, selectionRange, activeFileId, files],
+    [draftSessionId, selectionRange, selectionFile],
   );
-  const liveTextSelection = documentEditor
-    ? (markdownSelectionContext ?? pdfSelectionContext ?? editorSelection)
+  const liveContext = documentEditor
+    ? (commentSelectionContext ??
+      markdownSelectionContext ??
+      pdfSelectionContext ??
+      editorSelection)
     : null;
+  const liveTargetContent = useDocumentStore((s) =>
+    liveContext && liveContext !== editorSelection
+      ? s.files.find((file) => file.relativePath === liveContext.filePath)
+          ?.content
+      : undefined,
+  );
   const roleLiveContexts = composerContext?.liveContexts;
 
   const clearLiveWorkspaceContexts = useCallback(
@@ -1558,7 +1599,10 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
 
   const handlePinnedContextMouseEnter = useCallback(
     (context: PinnedContext) => {
-      const target = resolveSelectionContextTarget(context, files);
+      const target = resolveSelectionContextTarget(
+        context,
+        useDocumentStore.getState().files,
+      );
       if (!target) return;
       setSelectionPreviewRange({
         fileId: target.fileId,
@@ -1566,7 +1610,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         end: target.end,
       });
     },
-    [files, setSelectionPreviewRange],
+    [setSelectionPreviewRange],
   );
 
   const handlePinnedContextMouseLeave = useCallback(() => {
@@ -1611,6 +1655,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         );
         return;
       }
+      const { files } = useDocumentStore.getState();
       if (context.selectionKey?.startsWith("file:")) {
         const file = files.find(
           (file) => file.relativePath === context.filePath,
@@ -1629,7 +1674,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     },
     [
       activeFileId,
-      files,
       requestJumpToSelectionRange,
       setActiveFile,
       setSelectionPreviewRange,
@@ -1664,9 +1708,13 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         }
       }
     }
-    const liveContext = documentEditor
-      ? (commentSelectionContext ?? liveTextSelection)
-      : null;
+    const target =
+      documentEditor && liveContext
+        ? resolveSelectionContextTarget(
+            liveContext,
+            useDocumentStore.getState().files,
+          )
+        : null;
     const liveContexts = documentEditor
       ? liveContext
         ? [liveContext]
@@ -1680,10 +1728,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
             context.selectionPinned ||
             (!isSelectionRangeContextLabel(context.label) && !context.comment)),
       );
-      const target =
-        documentEditor && liveContext
-          ? resolveSelectionContextTarget(liveContext, files)
-          : null;
       const comments = target
         ? commentsInSelection(
             target.filePath,
@@ -1723,7 +1767,8 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       return pinnedContextsEqual(prev, next) ? prev : next;
     });
   }, [
-    liveTextSelection,
+    liveContext,
+    liveTargetContent,
     roleLiveContexts,
     documentEditor,
     pdfSelectionContext,
@@ -1731,7 +1776,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     pdfComments,
     recoveredPdfComments,
     commentSelectionContext,
-    files,
     commentsByFile,
     commentsLoaded,
     projectRoot,
@@ -1739,12 +1783,19 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     acceptPendingAttachments,
   ]);
 
+  const mentioning = mentionQuery !== null;
+  const selectMentionFiles = useMemo(
+    () =>
+      mentioning ? createMentionFileSelector() : () => EMPTY_MENTION_FILES,
+    [mentioning],
+  );
+  const mentionEntries = useDocumentStore(selectMentionFiles);
   const mentionFiles = useMemo(
     () =>
       mentionQuery === null
         ? EMPTY_MENTION_FILES
-        : getMentionFileMatches(files, mentionQuery),
-    [files, mentionQuery],
+        : getMentionFileMatches(mentionEntries, mentionQuery),
+    [mentionEntries, mentionQuery],
   );
   useEffect(() => {
     if (mentionQuery !== null) setMentionIndex(0);
@@ -1782,7 +1833,13 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   }, [slashQuery !== null, projectRoot, selectedProvider]);
 
   const selectMention = useCallback(
-    (file: ProjectFile) => {
+    (entry: MentionFile & Pick<ProjectFile, "content">) => {
+      const file =
+        useDocumentStore
+          .getState()
+          .files.find((file) => file.id === entry.id) ??
+        ("content" in entry ? entry : undefined);
+      if (!file) return;
       // Replace @query with empty and pin the file as context
       const textarea = textareaRef.current;
       if (!textarea) return;
@@ -2366,6 +2423,19 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     </span>
   );
 
+  const draftContents = useDocumentStore(
+    useShallow((s) =>
+      draftSessionId !== null &&
+      pinnedContexts.some((context) => context.proposedDraft)
+        ? pinnedContexts.map((context) =>
+            context.proposedDraft
+              ? s.files.find((file) => file.relativePath === context.filePath)
+                  ?.content
+              : undefined,
+          )
+        : null,
+    ),
+  );
   const answerContexts = useMemo(
     () =>
       activeQuestion
@@ -2398,7 +2468,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         const earlierDraft = isEarlierDraftContext(
           ctx,
           draftSessionId,
-          files.find((file) => file.relativePath === ctx.filePath)?.content,
+          draftContents?.[i],
         );
         const draftLabel = ctx.proposedDraft
           ? earlierDraft

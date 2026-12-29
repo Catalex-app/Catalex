@@ -2,6 +2,7 @@ import { PRODUCT_NAME } from "../../../branding";
 import { CheckboxIndicator } from "@/components/ui/checkbox";
 import { ActionSelector } from "./action-selector";
 import { Hint } from "@/components/ui/tooltip";
+import { createFileListSelector } from "@/lib/file-selectors";
 import { ensureConflictFiles } from "@/lib/git-conflicts";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@/lib/desktop/core";
@@ -378,7 +379,10 @@ export const GitActionsControl = memo(function GitActionsControl({
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rebaseGraphScrollRef = useRef<HTMLDivElement | null>(null);
-  const files = useDocumentStore((s) => (operationOnly ? null : s.files));
+  const selectFiles = useMemo(createFileListSelector, []);
+  const files = useDocumentStore((s) =>
+    operationOnly ? null : selectFiles(s),
+  );
   const isGitOperationRunning = useDocumentStore(
     (s) => s.isGitOperationRunning,
   );

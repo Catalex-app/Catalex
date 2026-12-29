@@ -1429,6 +1429,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       if (role === "author") await restoreProjectChats(rootPath);
       else if (roundProjectRoot) await restoreProjectChats(roundProjectRoot);
       clearPdfBytesCache();
+      clearEditorStateCache({ endProjectSession: true });
       await updateProjectScreen(
         "open",
         () => {
@@ -1453,6 +1454,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
             compileErrorCache: new Map(),
             compileDiagnosticsCache: new Map(),
             lastCompiledGenerations: new Map(),
+            promptDiagnostics: null,
             initialized: true,
             cursorPosition: 0,
             outlineScrollPosition: null,
@@ -1518,12 +1520,12 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
     clearDocCache();
     clearScrollPositionCache();
     clearZoomCache();
-    clearEditorStateCache();
     clearCommentDocumentModels();
     clearPdfBytesCache();
     await updateProjectScreen(
       "close",
       () => {
+        clearEditorStateCache({ endProjectSession: true });
         set({
           projectRoot: null,
           projectRole: "author",
@@ -1541,6 +1543,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
           compileErrorCache: new Map(),
           compileDiagnosticsCache: new Map(),
           lastCompiledGenerations: new Map(),
+          promptDiagnostics: null,
           cursorPosition: 0,
           outlineScrollPosition: null,
           ...clearedSelections,

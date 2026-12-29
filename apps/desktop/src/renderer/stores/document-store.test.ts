@@ -1778,6 +1778,29 @@ describe("useDocumentStore", () => {
       vi.restoreAllMocks();
     });
 
+    it("clears prompt diagnostics on both project boundaries", async () => {
+      const snapshot = {
+        projectRoot: "/paper",
+        draftSessionId: null,
+        filePath: "main.tex",
+        content: "old text",
+        issues: [],
+      };
+      vi.spyOn(fsLib, "scanProjectFolder").mockResolvedValue({
+        files: [],
+        folders: [],
+      });
+      useDocumentStore.setState({
+        projectRoot: null,
+        promptDiagnostics: snapshot,
+      });
+      await useDocumentStore.getState().openProject("/paper");
+      expect(useDocumentStore.getState().promptDiagnostics).toBeNull();
+      useDocumentStore.setState({ promptDiagnostics: snapshot });
+      expect(await useDocumentStore.getState().closeProject()).toBe(true);
+      expect(useDocumentStore.getState().promptDiagnostics).toBeNull();
+    });
+
     it("mounts the canonical reviewer path before loading the workspace", async () => {
       const previousBridge = window.catalex;
       let role = "author";

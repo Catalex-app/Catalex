@@ -84,13 +84,20 @@ export function PromptSuggestions(props: PromptSuggestionsProps) {
 }
 function AuthorPromptSuggestions(props: PromptSuggestionsProps) {
   const library = usePromptLibrary("author");
-  const activeFile = useDocumentStore((state) =>
-    state.files.find((file) => file.id === state.activeFileId),
-  );
+  // Only issue availability depends on document edits. Resolve whole-file
+  // prompts from the live store without capturing saved disk versions.
+  const diagnostics = useDocumentStore((state) => {
+    const snapshot = state.promptDiagnostics;
+    if (!snapshot) return null;
+    const file = state.files.find((file) => file.id === state.activeFileId);
+    return file?.relativePath === snapshot.filePath &&
+      file.content === snapshot.content
+      ? snapshot
+      : null;
+  });
   const draftSessionId = useDocumentStore(
     (state) => state.agentWorkspaceSessionId,
   );
-  const diagnostics = useDocumentStore((state) => state.promptDiagnostics);
   const projectRoot = useDocumentStore((state) => state.projectRoot);
   return (
     <SharedPromptSuggestions
@@ -99,15 +106,17 @@ function AuthorPromptSuggestions(props: PromptSuggestionsProps) {
         prompts: visiblePromptLibrary(library).filter(
           (prompt) => prompt.enabled,
         ),
-        resolvePrompt: (prompt, contexts) =>
-          resolveLibraryPromptContext(
+        resolvePrompt: (prompt, contexts) => {
+          const { files, activeFileId } = useDocumentStore.getState();
+          return resolveLibraryPromptContext(
             prompt,
             contexts,
-            activeFile,
+            files.find((file) => file.id === activeFileId),
             draftSessionId,
             diagnostics,
             projectRoot,
-          ),
+          );
+        },
       }}
     />
   );
