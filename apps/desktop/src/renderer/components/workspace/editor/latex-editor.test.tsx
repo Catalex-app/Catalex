@@ -11,7 +11,14 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { useScrollSyncChannel } from "@/lib/scroll-sync";
 import { useDocumentStore } from "@/stores/document-store";
-import { LatexEditor } from "./latex-editor";
+import { getChunks } from "@codemirror/merge";
+import * as agentWork from "./agent-work-gutter";
+import { createGitLineChangeGutter, LatexEditor } from "./latex-editor";
+
+vi.mock("@codemirror/merge", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@codemirror/merge")>();
+  return { ...actual, getChunks: vi.fn(actual.getChunks) };
+});
 
 function setupEditor(sessionId: string | null = null) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -313,5 +320,28 @@ it("rebases a dirty proposal edit against a concurrent store edit instead of ove
     expect(saved).toBe(`X ${editor.content} Y`);
   } finally {
     editor.cleanup();
+  }
+});
+
+it("checks review and agent ownership only for lines with Git markers", () => {
+  const review = vi.mocked(getChunks).mockClear();
+  const work = vi.spyOn(agentWork, "agentWorkOwnsLine");
+  try {
+    for (const changes of [[], [{ line: 2, kind: "add" as const }]]) {
+      const view = new EditorView({
+        doc: "a\nb\nc",
+        extensions: [createGitLineChangeGutter(changes)],
+      });
+      try {
+        expect(review).toHaveBeenCalledTimes(changes.length);
+        expect(work).toHaveBeenCalledTimes(changes.length);
+        if (changes.length) expect(work).toHaveBeenCalledWith(view.state, 2);
+      } finally {
+        view.destroy();
+      }
+    }
+  } finally {
+    review.mockClear();
+    work.mockRestore();
   }
 });

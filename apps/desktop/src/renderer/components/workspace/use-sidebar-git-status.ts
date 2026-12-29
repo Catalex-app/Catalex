@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@/lib/desktop/core";
 import type { ConflictOverview } from "@/lib/git-conflicts";
 import { readTexFileContent } from "@/lib/project-files";
-import type { ProjectFile } from "@/stores/document-store";
+import type { FileListEntry } from "@/lib/file-selectors";
+import { useDocumentStore } from "@/stores/document-store";
 
 export const GIT_STATS_REFRESH_EVENT = "catalex:git-stats-refresh";
 
@@ -98,7 +99,7 @@ export function normalizeGitPath(path: string): string {
 }
 
 export function useSidebarGitStatus(
-  files: ProjectFile[],
+  files: readonly FileListEntry[],
   projectRoot: string | null,
 ) {
   const [gitLineStatsByPath, setGitLineStatsByPath] = useState<
@@ -122,7 +123,7 @@ export function useSidebarGitStatus(
   const [gitIgnoredPaths, setGitIgnoredPaths] = useState<Set<string>>(
     new Set(),
   );
-  const unsavedBaselineByPathRef = useRef<Map<string, string>>(new Map());
+  const publishedStats = useRef(unsavedLineStatsByPath);
 
   const gitStatsRefreshKey = useMemo(
     () =>
@@ -206,86 +207,99 @@ export function useSidebarGitStatus(
     };
   }, [gitStatsEventTick, gitStatsRefreshKey, projectRoot]);
 
-  const dirtyTextFiles = useMemo(
-    () =>
-      files.filter(
-        (file) =>
-          file.isDirty &&
-          typeof file.content === "string" &&
-          file.type !== "image" &&
-          file.type !== "pdf",
-      ),
-    [files],
-  );
-
   useEffect(() => {
-    let cancelled = false;
+    // Prefer the store's saved disk snapshot; fallback reads stay scoped to one baseline interval.
+    type DirtyFile = {
+      baseline?: string;
+      content?: string;
+      stats?: GitFileLineStats;
+      readToken?: object;
+    };
+    const dirty = new Map<string, DirtyFile>();
 
-    if (!projectRoot) {
-      unsavedBaselineByPathRef.current.clear();
-      setUnsavedLineStatsByPath(new Map());
-      return;
-    }
-
-    const dirtyPathSet = new Set(
-      dirtyTextFiles.map((file) => file.relativePath),
-    );
-    for (const path of Array.from(unsavedBaselineByPathRef.current.keys())) {
-      if (!dirtyPathSet.has(path)) {
-        unsavedBaselineByPathRef.current.delete(path);
-      }
-    }
-
-    const refreshUnsavedLineStats = async () => {
-      const missingBaselineFiles = dirtyTextFiles.filter(
-        (file) => !unsavedBaselineByPathRef.current.has(file.relativePath),
-      );
-
-      await Promise.all(
-        missingBaselineFiles.map(async (file) => {
-          try {
-            const diskContent = await readTexFileContent(file.absolutePath);
-            if (!cancelled) {
-              unsavedBaselineByPathRef.current.set(
-                file.relativePath,
-                diskContent,
-              );
-            }
-          } catch {
-            if (!cancelled) {
-              unsavedBaselineByPathRef.current.set(file.relativePath, "");
-            }
-          }
-        }),
-      );
-      if (cancelled) return;
-
+    function refresh() {
+      const state = useDocumentStore.getState();
       const next = new Map<string, GitFileLineStats>();
-      for (const file of dirtyTextFiles) {
-        const baseline = unsavedBaselineByPathRef.current.get(
-          file.relativePath,
-        );
-        if (baseline == null || typeof file.content !== "string") continue;
-        const { added, deleted } = computeLineChangeCounts(
-          baseline,
-          file.content,
-        );
-        if (added > 0 || deleted > 0) {
-          next.set(file.relativePath, {
-            file_path: file.relativePath,
-            added,
-            deleted,
-          });
+      const removed = new Set(dirty.keys());
+      if (projectRoot && state.projectRoot === projectRoot) {
+        for (const file of state.files) {
+          if (
+            !file.isDirty ||
+            typeof file.content !== "string" ||
+            file.type === "image" ||
+            file.type === "pdf"
+          )
+            continue;
+          const path = file.relativePath;
+          removed.delete(path);
+          let entry = dirty.get(path);
+          if (!entry) {
+            entry = {};
+            dirty.set(path, entry);
+          }
+          let baselineChanged = false;
+          if (typeof file.diskContent === "string") {
+            entry.readToken = undefined;
+            if (entry.baseline !== file.diskContent) {
+              entry.baseline = file.diskContent;
+              baselineChanged = true;
+            }
+          } else if (entry.baseline === undefined && !entry.readToken) {
+            const token = {};
+            entry.readToken = token;
+            void readTexFileContent(file.absolutePath)
+              .catch(() => "")
+              .then((baseline) => {
+                if (dirty.get(path) !== entry || entry.readToken !== token)
+                  return;
+                entry.readToken = undefined;
+                entry.baseline = baseline;
+                refresh();
+              });
+            continue;
+          }
+          if (entry.baseline === undefined) continue;
+          if (baselineChanged || entry.content !== file.content) {
+            entry.content = file.content;
+            const { added, deleted } = computeLineChangeCounts(
+              entry.baseline,
+              file.content,
+            );
+            entry.stats =
+              added || deleted
+                ? { file_path: path, added, deleted }
+                : undefined;
+          }
+          if (entry.stats) next.set(path, entry.stats);
         }
       }
+      for (const path of removed) dirty.delete(path);
+      const previous = publishedStats.current;
+      if (
+        next.size === previous.size &&
+        [...next].every(([path, stats]) => {
+          const old = previous.get(path);
+          return old?.added === stats.added && old.deleted === stats.deleted;
+        })
+      )
+        return;
+      publishedStats.current = next;
       setUnsavedLineStatsByPath(next);
-    };
+    }
 
-    void refreshUnsavedLineStats();
+    refresh();
+    const unsubscribe = useDocumentStore.subscribe((state, previous) => {
+      if (
+        state.files !== previous.files ||
+        state.projectRoot !== previous.projectRoot
+      )
+        refresh();
+    });
     return () => {
-      cancelled = true;
+      unsubscribe();
+      dirty.clear();
     };
-  }, [dirtyTextFiles, projectRoot]);
+  }, [projectRoot]);
 
   return {
     gitIgnoredPaths,

@@ -1,11 +1,13 @@
+import * as bibliography from "@/lib/bibliography";
 import { runExtensionAction } from "@/lib/extensions/actions";
-import { act, useState, type ComponentProps } from "react";
+import { Profiler, act, useState, type ComponentProps } from "react";
 import { isMacPlatform } from "@/lib/keyboard-shortcuts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TOOLTIP_HOVER_DELAY_MS } from "@/components/ui/tooltip";
 import { LatexEditorHeader } from "./editor/latex-editor-header";
-import { Sidebar } from "./sidebar";
+import * as sidebarFiles from "./sidebar-files";
+import { EditableSidebarFiles, Sidebar } from "./sidebar";
 import { ZoteroDialog, type ZoteroDialogTab } from "./zotero-dialog";
 import { ZoteroPanel } from "./zotero-panel";
 import {
@@ -1907,11 +1909,25 @@ describe("ZoteroPanel & ZoteroDialog", () => {
         effectiveScope: "project",
       }),
     });
-    await act(async () =>
-      root.render(
-        <ControlledZoteroDialog initialOpen={false} initialTab="scope" />,
-      ),
-    );
+    const resolve = vi.spyOn(bibliography, "resolveTargetBibPath");
+    const sources = vi.spyOn(bibliography, "findReferencedBibSources");
+    try {
+      await act(async () =>
+        root.render(
+          <ControlledZoteroDialog initialOpen={false} initialTab="scope" />,
+        ),
+      );
+      act(() =>
+        useDocumentStore.setState({
+          files: [makeFile("main.tex", "edited"), makeFile("references.bib")],
+        }),
+      );
+      expect(resolve).not.toHaveBeenCalled();
+      expect(sources).not.toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+      sources.mockRestore();
+    }
     const query = () =>
       document.querySelector<HTMLInputElement>(
         'input[aria-label="Search Zotero references"]',
@@ -2871,6 +2887,54 @@ describe("ZoteroPanel & ZoteroDialog", () => {
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it("keeps the file tree stable during dirty edits and uses the latest text when the baseline arrives", async () => {
+    let finish!: (text: string) => void;
+    const read = vi
+      .spyOn(projectFiles, "readTexFileContent")
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValue("saved");
+    const build = vi.spyOn(sidebarFiles, "buildFileTree");
+    const renders = vi.fn();
+    const edit = (content: string, isDirty = true) =>
+      useDocumentStore.setState({
+        files: [{ ...makeFile("main.tex", content), isDirty }],
+      });
+    try {
+      edit("initial");
+      await act(async () =>
+        root.render(
+          <Profiler id="tree" onRender={renders}>
+            <EditableSidebarFiles disableInteractiveIntegrations />
+          </Profiler>,
+        ),
+      );
+      act(() => edit("saved\nsecond"));
+      await act(async () => finish("saved"));
+      expect(container.textContent).toContain("+1");
+      build.mockClear();
+      renders.mockClear();
+      act(() => edit("saved\nedited"));
+      expect(renders).not.toHaveBeenCalled();
+      act(() => edit("saved\nedited\nthird"));
+      expect(container.textContent).toContain("+2");
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(build).not.toHaveBeenCalled();
+      act(() => edit("saved", false));
+      expect(container.textContent).not.toContain("+2");
+      await act(async () => edit("changed"));
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain("+1−1");
+    } finally {
+      build.mockRestore();
+      read.mockRestore();
+    }
+  });
+
   it("wires Sidebar 4-row Zotero section, Manage button, and Cmd+Shift+K to Settings and the unified 2-tab ZoteroDialog", async () => {
     const setProjectEnabled = vi.fn(async (enabled: boolean) => {
       useZoteroStore.setState((state) => ({
@@ -3289,5 +3353,75 @@ describe("ZoteroPanel & ZoteroDialog", () => {
         .querySelector('[data-slot="dialog-title"]')
         ?.textContent?.trim(),
     ).toBe("Cite references");
+  });
+
+  it("retains the target .bib filename during the closing fade without scanning edits", async () => {
+    const searchItems = vi.fn(async () => ({
+      items: [ITEM_A],
+      totalResults: 1,
+      hasMore: false,
+      effectiveScope: "project" as const,
+    }));
+    useZoteroStore.setState({ searchItems });
+    await act(async () => {
+      root.render(
+        <ZoteroDialog
+          open={true}
+          activeTab="cite"
+          onTabChange={vi.fn()}
+          onOpenChange={vi.fn()}
+          onOpenApiKeyDialog={vi.fn()}
+        />,
+      );
+    });
+    const dialog = document.body.querySelector<HTMLElement>(
+      '[data-slot="dialog-content"]',
+    )!;
+    const origGetComputedStyle = window.getComputedStyle;
+    const styleSpy = vi
+      .spyOn(window, "getComputedStyle")
+      .mockImplementation((el, pseudo) => {
+        const computed = origGetComputedStyle(el, pseudo);
+        if (el === dialog) {
+          return new Proxy(computed, {
+            get(target, prop) {
+              if (prop === "animationName") return "dialog-fade-out";
+              return Reflect.get(target, prop, target);
+            },
+          });
+        }
+        return computed;
+      });
+    const resolveSpy = vi.spyOn(bibliography, "resolveTargetBibPath");
+    try {
+      await act(async () => {
+        root.render(
+          <ZoteroDialog
+            open={false}
+            activeTab="cite"
+            onTabChange={vi.fn()}
+            onOpenChange={vi.fn()}
+            onOpenApiKeyDialog={vi.fn()}
+          />,
+        );
+      });
+      expect(
+        document.body.querySelector(
+          'button[aria-label="Bibliography options (references.bib)"]',
+        ),
+      ).not.toBeNull();
+      act(() =>
+        useDocumentStore.setState({
+          files: [
+            makeFile("main.tex", "edited while closing"),
+            makeFile("references.bib"),
+          ],
+        }),
+      );
+      expect(resolveSpy).not.toHaveBeenCalled();
+    } finally {
+      styleSpy.mockRestore();
+      resolveSpy.mockRestore();
+    }
   });
 });

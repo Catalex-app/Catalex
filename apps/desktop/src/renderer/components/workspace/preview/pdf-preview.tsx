@@ -1,3 +1,4 @@
+import { createFileListSelector } from "@/lib/file-selectors";
 import { useSidebarMotion } from "../sidebar-motion";
 import type { ScrollSyncChannel, ScrollSyncTarget } from "@/lib/scroll-sync";
 import { fitClientHeight, fitClientWidth } from "@/lib/fit-size";
@@ -161,10 +162,7 @@ import {
   DEFAULT_LATEX_PROJECT_OPTIONS,
   useProjectStore,
 } from "@/stores/project-store";
-import {
-  resolveAutomaticTexRoot,
-  resolveTexRoot,
-} from "@/stores/document-store";
+import { resolveAutomaticTexRoot } from "@/stores/document-store";
 
 import { useProjectComments } from "../editor/use-project-comments";
 import {
@@ -649,9 +647,10 @@ export function PdfPreview({
         .sort(),
     [folders],
   );
+  const fileList = useDocumentStore(useMemo(createFileListSelector, []));
   const selectableTexFiles = useMemo(
     () =>
-      files
+      fileList
         .filter(
           (file) =>
             file.type === "tex" &&
@@ -662,7 +661,7 @@ export function PdfPreview({
               file.relativePath.startsWith(`${latexOptions.rootFolder}/`)),
         )
         .sort((a, b) => a.relativePath.localeCompare(b.relativePath)),
-    [files, latexOptions.rootFolder],
+    [fileList, latexOptions.rootFolder],
   );
   const automaticMainFile = useMemo(
     () =>
@@ -681,21 +680,11 @@ export function PdfPreview({
     : "Project folder";
 
   // Keep-alive: track which root files have PdfViewer instances alive (LRU order)
-  const currentRootFileId = useMemo(
-    () =>
-      isolatedSnapshot
-        ? `history-snapshot:${standaloneRootFileId ?? "preview"}`
-        : isStandalonePdf
-          ? (standaloneRootFileId ?? activeFile?.id ?? "")
-          : resolveTexRoot(standaloneRootFileId ?? activeFile?.id ?? "", files),
-    [
-      isolatedSnapshot,
-      isStandalonePdf,
-      standaloneRootFileId,
-      activeFile?.id,
-      files,
-    ],
-  );
+  const currentRootFileId = isolatedSnapshot
+    ? `history-snapshot:${standaloneRootFileId ?? "preview"}`
+    : isStandalonePdf
+      ? (standaloneRootFileId ?? activeFile?.id ?? "")
+      : latexOptions.mainFile || automaticMainFile;
   const currentRootFile = files.find((file) => file.id === currentRootFileId);
   const pdfDocumentPath = currentRootFile?.relativePath ?? currentRootFileId;
   const clearPdfSelection = useCallback(() => {
@@ -1229,7 +1218,10 @@ export function PdfPreview({
     },
     [projectRoot, currentRootFileId, resolvedCompilerChoice.engine],
   );
-  const hasTexProject = files.some((file) => file.type === "tex");
+  const hasTexProject = useMemo(
+    () => fileList.some((file) => file.type === "tex"),
+    [fileList],
+  );
   const [aliveOrder, setAliveOrder] = useState<string[]>([]);
   const prevRootRef = useRef(currentRootFileId);
   const hasAutoCompileBaseline = useRef(false);

@@ -76,3 +76,69 @@ it("reuses root checks on cursor updates and immediately picks up edited roots a
     vi.unstubAllGlobals();
   }
 });
+
+it("skips empty caches and shares path checks across rows and body edits", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const readPath = vi.fn(() => "a.tex");
+  const file = (content: string) =>
+    ({
+      id: "a.tex",
+      get relativePath() {
+        return readPath();
+      },
+      content,
+    }) as ProjectFile;
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const renders = vi.fn();
+  function Probe() {
+    const a = useFileCompileDiagnostics("a.tex");
+    const b = useFileCompileDiagnostics("b.tex");
+    renders(a, b);
+    return (
+      <span>
+        {a[0]?.message}/{b[0]?.message}
+      </span>
+    );
+  }
+  useDocumentStore.setState({
+    files: [file("")],
+    compileErrorCache: new Map(),
+    compileDiagnosticsCache: new Map(),
+  });
+  vi.mocked(resolveTexRoot).mockClear();
+  try {
+    act(() => root.render(<Probe />));
+    act(() => useDocumentStore.setState({ files: [file("a.tex")] }));
+    expect(resolveTexRoot).not.toHaveBeenCalled();
+    expect(readPath).not.toHaveBeenCalled();
+    expect(renders.mock.calls[0][0]).toBe(renders.mock.calls[0][1]);
+    act(() =>
+      useDocumentStore.setState({
+        compileErrorCache: new Map([
+          ["a.tex", "A"],
+          ["b.tex", "B"],
+        ]),
+      }),
+    );
+    expect(host.textContent).toBe("A/B");
+    act(() =>
+      useDocumentStore.setState({
+        compileDiagnosticsCache: new Map([
+          ["b.tex", [{ severity: "warning", message: "General" }]],
+        ]),
+      }),
+    );
+    expect(host.textContent).toBe("A/General");
+    renders.mockClear();
+    readPath.mockClear();
+    act(() => useDocumentStore.setState({ files: [file("")] }));
+    expect(readPath).toHaveBeenCalledTimes(1);
+    expect(renders).not.toHaveBeenCalled();
+    act(() => useDocumentStore.setState({ files: [file("b.tex")] }));
+    expect(host.textContent).toBe("/General");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

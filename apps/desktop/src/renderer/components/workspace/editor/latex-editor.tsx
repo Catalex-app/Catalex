@@ -437,7 +437,7 @@ const gitLineChangeMarkers = {
   modify: new GitLineChangeMarker("modify"),
 };
 
-function createGitLineChangeGutter(changes: GitLineChange[]) {
+export function createGitLineChangeGutter(changes: GitLineChange[]) {
   const changeMap = new Map<number, GitLineChangeKind>();
   for (const change of changes) {
     changeMap.set(change.line, change.kind);
@@ -451,6 +451,10 @@ function createGitLineChangeGutter(changes: GitLineChange[]) {
       update.startState.field(agentWorkRangesField, false) !==
         update.state.field(agentWorkRangesField, false),
     lineMarker(view, line) {
+      if (changeMap.size === 0) return null;
+      const lineNo = view.state.doc.lineAt(line.from).number;
+      const kind = changeMap.get(lineNo);
+      if (!kind) return null;
       // Pending review changes and active agent work own this visual lane.
       const review = getChunks(view.state);
       if (
@@ -459,10 +463,8 @@ function createGitLineChangeGutter(changes: GitLineChange[]) {
         )
       )
         return null;
-      const lineNo = view.state.doc.lineAt(line.from).number;
       if (agentWorkOwnsLine(view.state, lineNo)) return null;
-      const kind = changeMap.get(lineNo);
-      return kind ? gitLineChangeMarkers[kind] : null;
+      return gitLineChangeMarkers[kind];
     },
     initialSpacer() {
       return gitLineChangeMarkers.modify;

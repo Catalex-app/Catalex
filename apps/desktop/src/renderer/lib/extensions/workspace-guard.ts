@@ -213,25 +213,38 @@ export function assertWorkspaceOperation(
   if (first) throw new Error(first.reason);
 }
 
+const EMPTY_BLOCKERS: WorkspaceBlocker[] = [];
+
 export function useWorkspaceOperationBlockers(
   op: WorkspaceOperation,
   target?: WorkspaceOperationTarget,
   extensionCheck?: ExtensionCheck,
+  enabled = true,
 ) {
+  const path =
+    enabled &&
+    op.startsWith("project-file-") &&
+    op !== "project-file-create" &&
+    target?.targetRelativePath
+      ? pathKey(target.targetRelativePath)
+      : null;
   const [key] = useDocumentStore(
-    useShallow(
-      (doc) =>
-        [
-          workspaceProjectKey(doc),
-          doc.projectRoot,
-          doc.projectRole,
-          doc.agentWorkspaceRoot,
-          doc.isAgentWorkspaceReadOnly,
-          doc.isApplyingAgentDraft,
-          doc.isGitOperationRunning,
-          doc.files,
-        ] as const,
-    ),
+    useShallow((doc) => {
+      const file = path
+        ? doc.files.find((entry) => pathKey(entry.relativePath) === path)
+        : undefined;
+      return [
+        workspaceProjectKey(doc),
+        doc.projectRoot,
+        doc.projectRole,
+        doc.agentWorkspaceRoot,
+        doc.isAgentWorkspaceReadOnly,
+        doc.isApplyingAgentDraft,
+        doc.isGitOperationRunning,
+        !!file && file.content === undefined,
+        Boolean(file?.externalChange),
+      ] as const;
+    }),
   );
   useProposedChangesStore((state) => reviewPending(state, key));
   useAgentReviewQueueStore((state) => queueBusy(state, key));
@@ -239,7 +252,9 @@ export function useWorkspaceOperationBlockers(
   useHistoryStore((state) => state.reviewingSnapshot !== null);
   useHistoryWorkspaceStore((state) => state.isOpen);
   useSyncExternalStore(subscribeWorkspaceMutations, pathMutating);
-  return checkWorkspaceOperation(op, target, extensionCheck);
+  return enabled
+    ? checkWorkspaceOperation(op, target, extensionCheck)
+    : EMPTY_BLOCKERS;
 }
 
 // Only the owner of the document queue may proceed past its own busy signal.

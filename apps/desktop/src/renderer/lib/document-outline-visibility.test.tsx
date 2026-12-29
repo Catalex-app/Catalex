@@ -1,5 +1,5 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Sidebar } from "@/components/workspace/sidebar";
@@ -90,9 +90,10 @@ test("preview freezes hidden edits and only delays edits to the same visible doc
   expect(vi.getTimerCount()).toBe(0);
 });
 
-test("stale outline clicks use live line starts and collapse hides the empty state", () => {
+test("stale outline clicks use live line starts and collapse keeps rows mounted", () => {
   const before = useDocumentStore.getState();
   const host = document.createElement("div");
+  document.body.append(host);
   const root = createRoot(host);
   const navigate = vi.fn();
   const id = "paper.md";
@@ -113,11 +114,17 @@ test("stale outline clicks use live line starts and collapse hides the empty sta
         ],
       }),
     );
+  const onRender = vi.fn();
   try {
     edit("# Start\n\n## Target");
     act(() =>
       root.render(
-        <Sidebar disableInteractiveIntegrations onOutlineNavigate={navigate} />,
+        <Profiler id="sidebar" onRender={onRender}>
+          <Sidebar
+            disableInteractiveIntegrations
+            onOutlineNavigate={navigate}
+          />
+        </Profiler>,
       ),
     );
     const target = host.querySelector<HTMLButtonElement>(
@@ -132,11 +139,22 @@ test("stale outline clicks use live line starts and collapse hides the empty sta
     const toggle = host.querySelector<HTMLButtonElement>(
       '[data-sidebar-section="outline"] [data-sidebar-toggle]',
     )!;
-    act(() => toggle.click());
-    expect(host.querySelector("[data-outline-line]")).toBeNull();
+    act(() => {
+      target.focus();
+      toggle.click();
+    });
+    expect(host.querySelector('[data-outline-line="3"]')).not.toBeNull();
+    expect(document.activeElement).toBe(toggle);
     expect(host.textContent).not.toContain("No sections found");
+    onRender.mockClear();
+    edit("# X\n\n## Added while closed\nbody");
+    edit("# X\n\n## Added while closed\nbody edit");
+    expect(onRender).not.toHaveBeenCalled();
+    act(() => toggle.click());
+    expect(host.textContent).toContain("Added while closed");
   } finally {
     act(() => root.unmount());
+    host.remove();
     useDocumentStore.setState(before, true);
   }
 });
@@ -186,12 +204,14 @@ test("outline skips closed documents, indexes the latest edit on reveal and coal
     act(() => vi.advanceTimersByTime(149));
     expect(parse).toHaveBeenCalledTimes(1);
     act(() => vi.advanceTimersByTime(1));
-    expect(render("Text\n# Latest").positions).toEqual([
-      { line: 2, offset: 5 },
-    ]);
+    const latest = render("Text\n# Latest");
+    expect(latest.positions).toEqual([{ line: 2, offset: 5 }]);
     expect(parse).toHaveBeenCalledTimes(2);
     render("# Pending");
-    expect(render("# Closed", false)).toBe(closed);
+    expect(render("# Closed", false)).toBe(latest);
+    expect(render("\\section{Ignored while closed}", false, "c", "latex")).toBe(
+      latest,
+    );
     act(() => vi.advanceTimersByTime(300));
     expect(parse).toHaveBeenCalledTimes(2);
     expect(render("# Reopened").items[0].title).toBe("Reopened");

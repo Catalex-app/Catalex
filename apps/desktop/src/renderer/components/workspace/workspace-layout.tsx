@@ -297,10 +297,6 @@ function ProjectWorkspaceLayout() {
     showIncoming,
     closeIncoming,
   } = useWorkspaceGitConflicts(projectRoot, activeFileRelativePath);
-  const agentReviewFile = useDocumentStore(
-    (state) =>
-      state.files.find((file) => file.id === state.activeFileId) ?? null,
-  );
   const workspaceSessionId = useDocumentStore(
     (state) => state.agentWorkspaceSessionId,
   );
@@ -311,9 +307,14 @@ function ProjectWorkspaceLayout() {
           change.filePath === activeFileRelativePath &&
           change.workspaceSessionId === workspaceSessionId &&
           (change.binary ||
-            agentReviewFile?.type === "image" ||
-            agentReviewFile?.type === "pdf"),
+            activeFileType === "image" ||
+            activeFileType === "pdf"),
       ) ?? null,
+  );
+  const agentReviewFile = useDocumentStore((state) =>
+    agentFileChange
+      ? (state.files.find((file) => file.id === state.activeFileId) ?? null)
+      : null,
   );
   const hasWholeFileComparison =
     Boolean(fileConflict) ||

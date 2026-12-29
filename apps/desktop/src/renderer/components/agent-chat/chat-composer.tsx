@@ -209,6 +209,7 @@ import {
 } from "./agent-question-prompt";
 
 const log = createLogger("chat-composer");
+const EMPTY_MENTION_FILES: ProjectFile[] = [];
 const MINI_INPUT_TEXT = "app-scrollbar-rail pr-2 pl-1.5 text-sm leading-[18px]";
 
 // Re-export for other modules
@@ -819,7 +820,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   // @ mention state
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
-  const [mentionFiles, setMentionFiles] = useState<ProjectFile[]>([]);
   const mentionRef = useRef<HTMLDivElement>(null);
   const mentionPopupRef = usePopupExit(mentionRef);
   const [mentionPickerPos, setMentionPickerPos] = useState<{
@@ -1739,15 +1739,16 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     acceptPendingAttachments,
   ]);
 
-  // Compute @ mention matches
+  const mentionFiles = useMemo(
+    () =>
+      mentionQuery === null
+        ? EMPTY_MENTION_FILES
+        : getMentionFileMatches(files, mentionQuery),
+    [files, mentionQuery],
+  );
   useEffect(() => {
-    if (mentionQuery === null) {
-      setMentionFiles([]);
-      return;
-    }
-    setMentionFiles(getMentionFileMatches(files, mentionQuery));
-    setMentionIndex(0);
-  }, [mentionQuery, files]);
+    if (mentionQuery !== null) setMentionIndex(0);
+  }, [mentionQuery, mentionFiles]);
 
   useLayoutEffect(() => {
     if (

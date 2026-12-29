@@ -935,6 +935,10 @@ it("removes only sent badges added before deferred acceptance and preserves an o
     sendPrompt,
   });
   await act(async () => root.render(<ChatComposer isOpen />));
+  const editedFiles = [mainFile, { ...notesFile, content: "Edited notes" }];
+  const filter = vi.spyOn(editedFiles, "filter");
+  act(() => useDocumentStore.setState({ files: editedFiles }));
+  expect(filter).not.toHaveBeenCalled();
 
   // Open an @mention picker while the initial badge is attached, then trigger a predefined prompt.
   const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -950,6 +954,18 @@ it("removes only sent badges added before deferred acceptance and preserves an o
   expect(
     document.body.querySelector('[data-ui-surface="popover"]'),
   ).not.toBeNull();
+
+  expect(filter).toHaveBeenCalledOnce();
+  filter.mockRestore();
+  act(() =>
+    useDocumentStore.setState({
+      files: [mainFile, makeFile("notebook.tex", "tex")],
+    }),
+  );
+  expect(
+    document.body.querySelector('[data-ui-surface="popover"]')?.textContent,
+  ).toContain("notebook.tex");
+  act(() => useDocumentStore.setState({ files: [mainFile, notesFile] }));
 
   const improve = host.querySelector<HTMLButtonElement>(
     'button[aria-label="Improve writing"]',

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { Hint } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { OutlineItem } from "@/lib/document-outline";
@@ -15,7 +15,7 @@ import {
 } from "./sidebar-layout";
 
 /** Shared Author outline presentation, independent of source headings/bookmarks. */
-export function SidebarOutline({
+export const SidebarOutline = memo(function SidebarOutline({
   items,
   documentKey,
   markdown = false,
@@ -215,7 +215,7 @@ export function SidebarOutline({
                   </div>
                 );
               })
-            ) : collapsed ? null : (
+            ) : (
               <div className="px-2 py-1 text-muted-foreground text-xs">
                 {emptyState}
               </div>
@@ -225,4 +225,4 @@ export function SidebarOutline({
       </CollapsibleSectionBody>
     </>
   );
-}
+});

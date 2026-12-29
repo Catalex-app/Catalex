@@ -202,7 +202,7 @@ export function buildProjectCitationIndex(
       for (const entry of parseLatexBibitems(content, relativePath)) add(entry);
     }
   }
-  return { entries: [...byKey.values()], byKey, byKeyLower };
+  return { entries: [...byKey.values()], byKey, byKeyLower, sources };
 }
 
 export type ProjectCitationIndex = ReturnType<typeof buildProjectCitationIndex>;

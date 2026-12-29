@@ -182,9 +182,12 @@ export function useSidebarExtensions(
   const projectEnabled = useZoteroStore((s) => s.projectConfig?.enabled);
   const connected = useZoteroStore((s) => s.status?.connected);
   const init = useZoteroStore((s) => s.initForProject);
+  const detach = useZoteroStore((s) => s.detachProject);
   useEffect(() => {
-    if (supported && interactive && isDesktop()) void init(projectRoot);
-  }, [supported, interactive, init, projectRoot]);
+    if (!supported || !interactive || !isDesktop()) return;
+    if (projectRoot === null) detach();
+    else void init(projectRoot);
+  }, [supported, interactive, init, detach, projectRoot]);
 
   return useMemo(() => {
     const sections = customSidebarContent(extensions, role);

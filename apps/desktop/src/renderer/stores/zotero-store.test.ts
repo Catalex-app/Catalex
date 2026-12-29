@@ -142,6 +142,56 @@ function resetStores() {
 describe("useZoteroStore", () => {
   beforeEach(resetStores);
 
+  it("detaches on close and ignores late settings, enable and scope writes on focus", async () => {
+    const gate = deferred();
+    vi.mocked(invoke).mockImplementation(async () => {
+      await gate.promise;
+      return DEFAULT_CONFIG;
+    });
+    const store = useZoteroStore.getState();
+    const writes = [
+      store.setTargetBibPath("refs.bib"),
+      store.setProjectEnabled(true),
+      store.updateProjectScope(DEFAULT_CONFIG.scope),
+    ];
+    await Promise.resolve();
+    expect(invoke).toHaveBeenCalledTimes(3);
+    useZoteroStore.setState({
+      isLoadingStatus: true,
+      isLoadingBrowse: true,
+      error: "old",
+      tags: [{ tag: "tag", libraryId: "user", itemCount: 1 }],
+    });
+    useDocumentStore.setState({ projectRoot: null });
+    const detached = {
+      activeProjectRoot: null,
+      projectConfig: null,
+      libraries: [],
+      collections: [],
+      tags: [],
+      isLoadingStatus: false,
+      isLoadingBrowse: false,
+      error: null,
+    };
+    expect(useZoteroStore.getState()).toMatchObject(detached);
+    gate.resolve();
+    await Promise.all(writes);
+    window.dispatchEvent(new Event("focus"));
+    expect(useZoteroStore.getState()).toMatchObject(detached);
+    expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not restore an earlier scope after the last write settles and the project reopens without config", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(DEFAULT_CONFIG);
+    await useZoteroStore.getState().updateProjectScope(DEFAULT_CONFIG.scope);
+    useDocumentStore.setState({ projectRoot: null });
+    useDocumentStore.setState({ projectRoot: "/proj" });
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("write failed"));
+    await useZoteroStore.getState().updateProjectScope(DEFAULT_CONFIG.scope);
+    expect(useZoteroStore.getState().projectConfig).toBeNull();
+    expect(useZoteroStore.getState().error).toBe("write failed");
+  });
+
   it.each([
     "project",
     "disabled",

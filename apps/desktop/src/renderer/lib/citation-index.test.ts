@@ -103,6 +103,7 @@ describe("project citations", () => {
       ["Alt", false],
       ["Inline", false],
     ]);
+    expect(index.sources.get("dir/refs.bib")).toEqual(["main.tex"]);
     expect(index.byKey.get("Main")?.sourcePath).toBe("dir/refs.bib");
     expect(index.byKeyLower.get("alt")?.sourcePath).toBe("a.bib");
   });

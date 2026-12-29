@@ -103,7 +103,11 @@ import {
 } from "@dnd-kit/core";
 import { useAppTheme } from "@/lib/app-theme";
 import { WORKSPACE_MODES } from "@/lib/ui-theme";
-import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
+import {
+  createFileListSelector,
+  type FileListEntry,
+} from "@/lib/file-selectors";
+import { useDocumentStore } from "@/stores/document-store";
 import { useHistoryStore } from "@/stores/history-store";
 import { useProposedChangesStore } from "@/stores/proposed-changes-store";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -369,7 +373,7 @@ export function SidebarUtilityControls({
 
 // ─── File Tree Builder ───
 
-type TreeNode = SidebarFileTreeNode<ProjectFile>;
+type TreeNode = SidebarFileTreeNode<FileListEntry>;
 
 function isIgnoredFilePath(
   path: string,
@@ -550,7 +554,7 @@ function SystemPromptsSection({
   showTopBorder?: boolean;
 }) {
   const enabledProviders = useSettingsStore((s) => s.enabledProviders);
-  const files = useDocumentStore((s) => s.files);
+  const files = useDocumentStore(useMemo(createFileListSelector, []));
   const setActiveFile = useDocumentStore((s) => s.setActiveFile);
   const openProjectInstructionFile = useDocumentStore(
     (s) => s.openProjectInstructionFile,
@@ -740,95 +744,37 @@ function SidebarWizardOnly({
   );
 }
 
-function SidebarDefault({
-  collapsed = false,
+function ActiveSidebarOutline({
+  outlineVisible,
+  collapsed,
+  onToggle,
   onOutlineNavigate,
-  showHeaderActions = false,
-  onToggleSidebar,
-  onCloseProject,
-  trafficLightInset,
-  assistantMode = "duet",
-  onAssistantModeChange,
-  contentMode = "files",
-  sessionPanel,
-  disableInteractiveIntegrations = false,
-}: SidebarProps) {
-  const files = useDocumentStore((s) => s.files);
-  const proposedChanges = useProposedChangesStore((s) => s.changes);
-  const pendingReviewFilePaths = useMemo(
-    () =>
-      new Set(
-        proposedChanges.map((change) => normalizeGitPath(change.filePath)),
-      ),
-    [proposedChanges],
-  );
+}: {
+  outlineVisible: boolean;
+  collapsed: boolean;
+  onToggle: () => void;
+  onOutlineNavigate?: SidebarProps["onOutlineNavigate"];
+}) {
   const activeFileId = useDocumentStore((s) => s.activeFileId);
-  const activeFile = useMemo(
-    () => files.find((file) => file.id === activeFileId),
-    [activeFileId, files],
+  const activeOutlineIsMarkdown = useDocumentStore((s) => {
+    const file = s.files.find((entry) => entry.id === s.activeFileId);
+    return Boolean(file && isMarkdownFile(file));
+  });
+  // Only subscribe to document text while the Outline is visible.
+  const activeFileContent = useDocumentStore((s) =>
+    outlineVisible
+      ? s.files.find((file) => file.id === s.activeFileId)?.content
+      : undefined,
   );
   const requestJumpToPosition = useDocumentStore(
     (s) => s.requestJumpToPosition,
   );
-  const _insertAtCursor = useDocumentStore((s) => s.insertAtCursor);
-  const projectRoot = useDocumentStore((s) => s.projectRoot);
-  const agentWorkspaceRoot = useDocumentStore((s) => s.agentWorkspaceRoot);
-  const [commentFiles, , , commentsLoaded] = useProjectComments(
-    agentWorkspaceRoot ? null : projectRoot,
-  );
-  const commentCountsByPath = useMemo(
-    () =>
-      new Map(
-        commentsLoaded
-          ? Object.entries(commentFiles).map(([path, comments]) => [
-              path,
-              comments.reduce<FileCommentCounts>(
-                (counts, comment) => {
-                  if (!comment.resolved && !isNewCommentDraft(comment)) {
-                    counts[comment.origin ? "agent" : "human"] += 1;
-                  }
-                  return counts;
-                },
-                { human: 0, agent: 0 },
-              ),
-            ])
-          : [],
-      ),
-    [commentFiles, commentsLoaded],
-  );
-  const showSessionsMode = Boolean(sessionPanel);
-  const isSessionsModeActive = showSessionsMode && contentMode === "sessions";
-  const extensions = useSidebarExtensions(
-    projectRoot,
-    !disableInteractiveIntegrations,
-  );
-  const {
-    ref: filesModeStackRef,
-    stackClassName,
-    comments,
-    heights: sectionHeights,
-    closed,
-    primary,
-    transitionDuration: sectionTransitionDuration,
-    toggle,
-    onResize,
-  } = useKeyedSidebarSections(
-    extensions,
-    isSessionsModeActive,
-    assistantMode === "artisan",
-  );
-
-  // Outline
-  const activeOutlineIsMarkdown = Boolean(
-    activeFile && isMarkdownFile(activeFile),
-  );
-  const outlineVisible = !collapsed && !closed.outline;
   const {
     items: toc,
     positions: outlinePositionIndex,
     source: outlineSource,
   } = useDocumentOutline(
-    activeFile?.content,
+    activeFileContent,
     activeFileId,
     activeOutlineIsMarkdown ? "markdown" : "latex",
     outlineVisible,
@@ -876,6 +822,89 @@ function SidebarDefault({
       onOutlineNavigate,
     ],
   );
+
+  return (
+    <SidebarOutline
+      items={toc}
+      documentKey={activeFileId}
+      markdown={activeOutlineIsMarkdown}
+      currentLine={currentOutlineLine}
+      collapsed={collapsed}
+      onToggle={onToggle}
+      onNavigate={handleTocClick}
+    />
+  );
+}
+
+function SidebarDefault({
+  collapsed = false,
+  onOutlineNavigate,
+  showHeaderActions = false,
+  onToggleSidebar,
+  onCloseProject,
+  trafficLightInset,
+  assistantMode = "duet",
+  onAssistantModeChange,
+  contentMode = "files",
+  sessionPanel,
+  disableInteractiveIntegrations = false,
+}: SidebarProps) {
+  const proposedChanges = useProposedChangesStore((s) => s.changes);
+  const pendingReviewFilePaths = useMemo(
+    () =>
+      new Set(
+        proposedChanges.map((change) => normalizeGitPath(change.filePath)),
+      ),
+    [proposedChanges],
+  );
+  const projectRoot = useDocumentStore((s) => s.projectRoot);
+  const agentWorkspaceRoot = useDocumentStore((s) => s.agentWorkspaceRoot);
+  const [commentFiles, , , commentsLoaded] = useProjectComments(
+    agentWorkspaceRoot ? null : projectRoot,
+  );
+  const commentCountsByPath = useMemo(
+    () =>
+      new Map(
+        commentsLoaded
+          ? Object.entries(commentFiles).map(([path, comments]) => [
+              path,
+              comments.reduce<FileCommentCounts>(
+                (counts, comment) => {
+                  if (!comment.resolved && !isNewCommentDraft(comment)) {
+                    counts[comment.origin ? "agent" : "human"] += 1;
+                  }
+                  return counts;
+                },
+                { human: 0, agent: 0 },
+              ),
+            ])
+          : [],
+      ),
+    [commentFiles, commentsLoaded],
+  );
+  const showSessionsMode = Boolean(sessionPanel);
+  const isSessionsModeActive = showSessionsMode && contentMode === "sessions";
+  const extensions = useSidebarExtensions(
+    projectRoot,
+    !disableInteractiveIntegrations,
+  );
+  const {
+    ref: filesModeStackRef,
+    stackClassName,
+    comments,
+    heights: sectionHeights,
+    closed,
+    primary,
+    transitionDuration: sectionTransitionDuration,
+    toggle,
+    onResize,
+  } = useKeyedSidebarSections(
+    extensions,
+    isSessionsModeActive,
+    assistantMode === "artisan",
+  );
+
+  const toggleOutline = useCallback(() => toggle("outline"), [toggle]);
 
   // ─── Render ───
 
@@ -971,14 +1000,11 @@ function SidebarDefault({
             )}
             onResize={onResize("outline")}
           >
-            <SidebarOutline
-              items={toc}
-              documentKey={activeFileId}
-              markdown={activeOutlineIsMarkdown}
-              currentLine={currentOutlineLine}
+            <ActiveSidebarOutline
+              outlineVisible={!collapsed && !closed.outline}
               collapsed={closed.outline}
-              onToggle={() => toggle("outline")}
-              onNavigate={handleTocClick}
+              onToggle={toggleOutline}
+              onOutlineNavigate={onOutlineNavigate}
             />
           </SidebarSectionFrame>
 
@@ -1107,7 +1133,7 @@ export function EditableSidebarFiles({
   onSelectFile?: (id: string) => void;
   commentScope?: string;
 }) {
-  const files = useDocumentStore((s) => s.files);
+  const files = useDocumentStore(useMemo(createFileListSelector, []));
   const storeActiveFileId = useDocumentStore((s) => s.activeFileId);
   const activeFileId = reviewPaths
     ? (readFileId ?? writeFileId ?? "")
@@ -1834,7 +1860,7 @@ export function EditableSidebarFiles({
     setFolderDialogOpen(true);
   };
 
-  const staticFileTextClassName = (file: ProjectFile) => {
+  const staticFileTextClassName = (file: FileListEntry) => {
     const isConflicted = gitConflictPaths.has(
       normalizeGitPath(file.relativePath),
     );
@@ -1850,7 +1876,7 @@ export function EditableSidebarFiles({
           : undefined;
   };
 
-  const staticFileRowProps = (file: ProjectFile) => {
+  const staticFileRowProps = (file: FileListEntry) => {
     const isConflicted = gitConflictPaths.has(
       normalizeGitPath(file.relativePath),
     );
@@ -1876,7 +1902,7 @@ export function EditableSidebarFiles({
     };
   };
 
-  const renderStaticFileBadge = (file: ProjectFile) => {
+  const renderStaticFileBadge = (file: FileListEntry) => {
     const lineStats =
       gitLineStatsByPath.get(file.relativePath) ??
       unsavedLineStatsByPath.get(file.relativePath);

@@ -32,6 +32,7 @@ import { openPanelWindow } from "@/lib/panel-windows";
 import { browserHarness } from "@/lib/desktop/bridge";
 import { invoke } from "@/lib/desktop/core";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
+import type { FileListEntry } from "@/lib/file-selectors";
 import { useDocumentStore, type ProjectFile } from "@/stores/document-store";
 
 /** Pin the whole file to the chosen draft without opening or switching chats. */
@@ -56,7 +57,7 @@ export function SidebarFileContextActions({
   allowEditorPopOut = true,
   children,
 }: {
-  file: ProjectFile;
+  file: FileListEntry | ProjectFile;
   aiEnabled: boolean;
   chatMenuOpen?: boolean;
   onChatMenuOpenChange?: (open: boolean) => void;
@@ -91,8 +92,17 @@ export function SidebarFileContextActions({
   useEffect(() => {
     if (chatMenuOpen && targets.length <= 1) onChatMenuOpenChange?.(false);
   }, [chatMenuOpen, targets.length, onChatMenuOpenChange]);
-  const sendFile = (tabId: string) =>
-    Boolean(projectRoot && sendSidebarFileToChat(file, tabId, projectRoot));
+  const liveFile = () =>
+    useDocumentStore.getState().files.find((entry) => entry.id === file.id) ??
+    ("absolutePath" in file ? file : undefined);
+  const sendFile = (tabId: string) => {
+    const current = liveFile();
+    return Boolean(
+      projectRoot &&
+        current &&
+        sendSidebarFileToChat(current, tabId, projectRoot),
+    );
+  };
   const reportFailure = (action: string, error: unknown) => {
     toast.error(
       `${action}: ${error instanceof Error ? error.message : String(error)}`,
@@ -193,8 +203,10 @@ export function SidebarFileContextActions({
         )}
       <ContextMenuItem
         onClick={() => {
+          const current = liveFile();
+          if (!current) return;
           void navigator.clipboard
-            .writeText(file.absolutePath)
+            .writeText(current.absolutePath)
             .catch((error) => reportFailure("Could not copy file path", error));
         }}
       >

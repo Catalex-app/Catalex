@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import "@/__tests__/mocks/desktop";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentWorkspaceSession } from "@/lib/agent-workspace";
 import { invoke } from "@/lib/desktop/core";
@@ -12,6 +14,7 @@ import { useProposedChangesStore } from "@/stores/proposed-changes-store";
 import { useHistoryWorkspaceStore } from "@/stores/history-workspace-store";
 import { useHistoryStore } from "@/stores/history-store";
 import {
+  useWorkspaceOperationBlockers,
   assertWorkspaceOperation,
   checkWorkspaceOperation,
   checkTargetGitConflict,
@@ -281,4 +284,62 @@ it("does not treat an unreadable Git index as an unversioned project", async () 
   await expect(checkTargetGitConflict("/paper", "refs.bib")).rejects.toThrow(
     "Could not read index",
   );
+});
+
+it("skips disabled targets and renders only for changes to target blockers", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const renders = vi.fn();
+  const [other] = useDocumentStore.getState().files;
+  const scan = vi.spyOn(useDocumentStore.getState().files, "find");
+  function Probe({ enabled }: { enabled: boolean }) {
+    const blockers = useWorkspaceOperationBlockers(
+      "project-file-write",
+      target,
+      undefined,
+      enabled,
+    );
+    renders(blockers);
+    return null;
+  }
+  try {
+    act(() => root.render(createElement(Probe, { enabled: false })));
+    act(() => root.render(createElement(Probe, { enabled: false })));
+    expect(scan).not.toHaveBeenCalled();
+    expect(renders.mock.calls[0][0]).toBe(renders.mock.calls[1][0]);
+    act(() => root.render(createElement(Probe, { enabled: true })));
+    renders.mockClear();
+    act(() =>
+      useDocumentStore.setState({
+        files: [
+          { ...other, content: "edited" },
+          { ...file, content: "loaded" },
+        ],
+      }),
+    );
+    expect(renders).not.toHaveBeenCalled();
+    act(() =>
+      useDocumentStore.setState({
+        files: [other, { ...file, content: undefined }],
+      }),
+    );
+    expect(renders).toHaveBeenLastCalledWith([
+      expect.objectContaining({ code: "target-unloaded" }),
+    ]);
+    act(() =>
+      useDocumentStore.setState({
+        files: [
+          other,
+          { ...file, externalChange: { id: "1", base: "", disk: null } },
+        ],
+      }),
+    );
+    expect(renders).toHaveBeenLastCalledWith([
+      expect.objectContaining({ code: "target-external-change" }),
+    ]);
+  } finally {
+    act(() => root.unmount());
+    scan.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });

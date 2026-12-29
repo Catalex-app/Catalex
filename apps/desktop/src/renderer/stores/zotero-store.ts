@@ -163,6 +163,7 @@ interface ZoteroState {
   error: string | null;
 
   initForProject: (projectRoot: string | null) => Promise<void>;
+  detachProject: () => void;
   clearError: () => void;
   refreshStatus: () => Promise<ZoteroStatus | null>;
   refreshBrowse: (options?: ZoteroBrowseOptions) => Promise<void>;
@@ -226,6 +227,15 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
     );
   }
 
+  function canPublishProjectConfig(projectRoot: string) {
+    const { activeProjectRoot } = get();
+    return (
+      activeProjectRoot === projectRoot ||
+      (activeProjectRoot === null &&
+        useDocumentStore.getState().projectRoot === projectRoot)
+    );
+  }
+
   async function saveBibSetting(
     patch: Pick<
       ZoteroProjectConfigPatch,
@@ -239,14 +249,15 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
     set({ error: null });
     try {
       const updated = await setZoteroProjectConfig(projectRoot, patch);
-      if (get().activeProjectRoot === projectRoot || !get().activeProjectRoot) {
+      if (canPublishProjectConfig(projectRoot)) {
         set({
           activeProjectRoot: projectRoot,
           projectConfig: mergePendingScope(projectRoot, updated),
         });
       }
     } catch (err) {
-      set({ error: errorMessage(err, fallback) });
+      if (canPublishProjectConfig(projectRoot))
+        set({ error: errorMessage(err, fallback) });
     }
   }
 
@@ -567,6 +578,23 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
     isSyncing: false,
     error: null,
 
+    detachProject: () => {
+      configSeq++;
+      statusSeq++;
+      browseSeq++;
+      disableGeneration++;
+      set({
+        activeProjectRoot: null,
+        projectConfig: null,
+        libraries: [],
+        collections: [],
+        tags: [],
+        isLoadingStatus: false,
+        isLoadingBrowse: false,
+        error: null,
+      });
+    },
+
     initForProject: async (projectRoot) => {
       set({
         activeProjectRoot: projectRoot,
@@ -757,22 +785,19 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
       set({ error: null });
       try {
         const updated = await setZoteroProjectConfig(projectRoot, { enabled });
-        if (
-          get().activeProjectRoot === projectRoot ||
-          !get().activeProjectRoot
-        ) {
-          set({
-            activeProjectRoot: projectRoot,
-            projectConfig: mergePendingScope(projectRoot, updated),
-          });
-        }
-        if (enabled) {
+        if (!canPublishProjectConfig(projectRoot)) return;
+        set({
+          activeProjectRoot: projectRoot,
+          projectConfig: mergePendingScope(projectRoot, updated),
+        });
+        if (enabled && canPublishProjectConfig(projectRoot)) {
           const status = await get().refreshStatus();
-          if (status?.connected) {
+          if (status?.connected && canPublishProjectConfig(projectRoot)) {
             await get().refreshBrowse();
           }
         }
       } catch (err) {
+        if (!canPublishProjectConfig(projectRoot)) return;
         set({
           error: errorMessage(err, "Failed to update Zotero project toggle."),
         });
@@ -788,34 +813,18 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
       latestScopeSeqByProject.set(projectRoot, seq);
 
       const prevCount = inFlightScopeCountByProject.get(projectRoot) ?? 0;
-      if (prevCount === 0) {
-        const current = get();
-        if (
-          current.projectConfig &&
-          (current.activeProjectRoot === projectRoot ||
-            !current.activeProjectRoot)
-        ) {
-          lastConfirmedConfigByProject.set(projectRoot, current.projectConfig);
-        }
+      const { projectConfig } = get();
+      if (prevCount === 0 && projectConfig) {
+        lastConfirmedConfigByProject.set(projectRoot, projectConfig);
       }
       inFlightScopeCountByProject.set(projectRoot, prevCount + 1);
       pendingScopeByProject.set(projectRoot, scope);
 
-      // Apply scope optimistically right away for zero-latency instant-apply UI.
-      set((state) => {
-        if (
-          state.activeProjectRoot !== projectRoot &&
-          state.activeProjectRoot !== null
-        ) {
-          return { error: null };
-        }
-        return {
-          activeProjectRoot: projectRoot,
-          error: null,
-          projectConfig: state.projectConfig
-            ? { ...state.projectConfig, scope }
-            : state.projectConfig,
-        };
+      // Apply scope optimistically while writes are serialized.
+      set({
+        activeProjectRoot: projectRoot,
+        error: null,
+        projectConfig: projectConfig ? { ...projectConfig, scope } : null,
       });
 
       const runWrite = async () => {
@@ -828,25 +837,23 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
           lastConfirmedConfigByProject.set(projectRoot, updated);
           if (
             latestScopeSeqByProject.get(projectRoot) === seq &&
-            (get().activeProjectRoot === projectRoot ||
-              !get().activeProjectRoot)
+            canPublishProjectConfig(projectRoot)
           ) {
             set({ activeProjectRoot: projectRoot, projectConfig: updated });
           }
         } catch (err) {
-          if (latestScopeSeqByProject.get(projectRoot) === seq) {
+          if (
+            latestScopeSeqByProject.get(projectRoot) === seq &&
+            canPublishProjectConfig(projectRoot)
+          ) {
             const rollback = lastConfirmedConfigByProject.get(projectRoot);
-            set((state) => ({
+            set({
               error: errorMessage(
                 err,
                 "Failed to update Zotero project scope.",
               ),
-              ...(rollback &&
-              (state.activeProjectRoot === projectRoot ||
-                !state.activeProjectRoot)
-                ? { projectConfig: rollback }
-                : {}),
-            }));
+              ...(rollback ? { projectConfig: rollback } : {}),
+            });
           }
         }
       };
@@ -856,6 +863,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
           (inFlightScopeCountByProject.get(projectRoot) ?? 1) - 1;
         if (remaining <= 0) {
           inFlightScopeCountByProject.delete(projectRoot);
+          lastConfirmedConfigByProject.delete(projectRoot);
           if (latestScopeSeqByProject.get(projectRoot) === seq) {
             pendingScopeByProject.delete(projectRoot);
           }
@@ -987,7 +995,13 @@ bindChatContextAvailability("zotero", {
 // Only the owner invalidates requests and receives native broadcasts. Even an
 // A -> B -> A transition must disqualify responses from the first project.
 if (typeof window !== "undefined" && !getPanelWindowSession()) {
+  // Install on first use because the document store also imports extensions.
+  let stopDocument: (() => void) | undefined;
   const stop = useZoteroStore.subscribe((state, previous) => {
+    stopDocument ??= useDocumentStore.subscribe?.((doc, before) => {
+      if (before.projectRoot !== null && doc.projectRoot === null)
+        useZoteroStore.getState().detachProject();
+    });
     const switched = state.activeProjectRoot !== previous.activeProjectRoot;
     const toggled =
       state.status?.extensionEnabled !== previous.status?.extensionEnabled;
@@ -1025,6 +1039,7 @@ if (typeof window !== "undefined" && !getPanelWindowSession()) {
   };
   if (!settingsWindow) window.addEventListener("focus", resync);
   import.meta.hot?.dispose(() => {
+    stopDocument?.();
     stop();
     unlisten?.();
     window.removeEventListener("focus", resync);

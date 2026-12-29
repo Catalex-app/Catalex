@@ -1,3 +1,4 @@
+import { createFileListSelector } from "@/lib/file-selectors";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,10 +13,11 @@ import {
 vi.mock("@/components/ui/context-menu", () => ({
   ContextMenuItem: ({
     textValue: _textValue,
+    onSelect,
     ...props
   }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
     textValue?: string;
-  }) => <button {...props} />,
+  }) => <button onClick={onSelect} {...props} />,
   ContextMenuSeparator: () => <hr />,
 }));
 (
@@ -113,4 +115,31 @@ it("hides Send to chat in pure mode and disables reveal without a project", asyn
   );
   expect(container.textContent).not.toContain("Send to chat");
   expect(container.querySelectorAll("button")[1].disabled).toBe(true);
+});
+
+it("reads the latest body and path on click from a metadata-only row", async () => {
+  const [entry] = createFileListSelector()({ files: [file] });
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  await act(async () =>
+    root.render(<SidebarFileContextActions file={entry} aiEnabled />),
+  );
+  useDocumentStore.setState({
+    files: [{ ...file, content: "Latest edit", absolutePath: "/new/main.tex" }],
+  });
+  await act(async () => {
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Send to chat"]')!
+      .click();
+    Array.from(container.querySelectorAll("button"))
+      .find((button) => button.textContent?.includes("Copy file path"))!
+      .click();
+  });
+  expect(writeText).toHaveBeenCalledWith("/new/main.tex");
+  expect(
+    useAgentChatStore.getState().tabs[0].draft.pinnedContexts[0].selectedText,
+  ).toBe("Latest edit");
 });

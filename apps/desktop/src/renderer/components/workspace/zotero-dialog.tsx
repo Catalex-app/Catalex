@@ -57,12 +57,9 @@ import {
   createZoteroContextBadge,
   mergePendingAttachments,
 } from "@/lib/chat-context";
+import { projectBibPaths, resolveTargetBibPath } from "@/lib/bibliography";
 import {
-  findReferencedBibSources,
-  projectBibPaths,
-  resolveTargetBibPath,
-} from "@/lib/bibliography";
-import {
+  type BibliographyCache,
   buildProjectCitationIndex,
   type ProjectCitationEntry,
 } from "@/lib/citation-index";
@@ -85,7 +82,7 @@ import {
 import { useAgentChatStore } from "@/stores/agent-chat-store";
 import { useWorkspaceOperationBlockers } from "@/lib/extensions/workspace-guard";
 import { useWorkspaceGitConflicts } from "./use-workspace-git-conflicts";
-import { useDocumentStore } from "@/stores/document-store";
+import { type ProjectFile, useDocumentStore } from "@/stores/document-store";
 import {
   useZoteroStore,
   type ZoteroBibMergeOutcome,
@@ -110,6 +107,8 @@ const SEARCH_PAGE_SIZE = 100;
 const SKIP_HINT = "Keep existing .bib entries untouched.";
 const UPDATE_HINT =
   "Overwrites matching entries in this .bib — manual edits or renamed citekeys may be replaced (undoable).";
+
+const EMPTY_FILES: ProjectFile[] = [];
 
 async function runUndoBibMerge(
   undo: () => Promise<boolean>,
@@ -193,7 +192,7 @@ export function ZoteroDialog({
   const searchItems = useZoteroStore((s) => s.searchItems);
   const getItemDetails = useZoteroStore((s) => s.getItemDetails);
   const mergeItemsIntoBib = useZoteroStore((s) => s.mergeItemsIntoBib);
-  const files = useDocumentStore((s) => s.files);
+  const files = useDocumentStore((s) => (open ? s.files : EMPTY_FILES));
   const activeFileId = useDocumentStore((s) => s.activeFileId);
 
   const effectiveOriginFileId = originFileId ?? activeFileId;
@@ -202,10 +201,13 @@ export function ZoteroDialog({
   const projectRole = useDocumentStore((s) => s.projectRole);
   const connected = Boolean(status?.connected);
   const duplicateBehavior = projectConfig?.duplicateBehavior ?? "skip";
+  const bibCache = useMemo<BibliographyCache>(() => new WeakMap(), []);
   const projectCitationIndex = useMemo(
     () =>
-      open && enabled && connected ? buildProjectCitationIndex(files) : null,
-    [open, enabled, connected, files],
+      open && enabled && connected
+        ? buildProjectCitationIndex(files, bibCache)
+        : null,
+    [open, enabled, connected, files, bibCache],
   );
   function findExistingBibEntry(item: ZoteroItemSummary) {
     return findProjectCitationForZoteroItem(
@@ -235,6 +237,7 @@ export function ZoteroDialog({
   });
   const { sourceLabel } = connectionState;
   const activeTexContent = useMemo(() => {
+    if (!open) return undefined;
     const active = files.find((file) => file.id === effectiveOriginFileId);
     if (
       active &&
@@ -244,28 +247,29 @@ export function ZoteroDialog({
       return active.content;
     }
     return undefined;
-  }, [files, effectiveOriginFileId]);
-  const resolvedBibPath = useMemo(
+  }, [open, files, effectiveOriginFileId]);
+  const liveBibPath = useMemo(
     () =>
-      resolveTargetBibPath(
-        projectConfig?.targetBibPath,
-        files,
-        activeTexContent,
-      ),
-    [projectConfig?.targetBibPath, files, activeTexContent],
+      open
+        ? resolveTargetBibPath(
+            projectConfig?.targetBibPath,
+            files,
+            activeTexContent,
+          )
+        : null,
+    [open, projectConfig?.targetBibPath, files, activeTexContent],
   );
+  // Retain the last display filename while the dialog fades out.
+  const [lastBibPath, setLastBibPath] = useState("");
+  if (liveBibPath !== null && liveBibPath !== lastBibPath) {
+    setLastBibPath(liveBibPath);
+  }
+  const resolvedBibPath = liveBibPath ?? lastBibPath;
 
   const bibBasename = resolvedBibPath.split("/").pop();
   const showBibMenu = open && activeTab === "cite" && enabled && connected;
-  const referencedBibSources = useMemo(
-    () =>
-      showBibMenu
-        ? findReferencedBibSources(files)
-        : new Map<string, string[]>(),
-    [showBibMenu, files],
-  );
   const sourcesFor = (path: string) =>
-    referencedBibSources.get(path.toLowerCase());
+    projectCitationIndex?.sources.get(path.toLowerCase());
   const projectBibFiles = useMemo(() => {
     if (!showBibMenu) return [];
     const paths = [...new Set(projectBibPaths(files))];
@@ -283,6 +287,8 @@ export function ZoteroDialog({
   const [bibBlocker] = useWorkspaceOperationBlockers(
     resolvedExists ? "project-file-write" : "project-file-create",
     { projectRoot, targetRelativePath: resolvedBibPath, conflictPaths },
+    undefined,
+    open,
   );
   const resolvedInTex = sourcesFor(resolvedBibPath);
   const bibPaths = resolvedExists

@@ -61,12 +61,18 @@ export function useDocumentOutline(
     `${format}:${fileId}`,
     visible,
   );
+  const [activeFormat, setActiveFormat] = useState(format);
+  if (visible && activeFormat !== format) setActiveFormat(format);
+  const effectiveFormat = visible ? format : activeFormat;
   return useMemo(
     () =>
-      visible
-        ? { source, ...parseDocumentOutlineWithPositions(source, format) }
+      source
+        ? {
+            source,
+            ...parseDocumentOutlineWithPositions(source, effectiveFormat),
+          }
         : EMPTY_OUTLINE,
-    [visible, source, format],
+    [source, effectiveFormat],
   );
 }
 
