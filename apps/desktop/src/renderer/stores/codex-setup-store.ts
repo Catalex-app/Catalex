@@ -1,4 +1,7 @@
-import { createPanelStore } from "@/lib/panel-window-runtime";
+import {
+  createPanelStore,
+  getPanelWindowSession,
+} from "@/lib/panel-window-runtime";
 import { connectProviderSync } from "./provider-sync";
 import { useSettingsStore } from "./settings-store";
 import { invoke } from "@/lib/desktop/core";
@@ -50,7 +53,10 @@ interface CodexSetupState {
   modelsStatus: "idle" | "loading" | "ready" | "error";
   modelsError: string | null;
   loginSteps: StepInfo[];
-  checkStatus: () => Promise<void>;
+  checkStatus: (options?: {
+    force?: boolean;
+    forceModelRefresh?: boolean;
+  }) => Promise<void>;
   refreshModels: (options?: { force?: boolean }) => Promise<void>;
   login: () => Promise<void>;
   _advanceLoginStep: (stepId: string) => void;
@@ -66,6 +72,12 @@ const LOGIN_STEPS: StepInfo[] = [
 
 const STEP_ORDER_LOGIN = ["opening-browser", "waiting-auth", "complete"];
 
+let statusGeneration = 0;
+let inFlightStatus: {
+  generation: number;
+  forceModelRefresh: boolean;
+  promise: Promise<void>;
+} | null = null;
 let discoveryGeneration = 0;
 let modelDiscoveryRequest: Promise<CodexModelInfo[]> | null = null;
 
@@ -114,60 +126,99 @@ export const useCodexSetupStore = create<CodexSetupState>((set, get) => ({
   ...emptySetup,
   loginSteps: [],
 
-  checkStatus: async () => {
+  checkStatus: ({ force = false, forceModelRefresh = false } = {}) => {
     if (!useSettingsStore.getState().enabledProviders.codex) {
+      statusGeneration++;
+      inFlightStatus = null;
       discoveryGeneration++;
       modelDiscoveryRequest = null;
       sync.publish({ ...emptySetup, status: "disabled" });
-      return;
+      return Promise.resolve();
     }
-    const token = sync.start();
-    set({ status: "checking", error: null });
-    try {
-      const result = await invoke<CodexStatus>("check_codex_status");
-      if (!useSettingsStore.getState().enabledProviders.codex) return;
-      if (!result.installed) {
-        sync.publish({ ...emptySetup, status: "not-installed" }, token);
-        return;
-      }
-      if (!result.authenticated) {
-        sync.publish(
-          {
-            ...emptySetup,
-            status: "not-authenticated",
-            version: result.version,
-            binaryPath: result.binary_path ?? null,
-            accountLabel: result.account_label,
-          },
-          token,
-        );
-        return;
-      }
-      if (
-        sync.publish(
+    // A status-only recheck must not displace the updater's forced discovery.
+    if (
+      !forceModelRefresh &&
+      inFlightStatus &&
+      inFlightStatus.generation === statusGeneration &&
+      (!force || inFlightStatus.forceModelRefresh)
+    )
+      return inFlightStatus.promise;
+
+    const request = ++statusGeneration;
+    const probe = async (): Promise<void> => {
+      const token = sync.start();
+      set({ status: "checking", error: null });
+      try {
+        const result = await invoke<CodexStatus>("check_codex_status");
+        if (
+          request !== statusGeneration ||
+          !useSettingsStore.getState().enabledProviders.codex
+        )
+          return;
+        if (!result.installed) {
+          sync.publish({ ...emptySetup, status: "not-installed" }, token);
+          return;
+        }
+        if (!result.authenticated) {
+          sync.publish(
+            {
+              ...emptySetup,
+              status: "not-authenticated",
+              version: result.version,
+              binaryPath: result.binary_path ?? null,
+              accountLabel: result.account_label,
+            },
+            token,
+          );
+          return;
+        }
+        const binaryPath = result.binary_path ?? null;
+        const published = sync.publish(
           {
             error: null,
             status: "ready",
             version: result.version,
-            binaryPath: result.binary_path ?? null,
+            binaryPath,
             accountLabel: result.account_label,
           },
           token,
+        );
+        // A newer ready status can still carry the pre-update catalog.
+        const current = get();
+        if (
+          published ||
+          (forceModelRefresh &&
+            current.status === "ready" &&
+            current.version === result.version &&
+            current.binaryPath === binaryPath)
+        ) {
+          await get().refreshModels({ force: forceModelRefresh });
+        }
+      } catch (err: any) {
+        if (
+          request !== statusGeneration ||
+          !useSettingsStore.getState().enabledProviders.codex
         )
-      ) {
-        await get().refreshModels({ force: false });
+          return;
+        sync.publish(
+          {
+            ...emptySetup,
+            status: "error",
+            error: err?.message || String(err),
+          },
+          token,
+        );
       }
-    } catch (err: any) {
-      if (!useSettingsStore.getState().enabledProviders.codex) return;
-      sync.publish(
-        {
-          ...emptySetup,
-          status: "error",
-          error: err?.message || String(err),
-        },
-        token,
-      );
-    }
+    };
+    const pending = {
+      generation: request,
+      forceModelRefresh,
+      promise: probe().finally(() => {
+        if (inFlightStatus === pending) inFlightStatus = null;
+      }),
+    };
+    inFlightStatus = pending;
+    return pending.promise;
   },
 
   refreshModels: async ({ force = true } = {}) => {
@@ -273,7 +324,7 @@ export const useCodexSetupStore = create<CodexSetupState>((set, get) => ({
             status: "complete" as const,
           })),
         }));
-        get().checkStatus();
+        void get().checkStatus({ force: true });
       }, 500);
     } else {
       const store = get();
@@ -287,12 +338,14 @@ export const useCodexSetupStore = create<CodexSetupState>((set, get) => ({
 
 const sync = connectProviderSync<CodexSetupState>("codex", useCodexSetupStore);
 
-const unsubscribeProviderSetting = useSettingsStore.subscribe(
-  (state, previous) => {
-    if (state.enabledProviders.codex === previous.enabledProviders.codex)
-      return;
-    void useCodexSetupStore.getState().checkStatus();
-  },
-);
+if (!getPanelWindowSession()) {
+  const unsubscribeProviderSetting = useSettingsStore.subscribe(
+    (state, previous) => {
+      if (state.enabledProviders.codex === previous.enabledProviders.codex)
+        return;
+      void useCodexSetupStore.getState().checkStatus();
+    },
+  );
 
-if (import.meta.hot) import.meta.hot.dispose(unsubscribeProviderSetting);
+  if (import.meta.hot) import.meta.hot.dispose(unsubscribeProviderSetting);
+}

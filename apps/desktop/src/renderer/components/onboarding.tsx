@@ -797,7 +797,9 @@ export function Onboarding() {
                                   pi.status === "checking" ||
                                   pi.modelsStatus === "loading"
                                 }
-                                onClick={() => void pi.checkStatus()}
+                                onClick={() =>
+                                  void pi.checkStatus({ force: true })
+                                }
                               >
                                 Check again
                               </Button>

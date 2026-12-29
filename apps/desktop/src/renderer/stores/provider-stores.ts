@@ -8,7 +8,7 @@ interface ProviderSetupStore {
   getState: () => {
     status: string;
     version: string | null;
-    checkStatus: () => Promise<void>;
+    checkStatus: (options?: { force?: boolean }) => Promise<void>;
     refreshModels: () => Promise<void>;
   };
   subscribe: (listener: () => void) => () => void;

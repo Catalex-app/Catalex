@@ -312,7 +312,7 @@ export function ProjectPicker() {
     try {
       await Promise.allSettled([
         ...PROVIDER_ORDER.flatMap((provider) =>
-          enabled[provider] ? [refreshProvider(provider)] : [],
+          enabled[provider] ? [refreshProvider(provider, force)] : [],
         ),
         detectTexlive()
           .then(setTexliveStatus)
@@ -758,11 +758,11 @@ export function ProjectPicker() {
 
 // ─── Environment Status ───
 
-function refreshProvider(provider: ChatProvider) {
+function refreshProvider(provider: ChatProvider, force: boolean) {
   const setup = PROVIDER_SETUP_STORES[provider].getState();
   return provider === "antigravity"
     ? setup.refreshModels()
-    : setup.checkStatus();
+    : setup.checkStatus({ force });
 }
 
 function subscribeProviderEnvironment(onStoreChange: () => void) {

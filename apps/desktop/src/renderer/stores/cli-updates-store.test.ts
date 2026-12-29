@@ -103,7 +103,6 @@ it("rechecks Codex, forces model discovery and clears the update in all windows"
       version: updated.installedVersion,
     })
     .mockResolvedValueOnce([model])
-    .mockResolvedValueOnce([model])
     .mockResolvedValueOnce({ codex: updated });
   await state().checkUpdates();
   const request = state().updateProvider("codex");
@@ -113,7 +112,6 @@ it("rechecks Codex, forces model discovery and clears the update in all windows"
   expect(vi.mocked(invoke).mock.calls.slice(1)).toEqual([
     ["update_cli_provider", { provider: "codex", binaryPath }],
     ["check_codex_status"],
-    ["list_codex_models"],
     ["list_codex_models", { forceRefresh: true }],
     [
       "check_cli_updates",
@@ -139,6 +137,94 @@ it("rechecks Codex, forces model discovery and clears the update in all windows"
   ]);
 });
 
+it("shares the post-update Codex probe with a concurrent status recheck", async () => {
+  const version = "codex-cli 0.180.0";
+  let finishStatus!: (status: unknown) => void;
+  let finishModels!: (models: unknown[]) => void;
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ codex })
+    .mockResolvedValueOnce({ updated: true })
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishStatus = resolve;
+      }),
+    )
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishModels = resolve;
+      }),
+    )
+    .mockResolvedValueOnce({
+      codex: { ...codex, installedVersion: version, updateAvailable: false },
+    });
+  await state().checkUpdates();
+  const update = state().updateProvider("codex");
+  await vi.waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("check_codex_status"),
+  );
+  const recheck = useCodexSetupStore.getState().checkStatus({ force: true });
+  finishStatus({
+    installed: true,
+    authenticated: true,
+    binary_path: binaryPath,
+    version,
+  });
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(4));
+  const duringDiscovery = state().codex;
+  finishModels([
+    { model: "new", supported_reasoning_efforts: [{ value: "high" }] },
+  ]);
+  await Promise.all([update, recheck]);
+  expect(duringDiscovery).toMatchObject({ updating: true, updateError: null });
+  expect(vi.mocked(invoke).mock.calls.slice(2)).toEqual([
+    ["check_codex_status"],
+    ["list_codex_models", { forceRefresh: true }],
+    [
+      "check_cli_updates",
+      { providers: { codex: { version, binaryPath } }, force: false },
+    ],
+  ]);
+  expect(state().codex).toMatchObject({
+    installedVersion: version,
+    updating: false,
+    updateError: null,
+  });
+});
+
+it("supersedes a status check started during the Codex update", async () => {
+  const version = "codex-cli 0.180.0";
+  const status = {
+    installed: true,
+    authenticated: true,
+    binary_path: binaryPath,
+  };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ updated: true })
+    .mockResolvedValueOnce({ ...status, version: codex.installedVersion })
+    .mockResolvedValueOnce({ ...status, version })
+    .mockResolvedValueOnce([
+      { model: "new", supported_reasoning_efforts: [{ value: "high" }] },
+    ])
+    .mockResolvedValueOnce({
+      codex: { ...codex, installedVersion: version, updateAvailable: false },
+    });
+  const update = state().updateProvider("codex");
+  const automatic = useCodexSetupStore.getState().checkStatus();
+  await Promise.all([update, automatic]);
+  expect(vi.mocked(invoke).mock.calls).toEqual([
+    ["update_cli_provider", { provider: "codex", binaryPath }],
+    ["check_codex_status"],
+    ["check_codex_status"],
+    ["list_codex_models", { forceRefresh: true }],
+    [
+      "check_cli_updates",
+      { providers: { codex: { version, binaryPath } }, force: false },
+    ],
+  ]);
+  expect(useCodexSetupStore.getState().version).toBe(version);
+  expect(state().codex).toMatchObject({ updating: false, updateError: null });
+});
+
 it("broadcasts an unchanged version after a successful installer exit without a success toast", async () => {
   vi.mocked(invoke)
     .mockResolvedValueOnce({ codex })
@@ -149,7 +235,6 @@ it("broadcasts an unchanged version after a successful installer exit without a 
       binary_path: binaryPath,
       version: codex.installedVersion,
     })
-    .mockResolvedValueOnce([])
     .mockResolvedValueOnce([])
     .mockResolvedValueOnce({ codex });
   await state().checkUpdates();

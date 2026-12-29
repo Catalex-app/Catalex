@@ -1,4 +1,7 @@
-import { createPanelStore } from "@/lib/panel-window-runtime";
+import {
+  createPanelStore,
+  getPanelWindowSession,
+} from "@/lib/panel-window-runtime";
 import { invoke } from "@/lib/desktop/core";
 import { initialPiModelValue, type PiModelInfo } from "@/lib/pi-models";
 import { connectProviderSync } from "./provider-sync";
@@ -21,7 +24,7 @@ interface PiSetupState {
   models: PiModelInfo[];
   modelsStatus: "idle" | "loading" | "ready" | "error";
   modelsError: string | null;
-  checkStatus: () => Promise<void>;
+  checkStatus: (options?: { force?: boolean }) => Promise<void>;
   refreshModels: () => Promise<void>;
 }
 
@@ -35,6 +38,11 @@ export function piConfigFromSettings(settings = useSettingsStore.getState()) {
 // Every new setup check invalidates results from the previous configuration,
 // including a switch away and back while an older request is still running.
 let generation = 0;
+let inFlightStatus: {
+  scope: string;
+  generation: number;
+  promise: Promise<void>;
+} | null = null;
 let discovery: { generation: number; promise: Promise<PiModelInfo[]> } | null =
   null;
 const current = (request: number) =>
@@ -54,18 +62,22 @@ const create = createPanelStore("pi");
 export const usePiSetupStore = create<PiSetupState>((set, get) => ({
   status: "disabled",
   ...emptySetup,
-  checkStatus: async () => {
-    const request = ++generation;
-    if (!useSettingsStore.getState().enabledProviders.pi) {
+  checkStatus: ({ force = false } = {}) => {
+    const settings = useSettingsStore.getState();
+    if (!settings.enabledProviders.pi) {
+      generation++;
+      inFlightStatus = null;
       discovery = null;
       sync.publish({ ...emptySetup, status: "disabled" });
-      return;
+      return Promise.resolve();
     }
-    const settings = useSettingsStore.getState();
     if (
       settings.piBinaryPaths?.length === 0 ||
       settings.piConfigDirectories?.length === 0
     ) {
+      generation++;
+      inFlightStatus = null;
+      discovery = null;
       sync.publish({
         ...emptySetup,
         status: "not-installed",
@@ -74,82 +86,106 @@ export const usePiSetupStore = create<PiSetupState>((set, get) => ({
             ? "Add a Pi installation to continue."
             : "Add a Pi config folder to continue.",
       });
-      return;
+      return Promise.resolve();
     }
-    let token = sync.start();
-    set({ ...emptySetup, status: "checking" });
-    try {
-      const result = await invoke<PiStatus>("check_pi_status", {
-        piConfig: piConfigFromSettings(),
-      });
-      if (!current(request)) return;
-      const saved = useSettingsStore.getState();
-      // Seed detected choices once. An empty saved list means the user removed
-      // every entry, so verification must not silently add it back.
-      const detected = {
-        ...(saved.piBinaryPaths === null && result.binary_path
-          ? {
-              piBinaryPaths: [saved.piBinaryPath || result.binary_path],
-              piBinaryPath: saved.piBinaryPath || result.binary_path,
-            }
-          : {}),
-        ...(saved.piConfigDirectories === null && result.config_directory
-          ? {
-              piConfigDirectories: [
-                saved.piConfigDirectory || result.config_directory,
-              ],
-              piConfigDirectory:
-                saved.piConfigDirectory || result.config_directory,
-            }
-          : {}),
-      };
-      if (Object.keys(detected).length) {
-        useSettingsStore.setState(detected);
-        token = { ...token, scope: piScope() };
-      }
-      if (!current(request)) return;
-      const paths = {
-        binaryPath: result.binary_path,
-        configDirectory: result.config_directory,
-      };
-      if (!result.installed || result.error) {
+    const scope = piScope(settings);
+    if (
+      !force &&
+      inFlightStatus &&
+      inFlightStatus.scope === scope &&
+      inFlightStatus.generation === generation
+    )
+      return inFlightStatus.promise;
+
+    const request = ++generation;
+    const probe = async (): Promise<void> => {
+      let token = sync.start();
+      set({ ...emptySetup, status: "checking" });
+      try {
+        const result = await invoke<PiStatus>("check_pi_status", {
+          piConfig: piConfigFromSettings(),
+        });
+        if (!current(request)) return;
+        const saved = useSettingsStore.getState();
+        // Seed detected choices once. An empty saved list means the user removed
+        // every entry, so verification must not silently add it back.
+        const detected = {
+          ...(saved.piBinaryPaths === null && result.binary_path
+            ? {
+                piBinaryPaths: [saved.piBinaryPath || result.binary_path],
+                piBinaryPath: saved.piBinaryPath || result.binary_path,
+              }
+            : {}),
+          ...(saved.piConfigDirectories === null && result.config_directory
+            ? {
+                piConfigDirectories: [
+                  saved.piConfigDirectory || result.config_directory,
+                ],
+                piConfigDirectory:
+                  saved.piConfigDirectory || result.config_directory,
+              }
+            : {}),
+        };
+        if (Object.keys(detected).length) {
+          // Settings subscribers can recheck synchronously during setState.
+          pending.scope = piScope({ ...saved, ...detected });
+          token = { ...token, scope: pending.scope };
+          useSettingsStore.setState(detected);
+        }
+        if (!current(request)) return;
+        const paths = {
+          binaryPath: result.binary_path,
+          configDirectory: result.config_directory,
+        };
+        if (!result.installed || result.error) {
+          sync.publish(
+            {
+              ...emptySetup,
+              ...paths,
+              status: result.installed ? "error" : "not-installed",
+              error:
+                result.error ??
+                "Install Pi in your terminal, then check again.",
+              version: result.version,
+            },
+            token,
+          );
+          return;
+        }
+        if (
+          sync.publish(
+            {
+              ...paths,
+              status: "ready",
+              error: null,
+              version: result.version,
+            },
+            token,
+          )
+        ) {
+          await get().refreshModels();
+        }
+      } catch (error) {
+        if (!current(request)) return;
+        // A catalog may have arrived from another window while checking.
         sync.publish(
           {
-            ...emptySetup,
-            ...paths,
-            status: result.installed ? "error" : "not-installed",
-            error:
-              result.error ?? "Install Pi in your terminal, then check again.",
-            version: result.version,
+            status: "error",
+            error: error instanceof Error ? error.message : String(error),
           },
           token,
         );
-        return;
       }
-      if (
-        sync.publish(
-          {
-            ...paths,
-            status: "ready",
-            error: null,
-            version: result.version,
-          },
-          token,
-        )
-      ) {
-        await get().refreshModels();
-      }
-    } catch (error) {
-      if (!current(request)) return;
-      // A catalog may have arrived from another window while checking.
-      sync.publish(
-        {
-          status: "error",
-          error: error instanceof Error ? error.message : String(error),
-        },
-        token,
-      );
-    }
+    };
+    const pending = {
+      scope,
+      generation: request,
+      promise: probe().finally(() => {
+        if (inFlightStatus === pending) inFlightStatus = null;
+      }),
+    };
+    inFlightStatus = pending;
+    return pending.promise;
   },
   refreshModels: async () => {
     if (!useSettingsStore.getState().enabledProviders.pi) return;
@@ -203,30 +239,35 @@ export const usePiSetupStore = create<PiSetupState>((set, get) => ({
   },
 }));
 
-function piScope() {
-  const s = useSettingsStore.getState();
+function piScope(settings = useSettingsStore.getState()) {
   return JSON.stringify([
-    s.piBinaryPath,
-    s.piConfigDirectory,
-    s.piBinaryPaths?.length === 0,
-    s.piConfigDirectories?.length === 0,
+    settings.piBinaryPath,
+    settings.piConfigDirectory,
+    settings.piBinaryPaths?.length === 0,
+    settings.piConfigDirectories?.length === 0,
   ]);
 }
 
 const sync = connectProviderSync<PiSetupState>("pi", usePiSetupStore, piScope);
 
-const unsubscribe = useSettingsStore.subscribe((state, previous) => {
-  const pathsChanged =
-    state.piBinaryPath !== previous.piBinaryPath ||
-    state.piConfigDirectory !== previous.piConfigDirectory;
-  if (
-    !pathsChanged &&
-    state.enabledProviders.pi === previous.enabledProviders.pi
-  )
-    return;
-  // Explicit path actions clear the prior model in settings-store. Hydration
-  // from another window already contains its matching model selection; never
-  // erase it or write a blank value back into shared application settings.
-  void usePiSetupStore.getState().checkStatus();
-});
-if (import.meta.hot) import.meta.hot.dispose(unsubscribe);
+if (!getPanelWindowSession()) {
+  const unsubscribe = useSettingsStore.subscribe((state, previous) => {
+    const pathsChanged =
+      state.piBinaryPath !== previous.piBinaryPath ||
+      state.piConfigDirectory !== previous.piConfigDirectory ||
+      (state.piBinaryPaths?.length === 0) !==
+        (previous.piBinaryPaths?.length === 0) ||
+      (state.piConfigDirectories?.length === 0) !==
+        (previous.piConfigDirectories?.length === 0);
+    if (
+      !pathsChanged &&
+      state.enabledProviders.pi === previous.enabledProviders.pi
+    )
+      return;
+    // Explicit path actions clear the prior model in settings-store. Hydration
+    // from another window already contains its matching model selection; never
+    // erase it or write a blank value back into shared application settings.
+    void usePiSetupStore.getState().checkStatus();
+  });
+  if (import.meta.hot) import.meta.hot.dispose(unsubscribe);
+}

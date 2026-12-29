@@ -87,7 +87,7 @@ export function ChatErrorRecovery({
     // A fresh, tool-free request must succeed before dismissing this error.
     await invoke("verify_claude_model", { modelId });
     if (!current()) return;
-    await PROVIDER_SETUP_STORES.claude.getState().checkStatus();
+    await PROVIDER_SETUP_STORES.claude.getState().checkStatus({ force: true });
     const status = PROVIDER_SETUP_STORES.claude.getState();
     if (status.status !== "ready" || status.modelsStatus !== "ready") {
       throw new Error(
@@ -100,7 +100,7 @@ export function ChatErrorRecovery({
   };
   const refresh = async () => {
     if (source === "models") await setup.getState().refreshModels();
-    else await setup.getState().checkStatus();
+    else await setup.getState().checkStatus({ force: true });
     const status = setup.getState();
     const modelsError = "modelsError" in status ? status.modelsError : null;
     if (status.status === "ready" && !(status.error || modelsError)) clear();
@@ -112,7 +112,7 @@ export function ChatErrorRecovery({
     // provider session is attached again only on an explicit Continue or Send.
     await invoke(`dispose_${provider}_session`, { tabId });
     if (!current()) return;
-    await setup.getState().checkStatus();
+    await setup.getState().checkStatus({ force: true });
     if (!current()) return;
     const status = setup.getState();
     if (

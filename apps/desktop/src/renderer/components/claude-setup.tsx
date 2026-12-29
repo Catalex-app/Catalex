@@ -335,7 +335,7 @@ export function ClaudeSetup({
         title="Claude CLI check failed"
         description={error || "We couldn’t check Claude. Please try again."}
       >
-        <Button size="sm" onClick={checkStatus}>
+        <Button size="sm" onClick={() => void checkStatus({ force: true })}>
           <RefreshCwIcon className="size-4" />
           Recheck
         </Button>
@@ -376,7 +376,9 @@ export function ClaudeSetup({
             variant="outline"
             size="sm"
             className="gap-2"
-            onClick={hasInstallSteps ? install : checkStatus}
+            onClick={() =>
+              void (hasInstallSteps ? install() : checkStatus({ force: true }))
+            }
           >
             <RefreshCwIcon className="size-3.5" />
             {hasInstallSteps ? "Retry Installation" : "Retry"}
@@ -427,7 +429,7 @@ export function ClaudeSetup({
           size="sm"
           variant="ghost"
           className="w-full gap-2 text-muted-foreground"
-          onClick={checkStatus}
+          onClick={() => void checkStatus({ force: true })}
         >
           <RefreshCwIcon className="size-3.5" />
           I've installed Git
@@ -460,7 +462,7 @@ export function ClaudeSetup({
           size="sm"
           variant="ghost"
           className="min-w-0"
-          onClick={checkStatus}
+          onClick={() => void checkStatus({ force: true })}
         >
           <RefreshCwIcon className="size-4" />
           Recheck
@@ -483,7 +485,11 @@ export function ClaudeSetup({
           <LogInIcon className="size-4" />
           Sign in
         </Button>
-        <Button size="sm" variant="ghost" onClick={checkStatus}>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => void checkStatus({ force: true })}
+        >
           <RefreshCwIcon className="size-4" />
           Recheck
         </Button>

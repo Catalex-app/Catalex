@@ -24,6 +24,152 @@ beforeEach(() => {
 afterEach(() => useSettingsStore.getState().setProviderEnabled("pi", false));
 
 describe("Pi setup", () => {
+  it("shares the initial probe with synchronous settings subscribers through discovery", async ({
+    onTestFinished,
+  }) => {
+    let finish!: (models: unknown[]) => void;
+    vi.mocked(invoke)
+      .mockClear()
+      .mockResolvedValueOnce({
+        installed: true,
+        binary_path: "/auto/pi",
+        config_directory: "/auto/config",
+      })
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+    const { checkStatus } = usePiSetupStore.getState();
+    let subscriberCheck: Promise<void> | undefined;
+    onTestFinished(
+      useSettingsStore.subscribe((state, previous) => {
+        if (state.piBinaryPath !== previous.piBinaryPath)
+          subscriberCheck = checkStatus();
+      }),
+    );
+    useSettingsStore.getState().setProviderEnabled("pi", true);
+    const first = checkStatus();
+    const settled = vi.fn();
+    void first.then(settled);
+    expect(checkStatus()).toBe(first);
+    await vi.waitFor(() => expect(subscriberCheck).toBeDefined());
+    expect(subscriberCheck).toBe(first);
+    await vi.waitFor(() =>
+      expect(usePiSetupStore.getState().modelsStatus).toBe("loading"),
+    );
+    expect(settled).not.toHaveBeenCalled();
+    expect(useSettingsStore.getState()).toMatchObject({
+      piBinaryPaths: ["/auto/pi"],
+      piConfigDirectories: ["/auto/config"],
+    });
+    expect(checkStatus()).toBe(first);
+    finish([{ id: "model", provider: "test" }]);
+    await first;
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      [
+        "check_pi_status",
+        { piConfig: { binaryPath: "", configDirectory: "" } },
+      ],
+      [
+        "list_pi_models",
+        {
+          piConfig: { binaryPath: "/auto/pi", configDirectory: "/auto/config" },
+        },
+      ],
+    ]);
+    expect(usePiSetupStore.getState().modelsStatus).toBe("ready");
+  });
+
+  it("automatically rechecks a binary changed synchronously during detection", async ({
+    onTestFinished,
+  }) => {
+    const detected = {
+      installed: true,
+      binary_path: "/auto/pi",
+      config_directory: "/auto/config",
+    };
+    const replacement = {
+      piConfig: { binaryPath: "/other/pi", configDirectory: "/auto/config" },
+    };
+    const models = [{ id: "other", provider: "test" }];
+    vi.mocked(invoke)
+      .mockClear()
+      .mockResolvedValueOnce(detected)
+      .mockResolvedValueOnce({ ...detected, binary_path: "/other/pi" })
+      .mockResolvedValueOnce(models);
+    onTestFinished(
+      useSettingsStore.subscribe((state, previous) => {
+        if (previous.piBinaryPath === "" && state.piBinaryPath === "/auto/pi")
+          useSettingsStore.getState().setPiBinaryPath("/other/pi");
+      }),
+    );
+
+    useSettingsStore.getState().setProviderEnabled("pi", true);
+    await vi.waitFor(() =>
+      expect(usePiSetupStore.getState()).toMatchObject({
+        status: "ready",
+        binaryPath: "/other/pi",
+        modelsStatus: "ready",
+        models,
+      }),
+    );
+    expect(vi.mocked(invoke).mock.calls).toEqual([
+      [
+        "check_pi_status",
+        { piConfig: { binaryPath: "", configDirectory: "" } },
+      ],
+      ["check_pi_status", replacement],
+      ["list_pi_models", replacement],
+    ]);
+  });
+
+  it.each([
+    "binary",
+    "config",
+    "force",
+    "re-enable",
+  ])("supersedes an in-flight Pi check on %s", async (change) => {
+    const settings = useSettingsStore.getState();
+    vi.mocked(invoke)
+      .mockClear()
+      .mockResolvedValueOnce({ installed: true, version: "obsolete" });
+    settings.setProviderEnabled("pi", true);
+    const { checkStatus } = usePiSetupStore.getState();
+    const old = checkStatus();
+    if (change === "binary") settings.setPiBinaryPath("/new/pi");
+    if (change === "config") settings.setPiConfigDirectory("/new/config");
+    if (change === "re-enable") {
+      settings.setProviderEnabled("pi", false);
+      settings.setProviderEnabled("pi", true);
+    }
+    const fresh = checkStatus({ force: change === "force" });
+    expect(fresh).not.toBe(old);
+    await Promise.all([old, fresh]);
+    expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
+      "check_pi_status",
+      "check_pi_status",
+      "list_pi_models",
+    ]);
+    expect(usePiSetupStore.getState().version).toBe("1.2.0");
+  });
+
+  it("invalidates a pending probe after removing the last config folder", async () => {
+    const settings = useSettingsStore.getState();
+    settings.setPiConfigDirectory("/config");
+    vi.mocked(invoke).mockClear();
+    settings.setProviderEnabled("pi", true);
+    const old = usePiSetupStore.getState().checkStatus();
+    settings.removePiConfigDirectory("/config");
+    await old;
+    expect(usePiSetupStore.getState()).toMatchObject({
+      status: "not-installed",
+      error: "Add a Pi config folder to continue.",
+      models: [],
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
   it("preserves a model hydrated with its configuration instead of writing a blank default back", async () => {
     useSettingsStore.getState().setProviderEnabled("pi", true);
     await vi.waitFor(() =>

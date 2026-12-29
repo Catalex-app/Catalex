@@ -163,11 +163,12 @@ export const useCliUpdatesStore = create<UpdatesStore>((_set, get) => ({
     publish(provider, { updating: true, updateError: null });
     try {
       await invoke("update_cli_provider", { provider, binaryPath });
-      await setup.getState().checkStatus();
       if (provider === "codex") {
         await PROVIDER_SETUP_STORES.codex
           .getState()
-          .refreshModels({ force: true });
+          .checkStatus({ force: true, forceModelRefresh: true });
+      } else {
+        await setup.getState().checkStatus({ force: true });
       }
       await get().checkUpdates({ force: false });
       const nextVersion = setup.getState().version?.trim() ?? null;

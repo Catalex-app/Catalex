@@ -1339,7 +1339,7 @@ export function SettingsWindow() {
     if (!cli) return;
     setCheckingCli(cli);
     try {
-      await setup.checkStatus();
+      await setup.checkStatus({ force: true });
       await useCliUpdatesStore.getState().checkUpdates({ force: true });
     } finally {
       setCheckingCli(null);

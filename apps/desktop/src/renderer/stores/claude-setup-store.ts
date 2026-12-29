@@ -1,4 +1,7 @@
-import { createPanelStore } from "@/lib/panel-window-runtime";
+import {
+  createPanelStore,
+  getPanelWindowSession,
+} from "@/lib/panel-window-runtime";
 import { connectProviderSync } from "./provider-sync";
 import { useSettingsStore } from "./settings-store";
 import { invoke } from "@/lib/desktop/core";
@@ -53,7 +56,7 @@ interface ClaudeSetupState {
   loginSteps: StepInfo[];
 
   // Actions
-  checkStatus: () => Promise<void>;
+  checkStatus: (options?: { force?: boolean }) => Promise<void>;
   refreshModels: () => Promise<void>;
   install: () => Promise<void>;
   login: () => Promise<void>;
@@ -112,15 +115,20 @@ function advanceSteps(
 
 // ─── Store ───
 
+let statusGeneration = 0;
+let inFlightStatus: { generation: number; promise: Promise<void> } | null =
+  null;
+let modelDiscoveryGeneration = 0;
 let modelDiscoveryRequest: Promise<ClaudeModelInfo[]> | null = null;
 
 function discoverModels(): Promise<ClaudeModelInfo[]> {
   if (!modelDiscoveryRequest) {
-    modelDiscoveryRequest = invoke<ClaudeModelInfo[]>(
-      "list_claude_models",
-    ).finally(() => {
-      modelDiscoveryRequest = null;
-    });
+    const pending = invoke<ClaudeModelInfo[]>("list_claude_models").finally(
+      () => {
+        if (modelDiscoveryRequest === pending) modelDiscoveryRequest = null;
+      },
+    );
+    modelDiscoveryRequest = pending;
   }
   return modelDiscoveryRequest;
 }
@@ -147,75 +155,106 @@ export const useClaudeSetupStore = create<ClaudeSetupState>((set, get) => ({
 
   loginSteps: [],
 
-  checkStatus: async () => {
+  checkStatus: ({ force = false } = {}) => {
     if (!useSettingsStore.getState().enabledProviders.claude) {
+      statusGeneration++;
+      inFlightStatus = null;
+      modelDiscoveryGeneration++;
       modelDiscoveryRequest = null;
       sync.publish({ ...emptySetup, status: "disabled" });
-      return;
+      return Promise.resolve();
     }
-    const token = sync.start();
-    set({ status: "checking", error: null });
-    try {
-      const result = await invoke<ClaudeStatus>("check_claude_status");
+    if (
+      !force &&
+      inFlightStatus &&
+      inFlightStatus.generation === statusGeneration
+    )
+      return inFlightStatus.promise;
 
-      if (!useSettingsStore.getState().enabledProviders.claude) return;
-      // On Windows, Git for Windows is required before anything else
-      if (result.missing_git) {
-        sync.publish({ ...emptySetup, status: "missing-git" }, token);
-        return;
-      }
+    const request = ++statusGeneration;
+    const probe = async (): Promise<void> => {
+      const token = sync.start();
+      set({ status: "checking", error: null });
+      try {
+        const result = await invoke<ClaudeStatus>("check_claude_status");
 
-      if (!result.installed) {
-        sync.publish({ ...emptySetup, status: "not-installed" }, token);
-        return;
-      }
+        if (
+          request !== statusGeneration ||
+          !useSettingsStore.getState().enabledProviders.claude
+        )
+          return;
+        // On Windows, Git for Windows is required before anything else
+        if (result.missing_git) {
+          sync.publish({ ...emptySetup, status: "missing-git" }, token);
+          return;
+        }
 
-      if (!result.authenticated) {
+        if (!result.installed) {
+          sync.publish({ ...emptySetup, status: "not-installed" }, token);
+          return;
+        }
+
+        if (!result.authenticated) {
+          sync.publish(
+            {
+              ...emptySetup,
+              status: "not-authenticated",
+              version: result.version,
+              binaryPath: result.binary_path ?? null,
+            },
+            token,
+          );
+          return;
+        }
+
+        if (
+          sync.publish(
+            {
+              error: null,
+              status: "ready",
+              version: result.version,
+              binaryPath: result.binary_path ?? null,
+              accountEmail: result.account_email,
+            },
+            token,
+          )
+        ) {
+          await get().refreshModels();
+        }
+      } catch (err: any) {
+        if (
+          request !== statusGeneration ||
+          !useSettingsStore.getState().enabledProviders.claude
+        )
+          return;
         sync.publish(
           {
             ...emptySetup,
-            status: "not-authenticated",
-            version: result.version,
-            binaryPath: result.binary_path ?? null,
+            status: "error",
+            error: err?.message || String(err),
           },
           token,
         );
-        return;
       }
-
-      if (
-        sync.publish(
-          {
-            error: null,
-            status: "ready",
-            version: result.version,
-            binaryPath: result.binary_path ?? null,
-            accountEmail: result.account_email,
-          },
-          token,
-        )
-      ) {
-        await get().refreshModels();
-      }
-    } catch (err: any) {
-      if (!useSettingsStore.getState().enabledProviders.claude) return;
-      sync.publish(
-        {
-          ...emptySetup,
-          status: "error",
-          error: err?.message || String(err),
-        },
-        token,
-      );
-    }
+    };
+    const pending = {
+      generation: request,
+      promise: probe().finally(() => {
+        if (inFlightStatus === pending) inFlightStatus = null;
+      }),
+    };
+    inFlightStatus = pending;
+    return pending.promise;
   },
 
   refreshModels: async () => {
     if (!useSettingsStore.getState().enabledProviders.claude) {
+      modelDiscoveryGeneration++;
       modelDiscoveryRequest = null;
       sync.publish({ ...emptySetup, status: "disabled" });
       return;
     }
+    const request = ++modelDiscoveryGeneration;
     const token = sync.start();
     set({ modelsStatus: "loading", modelsError: null });
     try {
@@ -224,14 +263,22 @@ export const useClaudeSetupStore = create<ClaudeSetupState>((set, get) => ({
           Boolean(model.value?.trim()),
         ),
       );
-      if (!useSettingsStore.getState().enabledProviders.claude) return;
+      if (
+        request !== modelDiscoveryGeneration ||
+        !useSettingsStore.getState().enabledProviders.claude
+      )
+        return;
       if (!models.length)
         throw new Error(
           "Claude returned no available models. Update Claude Code and retry.",
         );
       sync.publish({ models, modelsStatus: "ready", modelsError: null }, token);
     } catch (error) {
-      if (!useSettingsStore.getState().enabledProviders.claude) return;
+      if (
+        request !== modelDiscoveryGeneration ||
+        !useSettingsStore.getState().enabledProviders.claude
+      )
+        return;
       sync.publish(
         {
           models: [],
@@ -363,7 +410,7 @@ export const useClaudeSetupStore = create<ClaudeSetupState>((set, get) => ({
               status: "complete" as const,
             })),
           }));
-          get().checkStatus();
+          void get().checkStatus({ force: true });
         }, 500);
       }, 800);
     } else {
@@ -386,7 +433,7 @@ export const useClaudeSetupStore = create<ClaudeSetupState>((set, get) => ({
             status: "complete" as const,
           })),
         }));
-        get().checkStatus();
+        void get().checkStatus({ force: true });
       }, 500);
     } else {
       const store = get();
@@ -403,12 +450,14 @@ const sync = connectProviderSync<ClaudeSetupState>(
   useClaudeSetupStore,
 );
 
-const unsubscribeProviderSetting = useSettingsStore.subscribe(
-  (state, previous) => {
-    if (state.enabledProviders.claude === previous.enabledProviders.claude)
-      return;
-    void useClaudeSetupStore.getState().checkStatus();
-  },
-);
+if (!getPanelWindowSession()) {
+  const unsubscribeProviderSetting = useSettingsStore.subscribe(
+    (state, previous) => {
+      if (state.enabledProviders.claude === previous.enabledProviders.claude)
+        return;
+      void useClaudeSetupStore.getState().checkStatus();
+    },
+  );
 
-if (import.meta.hot) import.meta.hot.dispose(unsubscribeProviderSetting);
+  if (import.meta.hot) import.meta.hot.dispose(unsubscribeProviderSetting);
+}

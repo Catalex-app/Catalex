@@ -156,7 +156,7 @@ export function CodexSetup({
           size="sm"
           variant="ghost"
           className="min-w-0"
-          onClick={checkStatus}
+          onClick={() => void checkStatus({ force: true })}
         >
           <RefreshCwIcon className="size-4" />
           Recheck
@@ -177,7 +177,11 @@ export function CodexSetup({
           <LogInIcon className="size-4" />
           Sign in
         </Button>
-        <Button size="sm" variant="ghost" onClick={checkStatus}>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => void checkStatus({ force: true })}
+        >
           <RefreshCwIcon className="size-4" />
           Recheck
         </Button>
@@ -192,7 +196,7 @@ export function CodexSetup({
         title="Codex CLI check failed"
         description={error || "We couldn’t check Codex. Please try again."}
       >
-        <Button size="sm" onClick={checkStatus}>
+        <Button size="sm" onClick={() => void checkStatus({ force: true })}>
           <RefreshCwIcon className="size-4" />
           Recheck
         </Button>
@@ -231,7 +235,11 @@ export function CodexSetup({
             )}
             {isLoggingIn ? "Signing In…" : "Sign In"}
           </Button>
-          <Button size="sm" variant="ghost" onClick={checkStatus}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => void checkStatus({ force: true })}
+          >
             <RefreshCwIcon className="size-4" />
             Refresh
           </Button>
@@ -251,7 +259,11 @@ export function CodexSetup({
           {accountLabel ?? "Logged in"} {version ? `• ${version}` : ""}
         </div>
       </div>
-      <Button size="sm" variant="ghost" onClick={checkStatus}>
+      <Button
+        size="sm"
+        variant="ghost"
+        onClick={() => void checkStatus({ force: true })}
+      >
         <RefreshCwIcon className="size-4" />
         Refresh
       </Button>
