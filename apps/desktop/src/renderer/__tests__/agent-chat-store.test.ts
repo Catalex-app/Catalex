@@ -1,14 +1,195 @@
 import { invoke } from "@/lib/desktop/core";
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import {
   offsetToLineCol,
   lastCommunicationProvider,
   lastCommunicationDetails,
   useAgentChatStore,
+  type AgentActivity,
   type AgentStreamMessage,
+  type ContentBlock,
 } from "@/stores/agent-chat-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { useDocumentStore } from "@/stores/document-store";
+
+describe("streaming activities", () => {
+  const input = Object.freeze({ path: "draft" });
+  const answer: AgentStreamMessage = {
+    type: "user",
+    subtype: "question_answer",
+    message: { content: [{ type: "text", text: "Yes" }] },
+  };
+
+  beforeEach(() => {
+    const original = useAgentChatStore.getState();
+    const messages: AgentStreamMessage[] = [
+      {
+        type: "user",
+        message: { content: [{ type: "text", text: "Review" }] },
+      },
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "text", id: "reply", text: "Draft" },
+            {
+              type: "thinking",
+              id: "plan",
+              thinking: "Read",
+              signature: "sig",
+            },
+            { type: "tool_use", id: "tool", name: "Read", input },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [
+            { type: "tool_result", tool_use_id: "other", content: "OK" },
+            { type: "tool_result", tool_use_id: "tool", content: "Pending" },
+          ],
+        },
+      },
+    ];
+    const tab = { ...original.tabs[0], messages, lastActivityAt: 1 };
+    useAgentChatStore.setState({ tabs: [tab], activeTabId: tab.id, messages });
+    return () => useAgentChatStore.setState(original, true);
+  });
+
+  function checkUpdate(
+    activity: AgentActivity,
+    messageIndex: number,
+    blockIndex: number,
+    expected: Partial<ContentBlock>,
+  ) {
+    const { activeTabId, messages, _applyActivity } =
+      useAgentChatStore.getState();
+    for (const item of Object.freeze(messages)) {
+      for (const block of Object.freeze(item.message!.content!))
+        Object.freeze(block);
+      Object.freeze(item.message);
+      Object.freeze(item);
+    }
+    _applyActivity(activeTabId, activity);
+    const next = useAgentChatStore.getState().tabs[0].messages;
+    expect(next).not.toBe(messages);
+    expect(next).toHaveLength(messages.length);
+    for (const [i, item] of messages.entries()) {
+      if (i !== messageIndex) expect(next[i]).toBe(item);
+    }
+    const previous = messages[messageIndex];
+    const updated = next[messageIndex];
+    expect(updated).not.toBe(previous);
+    expect(updated.message).not.toBe(previous.message);
+    const content = updated.message!.content!;
+    const oldContent = previous.message!.content!;
+    expect(content).not.toBe(oldContent);
+    const appended = blockIndex === oldContent.length;
+    expect(content).toHaveLength(oldContent.length + (appended ? 1 : 0));
+    for (const [i, block] of oldContent.entries()) {
+      if (i !== blockIndex) expect(content[i]).toBe(block);
+    }
+    expect(content[blockIndex]).not.toBe(oldContent[blockIndex]);
+    expect(content[blockIndex]).toEqual({
+      ...oldContent[blockIndex],
+      ...expected,
+    });
+  }
+
+  it("copies only the changed block and its parents for deltas and replacements", () => {
+    checkUpdate({ kind: "text_delta", id: "reply", text: "ing" }, 1, 0, {
+      text: "Drafting",
+    });
+    checkUpdate({ kind: "text_replace", id: "reply", text: "" }, 1, 0, {
+      text: "",
+    });
+    checkUpdate({ kind: "thinking_delta", id: "plan", text: "ing" }, 1, 1, {
+      thinking: "Reading",
+    });
+    checkUpdate({ kind: "thinking_replace", id: "plan", text: "Done" }, 1, 1, {
+      thinking: "Done",
+    });
+  });
+
+  it("shares earlier blocks when extending the latest reply", () => {
+    checkUpdate({ kind: "thinking_delta", id: "next", text: "Check" }, 1, 3, {
+      type: "thinking",
+      id: "next",
+      thinking: "Check",
+      signature: "next",
+    });
+    checkUpdate({ kind: "tool_started", id: "other-tool" }, 1, 4, {
+      type: "tool_use",
+      id: "other-tool",
+      name: "Tool",
+      input: {},
+    });
+  });
+
+  it("updates the original tool and result on both sides of an answer", () => {
+    checkUpdate({ kind: "tool_started", id: "tool", name: "Open" }, 1, 2, {
+      name: "Open",
+    });
+    checkUpdate(
+      { kind: "tool_completed", id: "tool", content: "Failed", isError: true },
+      2,
+      1,
+      { content: "Failed", is_error: true },
+    );
+    const chat = useAgentChatStore.getState();
+    chat._appendMessage(chat.activeTabId, answer);
+    chat._applyActivity(chat.activeTabId, {
+      kind: "text_delta",
+      id: "new",
+      text: "Continuing",
+    });
+    expect(useAgentChatStore.getState().messages[4].message?.content).toEqual([
+      { type: "text", id: "new", text: "Continuing" },
+    ]);
+    checkUpdate(
+      { kind: "tool_started", id: "tool", name: "", input: null },
+      1,
+      2,
+      { input: null },
+    );
+    checkUpdate(
+      { kind: "tool_completed", id: "tool", content: "OK", isError: false },
+      2,
+      1,
+      { content: "OK", is_error: false },
+    );
+  });
+
+  it("keeps the same state and stays silent for unchanged activities", () => {
+    const { activeTabId, _appendMessage, _applyActivity } =
+      useAgentChatStore.getState();
+    _appendMessage(activeTabId, answer);
+    const before = useAgentChatStore.getState();
+    const listener = vi.fn();
+    const unsubscribe = useAgentChatStore.subscribe(listener);
+    try {
+      const activities: AgentActivity[] = [
+        { kind: "text_delta", id: "reply", text: "" },
+        { kind: "thinking_delta", id: "plan" },
+        { kind: "text_replace", id: "reply", text: "Draft" },
+        { kind: "thinking_replace", id: "plan", text: "Read" },
+        { kind: "tool_started", id: "tool", name: "Read", input },
+        { kind: "tool_started", id: "tool", name: "" },
+        { kind: "tool_completed", id: "tool", content: "Pending" },
+        { kind: "text_delta", id: "new", text: "" },
+        { kind: "thinking_replace", id: "new", text: "" },
+      ];
+      for (const activity of activities) _applyActivity(activeTabId, activity);
+      const after = useAgentChatStore.getState();
+      expect(after.tabs[0].messages).toBe(before.tabs[0].messages);
+      expect(after).toBe(before);
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+});
 
 describe("lastCommunicationProvider", () => {
   it("follows conversation messages rather than the selected provider", () => {

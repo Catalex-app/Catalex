@@ -4,7 +4,10 @@ import { usePausedReviewStore } from "@/stores/paused-review-store";
 import { saveProjectInlineComments } from "@/components/workspace/editor/inline-comment-storage";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@/lib/desktop/core";
-import { useAgentChatStore } from "@/stores/agent-chat-store";
+import {
+  type AgentStreamMessage,
+  useAgentChatStore,
+} from "@/stores/agent-chat-store";
 import { useDocumentStore } from "@/stores/document-store";
 import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 import { useProposedChangesStore } from "@/stores/proposed-changes-store";
@@ -72,6 +75,65 @@ function runningTabs() {
 }
 
 describe("project chat lifecycle", () => {
+  it("checkpoints only the changed suffix of an unpaged streaming chat", async () => {
+    const chat = useAgentChatStore.getState();
+    const messages = Array.from(
+      { length: 350 },
+      (_, i): AgentStreamMessage => ({
+        type: i % 2 ? "assistant" : "user",
+        message: { content: [{ type: "text", id: String(i), text: "Draft" }] },
+      }),
+    );
+    const tab = {
+      ...chat.tabs[0],
+      id: "long-chat",
+      messages,
+      isStreaming: true,
+    };
+    useAgentChatStore.setState({ tabs: [tab], activeTabId: tab.id, messages });
+    await saveProjectChats();
+    const initial = checkpoints.get("/one") as { tabs: typeof chat.tabs };
+    expect(initial.tabs[0]).not.toHaveProperty("checkpointPatch");
+    expect(initial.tabs[0].messages).toEqual(messages);
+
+    chat._applyActivity(tab.id, { kind: "text_delta", id: "349", text: "ing" });
+    chat._applyActivity(tab.id, {
+      kind: "thinking_delta",
+      id: "plan",
+      text: "Read",
+    });
+    chat._applyActivity(tab.id, {
+      kind: "tool_started",
+      id: "read",
+      name: "Read",
+    });
+    chat._applyActivity(tab.id, {
+      kind: "tool_completed",
+      id: "read",
+      content: "Done",
+    });
+    await saveProjectChats();
+
+    const current = useAgentChatStore.getState().messages;
+    expect(messages[349].message?.content).toHaveLength(1);
+    expect(current[349].message?.content).toMatchObject([
+      { type: "text", text: "Drafting" },
+      { type: "thinking", thinking: "Read", signature: "plan" },
+      { type: "tool_use", name: "Read" },
+    ]);
+    expect(current[350].message?.content).toMatchObject([
+      { type: "tool_result", tool_use_id: "read", content: "Done" },
+    ]);
+    expect(checkpoints.get("/one")).toMatchObject({
+      tabs: [
+        {
+          checkpointPatch: { start: 300, total: 351 },
+          messages: current.slice(300),
+        },
+      ],
+    });
+  });
+
   it("flushes reviewer workflow and source files without saving the author's retained chat state", async () => {
     runningTabs();
     useDocumentStore.setState({ projectRole: "reviewer" });

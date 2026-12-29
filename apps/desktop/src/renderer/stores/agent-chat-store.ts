@@ -1135,21 +1135,40 @@ function applyActivityToMessages(
   activity: AgentActivity,
   provider: ChatProvider,
 ): AgentStreamMessage[] {
-  const next = messages.map((message) => ({
-    ...message,
-    message: message.message
-      ? {
-          ...message.message,
-          content: message.message.content?.map((block) => ({ ...block })),
-        }
-      : undefined,
-  }));
+  if (
+    (activity.kind === "text_delta" || activity.kind === "thinking_delta") &&
+    !activity.text
+  )
+    return messages;
+
+  // Checkpoints use message identity to skip the unchanged prefix.
+  function withBlock(
+    messageIndex: number,
+    blockIndex: number,
+    block: ContentBlock,
+  ): AgentStreamMessage[] {
+    if (messageIndex < 0) {
+      const type = block.type === "tool_result" ? "user" : "assistant";
+      return [...messages, { type, provider, message: { content: [block] } }];
+    }
+    const message = messages[messageIndex];
+    const content = message.message?.content?.slice() ?? [];
+    if (blockIndex < 0) content.push(block);
+    else content[blockIndex] = block;
+    const next = messages.slice();
+    next[messageIndex] = {
+      ...message,
+      message: { ...message.message, content },
+    };
+    return next;
+  }
+
   let turnStart = -1;
   let replyStart = -1;
-  for (let index = next.length - 1; index >= 0; index -= 1) {
-    if (isVisibleUserMessage(next[index])) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (isVisibleUserMessage(messages[index])) {
       if (replyStart < 0) replyStart = index;
-      if (next[index].subtype !== "question_answer") {
+      if (messages[index].subtype !== "question_answer") {
         turnStart = index;
         break;
       }
@@ -1157,125 +1176,106 @@ function applyActivityToMessages(
   }
 
   if (activity.kind === "tool_completed") {
-    for (
-      let messageIndex = next.length - 1;
-      messageIndex > turnStart;
-      messageIndex -= 1
-    ) {
-      const content = next[messageIndex].message?.content;
-      const existing = content?.find(
+    for (let index = messages.length - 1; index > turnStart; index -= 1) {
+      const content = messages[index].message?.content;
+      if (!content) continue;
+      const blockIndex = content.findIndex(
         (block) =>
           block.type === "tool_result" && block.tool_use_id === activity.id,
       );
-      if (existing) {
-        existing.content = activity.content;
-        existing.is_error = activity.isError;
-        return next;
-      }
+      if (blockIndex < 0) continue;
+      const existing = content[blockIndex];
+      if (
+        existing.content === activity.content &&
+        existing.is_error === activity.isError
+      )
+        return messages;
+      return withBlock(index, blockIndex, {
+        ...existing,
+        content: activity.content,
+        is_error: activity.isError,
+      });
     }
-
-    next.push({
-      type: "user",
-      provider,
-      message: {
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: activity.id,
-            content: activity.content,
-            is_error: activity.isError,
-          },
-        ],
-      },
+    return withBlock(-1, -1, {
+      type: "tool_result",
+      tool_use_id: activity.id,
+      content: activity.content,
+      is_error: activity.isError,
     });
-    return next;
   }
 
   // Answers split visible replies, not provider turns. Late updates still belong
   // to their original block; new output must appear after the user's answer.
   let assistantIndex = -1;
-  for (let index = next.length - 1; index > turnStart; index -= 1) {
-    const message = next[index];
-    if (
-      message.type === "assistant" &&
-      message.message?.content?.some((block) => block.id === activity.id)
-    ) {
+  for (let index = messages.length - 1; index > turnStart; index -= 1) {
+    const message = messages[index];
+    if (message.type !== "assistant") continue;
+    if (message.message?.content?.some((block) => block.id === activity.id)) {
       assistantIndex = index;
       break;
     }
-  }
-  if (assistantIndex < 0) {
-    for (let index = next.length - 1; index > replyStart; index -= 1) {
-      if (next[index].type === "assistant") {
-        assistantIndex = index;
-        break;
-      }
-    }
-  }
-  if (assistantIndex < 0) {
-    next.push({ type: "assistant", provider, message: { content: [] } });
-    assistantIndex = next.length - 1;
+    if (assistantIndex < 0 && index > replyStart) assistantIndex = index;
   }
 
-  const content = next[assistantIndex].message?.content ?? [];
-  next[assistantIndex].message = {
-    ...next[assistantIndex].message,
-    content,
-  };
-
+  const content = messages[assistantIndex]?.message?.content ?? [];
   if (activity.kind === "tool_started") {
-    const existing = content.find(
+    const blockIndex = content.findIndex(
       (block) => block.type === "tool_use" && block.id === activity.id,
     );
+    const existing = content[blockIndex];
     if (existing) {
-      if (activity.name) existing.name = activity.name;
-      if (activity.input !== undefined) existing.input = activity.input;
-    } else {
-      content.push({
-        type: "tool_use",
-        id: activity.id,
-        name: activity.name ?? "Tool",
-        input: activity.input ?? {},
+      const name = activity.name || existing.name;
+      const input =
+        activity.input !== undefined ? activity.input : existing.input;
+      if (name === existing.name && input === existing.input) return messages;
+      return withBlock(assistantIndex, blockIndex, {
+        ...existing,
+        name,
+        input,
       });
     }
-    return next;
+    return withBlock(assistantIndex, blockIndex, {
+      type: "tool_use",
+      id: activity.id,
+      name: activity.name ?? "Tool",
+      input: activity.input ?? {},
+    });
   }
 
   const blockType =
     activity.kind === "thinking_delta" || activity.kind === "thinking_replace"
       ? "thinking"
       : "text";
-  const existing = content.find(
+  const blockIndex = content.findIndex(
     (block) => block.type === blockType && block.id === activity.id,
   );
-  const nextText = activity.text ?? "";
-  const shouldReplace =
-    activity.kind === "text_replace" || activity.kind === "thinking_replace";
-
+  const existing = content[blockIndex];
+  const text = activity.text ?? "";
   if (existing) {
-    if (blockType === "thinking") {
-      existing.thinking = shouldReplace
-        ? nextText
-        : `${existing.thinking ?? ""}${nextText}`;
-    } else {
-      existing.text = shouldReplace
-        ? nextText
-        : `${existing.text ?? ""}${nextText}`;
-    }
-  } else if (nextText) {
-    content.push(
-      blockType === "thinking"
-        ? {
-            type: "thinking",
-            id: activity.id,
-            thinking: nextText,
-            signature: activity.id,
-          }
-        : { type: "text", id: activity.id, text: nextText },
-    );
+    const replace =
+      activity.kind === "text_replace" || activity.kind === "thinking_replace";
+    const previous = existing[blockType];
+    const nextText = replace ? text : (previous ?? "") + text;
+    if (nextText === previous) return messages;
+    return withBlock(assistantIndex, blockIndex, {
+      ...existing,
+      [blockType]: nextText,
+    });
   }
 
-  return next;
+  if (!text) return messages;
+  return withBlock(
+    assistantIndex,
+    blockIndex,
+    blockType === "thinking"
+      ? {
+          type: "thinking",
+          id: activity.id,
+          thinking: text,
+          signature: activity.id,
+        }
+      : { type: "text", id: activity.id, text },
+  );
 }
 
 const modelSelectionKeys = [
@@ -4054,22 +4054,22 @@ const createAgentChatState: StateCreator<AgentChatState> = (set, get) => ({
   },
 
   _applyActivity: (tabId: string, activity: AgentActivity) => {
-    set((state) => {
-      const tab = state.tabs.find((item) => item.id === tabId);
-      if (!tab) return {};
+    const state = get();
+    const tab = state.tabs.find((item) => item.id === tabId);
+    if (!tab) return;
 
-      const messages = applyActivityToMessages(
-        tab.messages,
-        activity,
-        tab.provider,
-      );
-      return applyTabUpdate(state, tabId, {
+    const messages = applyActivityToMessages(
+      tab.messages,
+      activity,
+      tab.provider,
+    );
+    if (messages === tab.messages) return;
+    set(
+      applyTabUpdate(state, tabId, {
         messages,
-        ...(messages !== tab.messages
-          ? { lastActivityAt: Math.floor(Date.now() / 1000) }
-          : {}),
-      });
-    });
+        lastActivityAt: Math.floor(Date.now() / 1000),
+      }),
+    );
   },
 
   _setSessionId: (tabId: string, id: string) => {
