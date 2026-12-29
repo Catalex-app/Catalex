@@ -24,7 +24,13 @@ pub struct SourceMap {
     pub boxes: Vec<SourceBox>,
 }
 
+#[cfg(test)]
 pub fn parse_source_map(data: &str) -> SourceMap {
+    parse_source_map_reader(std::io::Cursor::new(data.as_bytes()))
+        .expect("in-memory UTF-8 slice is infallible")
+}
+
+pub fn parse_source_map_reader<R: std::io::BufRead>(mut reader: R) -> std::io::Result<SourceMap> {
     let mut map = SourceMap::default();
     let mut magnification = 1000.0;
     let mut unit = 1.0;
@@ -37,7 +43,13 @@ pub fn parse_source_map(data: &str) -> SourceMap {
     // accidentally pop a valid parent. Vertical boxes isolate their children.
     let mut stack: Vec<Option<usize>> = Vec::new();
     let mut forms = Vec::new();
-    for record in data.lines().map(str::trim) {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let record = line.trim();
         if let Some(input) = record.strip_prefix("Input:") {
             if let Some((tag, file)) = input.split_once(':') {
                 if let Ok(tag) = tag.parse() {
@@ -61,6 +73,13 @@ pub fn parse_source_map(data: &str) -> SourceMap {
             continue;
         }
         if record.starts_with("Postamble:") {
+            // Ignore trailing records, but still validate UTF-8 and the gzip trailer.
+            loop {
+                line.clear();
+                if reader.read_line(&mut line)? == 0 {
+                    break;
+                }
+            }
             break;
         }
         let Some(kind) = record.as_bytes().first().copied() else {
@@ -150,12 +169,31 @@ pub fn parse_source_map(data: &str) -> SourceMap {
         }
     }
     map.boxes.retain(|b| b.width > 0.0 && b.height > 0.0);
-    map
+    Ok(map)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_gzip_matches_fixture_and_requires_a_valid_trailer() {
+        use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+        use std::io::{BufReader, Write};
+
+        let data = include_str!("../../src/renderer/dev/fixtures/pdf-comments/multipage.synctex");
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(data.as_bytes()).unwrap();
+        let mut bytes = encoder.finish().unwrap();
+        let parse = |bytes: &[u8]| parse_source_map_reader(BufReader::new(GzDecoder::new(bytes)));
+        assert_eq!(
+            serde_json::to_value(parse(&bytes).unwrap()).unwrap(),
+            serde_json::to_value(parse_source_map(data)).unwrap()
+        );
+        bytes.pop();
+        assert!(parse(&bytes).is_err());
+        assert!(parse_source_map_reader(&b"Content:\nPostamble:\n\xff"[..]).is_err());
+    }
 
     #[test]
     fn browser_fixture_matches_native_source_map() {

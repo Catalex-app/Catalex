@@ -18,6 +18,7 @@ import {
 import { ThemeProvider } from "next-themes";
 import { DEFAULT_APP_THEME } from "@/lib/app-theme";
 import { toast } from "sonner";
+import { clearDocCache } from "@/lib/mupdf/pdf-doc-cache";
 import { getPanelWindowSession } from "@/lib/panel-window-runtime";
 import { useDocumentStore } from "@/stores/document-store";
 import { isMarkdownFile } from "@/lib/markdown";
@@ -160,6 +161,7 @@ function PanelContent() {
       closing = true;
       try {
         await flush();
+        await clearDocCache();
         if (window.catalex) await host.close();
         else window.close();
       } catch (error) {

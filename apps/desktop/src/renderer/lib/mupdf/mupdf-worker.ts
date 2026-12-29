@@ -13,14 +13,21 @@ let nextDocId = 1;
 
 const methods: Record<string, (...args: any[]) => any> = {};
 
-function fileStream(source: PdfFileSource) {
-  if (!Number.isSafeInteger(source.byteLength) || source.byteLength < 5)
-    throw new Error("Invalid PDF size");
+type WorkerFileSource = PdfFileSource & { leaseUrl?: string };
+const pdfPrefix = `${ASSET_PROTOCOL}://pdf/`;
+
+function validatePdfUrl(url: string) {
   if (
-    !source.url.startsWith(`${ASSET_PROTOCOL}://pdf/`) ||
-    !/^[a-f0-9-]+$/.test(source.url.slice(`${ASSET_PROTOCOL}://pdf/`.length))
+    !url.startsWith(pdfPrefix) ||
+    !/^[a-f0-9-]+$/.test(url.slice(pdfPrefix.length))
   )
     throw new Error("Invalid PDF source");
+}
+
+function fileStream(source: WorkerFileSource) {
+  if (!Number.isSafeInteger(source.byteLength) || source.byteLength < 5)
+    throw new Error("Invalid PDF size");
+  validatePdfUrl(source.url);
   const request = (method: string, url: string, binary = false) => {
     const xhr = new XMLHttpRequest();
     xhr.open(method, url, false);
@@ -30,8 +37,10 @@ function fileStream(source: PdfFileSource) {
       throw new Error(`PDF range request failed (${xhr.status})`);
     return binary ? xhr.response : xhr.responseText;
   };
-  const lease = request("POST", `${source.url}/lease`);
-  const url = `${ASSET_PROTOCOL}://pdf/${lease}`;
+  const workerOwnedLease = !source.leaseUrl;
+  const url =
+    source.leaseUrl ?? `${pdfPrefix}${request("POST", `${source.url}/lease`)}`;
+  validatePdfUrl(url);
   const reader = new PdfRangeReader(
     source.byteLength,
     (offset, length) =>
@@ -49,6 +58,7 @@ function fileStream(source: PdfFileSource) {
     ) => reader.read(memory, offset, length, position),
     close: () => {
       reader.close();
+      if (!workerOwnedLease) return;
       try {
         request("DELETE", url);
       } catch {
@@ -65,7 +75,7 @@ function fileStream(source: PdfFileSource) {
 }
 
 methods.openDocument = (
-  buffer: ArrayBuffer | PdfFileSource,
+  buffer: ArrayBuffer | WorkerFileSource,
   magic: string,
 ): number => {
   const docId = nextDocId++;
@@ -92,8 +102,17 @@ methods.closeDocument = (docId: number): void => {
 };
 
 methods.resetDocuments = (): void => {
-  for (const doc of documentMap.values()) doc.destroy();
+  const documents = [...documentMap.values()];
   documentMap.clear();
+  let firstError: Error | undefined;
+  for (const doc of documents) {
+    try {
+      doc.destroy();
+    } catch (error) {
+      firstError ??= error instanceof Error ? error : new Error(String(error));
+    }
+  }
+  if (firstError !== undefined) throw firstError;
 };
 
 methods.countPages = (docId: number): number => {

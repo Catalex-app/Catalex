@@ -157,20 +157,6 @@ export async function getOrOpenDocument(
   }
 }
 
-/** Close and remove a specific document from cache by docId. */
-export function invalidateDoc(docId: number): void {
-  clearStaleCache();
-  for (const [key, entry] of cache) {
-    if (entry.docId === docId) {
-      cache.delete(key);
-      getMupdfClient()
-        .closeDocument(docId)
-        .catch(() => {});
-      return;
-    }
-  }
-}
-
 /** Abort stale render work before opening a newly compiled PDF revision. */
 export function prepareForNewPdfRevision(): void {
   generation++;

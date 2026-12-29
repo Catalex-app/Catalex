@@ -309,6 +309,7 @@ it.each([
   else closeSnapshots.mockRejectedValueOnce(error);
   await projects.cleanupWindowProjects("main");
   expect(log).toHaveBeenCalledWith("Window cleanup failed", error);
+  expect(closeSnapshots).toHaveBeenCalledExactlyOnceWith("main");
   expect(ownership.hasWindowProjects("main")).toBe(false);
 });
 

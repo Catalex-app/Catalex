@@ -1,6 +1,6 @@
 //! Explicit RPC routing: argument names match the public desktop API.
 use crate::{
-    host::{write_binary_message, write_message, ServiceContext, ServiceState, WindowContext},
+    host::{write_binary_message, write_error, write_result, ServiceContext, ServiceState, WindowContext},
     *,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -1340,11 +1340,10 @@ pub async fn run() -> Result<(), String> {
                     reviewer_services.insert(request.window_id.clone(), scope.bind(&service, false));
                 })
             };
-            let message = match registered {
-                Ok(scope) => json!({"id": request.id, "result": scope}),
-                Err(error) => json!({"id": request.id, "error": error}),
-            };
-            write_message(&message)?;
+            match registered {
+                Ok(scope) => write_result(request.id, scope),
+                Err(error) => write_error(request.id, error),
+            }?;
             continue;
         }
         if request.command == "__switch_reviewer_round" {
@@ -1375,11 +1374,10 @@ pub async fn run() -> Result<(), String> {
                     Err(error) => Err(error),
                 }
             }.await;
-            let message = match switched {
-                Ok(scope) => json!({"id": request.id, "result": scope}),
-                Err(error) => json!({"id": request.id, "error": error}),
-            };
-            write_message(&message)?;
+            match switched {
+                Ok(scope) => write_result(request.id, scope),
+                Err(error) => write_error(request.id, error),
+            }?;
             continue;
         }
         if request.command == "__close_window" || request.command == "__release_reviewer_context" {
@@ -1399,11 +1397,11 @@ pub async fn run() -> Result<(), String> {
                 reviewer_services.remove(&request.window_id);
                 reviewer_sources.remove(&request.window_id);
             }
-            write_message(&json!({"id": request.id, "result": null}))?;
+            write_result(request.id, ())?;
             continue;
         }
         if request.command.starts_with("reviewer_") && !reviewer_services.contains_key(&request.window_id) {
-            write_message(&json!({"id": request.id, "error": "HAD workflow requires a registered reviewer context"}))?;
+            write_error(request.id, "HAD workflow requires a registered reviewer context")?;
             continue;
         }
         let mut round_command = request.command.starts_with("reviewer_");
@@ -1411,7 +1409,7 @@ pub async fn run() -> Result<(), String> {
             let expected = request.args.as_object_mut()
                 .and_then(|args| args.remove("expectedReviewId"));
             if expected.as_ref().and_then(Value::as_str) != reviewer_services[&request.window_id].bound_round_id() {
-                write_message(&json!({"id": request.id, "error": "The active review round has changed"}))?;
+                write_error(request.id, "The active review round has changed")?;
                 continue;
             }
         }
@@ -1516,17 +1514,17 @@ pub async fn run() -> Result<(), String> {
                 Ok(())
             })();
             if let Err(error) = checked {
-                write_message(&json!({"id": request.id, "error": error}))?;
+                write_error(request.id, error)?;
                 continue;
             }
         }
         if request.command == "reviewer_agent_sync_papers" {
             let Some(root) = reviewer_sources.get(&request.window_id) else {
-                write_message(&json!({"id": request.id, "error": "Missing host-registered reviewer source"}))?;
+                write_error(request.id, "Missing host-registered reviewer source")?;
                 continue;
             };
             let Some(args) = request.args.as_object_mut() else {
-                write_message(&json!({"id": request.id, "error": "Reviewer command arguments must be an object"}))?;
+                write_error(request.id, "Reviewer command arguments must be an object")?;
                 continue;
             };
             args.insert("projectRoot".into(), json!(root));
@@ -1560,7 +1558,7 @@ pub async fn run() -> Result<(), String> {
                 .await;
                 let sent = match response {
                     Ok(bytes) => write_binary_message(request.id, &bytes),
-                    Err(error) => write_message(&json!({"id": request.id, "error": error})),
+                    Err(error) => write_error(request.id, error),
                 };
                 if let Err(error) = sent {
                     eprintln!("Service response failed: {error}");
@@ -1569,11 +1567,11 @@ pub async fn run() -> Result<(), String> {
             }
             let response =
                 dispatch(service, request.window_id, &request.command, request.args).await;
-            let message = match response {
-                Ok(output) => json!({"id": request.id, "result": output}),
-                Err(error) => json!({"id": request.id, "error": error}),
+            let sent = match response {
+                Ok(output) => write_result(request.id, output),
+                Err(error) => write_error(request.id, error),
             };
-            if let Err(error) = write_message(&message) {
+            if let Err(error) = sent {
                 eprintln!("Service response failed: {error}");
             }
         });

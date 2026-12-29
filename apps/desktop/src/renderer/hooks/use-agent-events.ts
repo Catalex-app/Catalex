@@ -41,8 +41,8 @@ import { getAssetUrl } from "@/lib/project-files";
 import type { CompileDiagnostic } from "@/lib/latex-compiler";
 import { createLogger } from "@/lib/debug/logger";
 import { getMupdfClient } from "@/lib/mupdf/mupdf-client";
-import { getOrOpenDocument, invalidateDoc } from "@/lib/mupdf/pdf-doc-cache";
 import {
+  pdfOpenArgument,
   releasePdfSource,
   trackPdfSource,
   type PdfSource,
@@ -393,7 +393,7 @@ export function useAgentEvents() {
           await sendVerificationRenderReply(payload.request_id, {
             status: "error",
             code: "render_failed",
-            message: PRODUCT_NAME + " received an invalid PDF render request",
+            message: `${PRODUCT_NAME} received an invalid PDF render request`,
           });
         }
         return;
@@ -415,30 +415,32 @@ export function useAgentEvents() {
         return;
       }
 
-      let temporaryDoc: number | undefined;
+      let client: ReturnType<typeof getMupdfClient> | undefined;
+      let docId: number | undefined;
       try {
         if (cancelled) return;
         if (pdfData.byteLength === 0) {
           throw new Error("The latest compiled PDF is empty");
         }
-        const { docId, pageSizes } = await getOrOpenDocument(pdfData);
-        if (!ArrayBuffer.isView(pdfData)) temporaryDoc = docId;
+        // Verification snapshots must never evict a mounted viewer's document.
+        client = getMupdfClient();
+        docId = await client.openDocument(pdfOpenArgument(pdfData));
+        if (cancelled) return;
+        const pageCount = await client.countPages(docId);
         if (cancelled) return;
         const invalidPages = payload.pages.filter(
-          (page) =>
-            !Number.isInteger(page) || page < 1 || page > pageSizes.length,
+          (page) => !Number.isInteger(page) || page < 1 || page > pageCount,
         );
         if (invalidPages.length > 0) {
           await sendVerificationRenderReply(payload.request_id, {
             status: "error",
             code: "invalid_page",
-            message: `Requested page ${invalidPages.join(", ")}; the compiled PDF has ${pageSizes.length} page(s)`,
-            pageCount: pageSizes.length,
+            message: `Requested page ${invalidPages.join(", ")}; the compiled PDF has ${pageCount} page(s)`,
+            pageCount,
           });
           return;
         }
 
-        const client = getMupdfClient();
         const renderedPages: VerificationRenderedPageReply[] = [];
         for (const page of payload.pages) {
           if (cancelled) return;
@@ -453,7 +455,7 @@ export function useAgentEvents() {
               status: "error",
               code: "image_too_large",
               message: `The rendered image for page ${page} exceeds ${PRODUCT_NAME}'s size limit`,
-              pageCount: pageSizes.length,
+              pageCount,
             });
             return;
           }
@@ -462,7 +464,7 @@ export function useAgentEvents() {
 
         await sendVerificationRenderReply(payload.request_id, {
           status: "success",
-          pageCount: pageSizes.length,
+          pageCount,
           pages: renderedPages,
         });
       } catch (error) {
@@ -472,8 +474,8 @@ export function useAgentEvents() {
           message: boundedRenderError(error),
         });
       } finally {
-        // Each file-backed render request has its own snapshot and worker lease.
-        if (temporaryDoc !== undefined) invalidateDoc(temporaryDoc);
+        if (docId !== undefined && client)
+          await client.closeDocument(docId).catch(() => {});
         releasePdfSource(pdfData);
       }
     }

@@ -1535,31 +1535,10 @@ pub async fn get_compiled_pdf(
     pdf.bytes().await
 }
 
-fn read_synctex_data(synctex_gz: &Path, synctex_plain: &Path) -> Result<String, String> {
-    if synctex_gz.exists() {
-        let compressed =
-            std::fs::read(synctex_gz).map_err(|e| format!("Failed to read synctex.gz: {e}"))?;
-        let mut decoder = flate2::read::GzDecoder::new(&compressed[..]);
-        let mut data = String::new();
-        decoder
-            .read_to_string(&mut data)
-            .map_err(|e| format!("Failed to decompress synctex: {e}"))?;
-        Ok::<_, String>(data)
-    } else if synctex_plain.exists() {
-        std::fs::read_to_string(synctex_plain)
-            .map_err(|e| format!("Failed to read synctex: {e}"))
-    } else {
-        Err("No synctex data found. Recompile with synctex enabled.".to_string())
-    }
-}
-
-fn read_synctex_location(
+fn open_synctex_reader(
     synctex_gz: &Path,
     synctex_plain: &Path,
-    page: u32,
-    x: f64,
-    y: f64,
-) -> Result<Option<(String, u32, u32)>, String> {
+) -> Result<Box<dyn BufRead>, String> {
     let reader: Box<dyn BufRead> = if synctex_gz.exists() {
         let file = std::fs::File::open(synctex_gz)
             .map_err(|e| format!("Failed to read synctex.gz: {e}"))?;
@@ -1571,6 +1550,26 @@ fn read_synctex_location(
     } else {
         return Err("No synctex data found. Recompile with synctex enabled.".to_string());
     };
+    Ok(reader)
+}
+
+fn read_synctex_source_map(
+    synctex_gz: &Path,
+    synctex_plain: &Path,
+) -> Result<crate::synctex_boxes::SourceMap, String> {
+    let reader = open_synctex_reader(synctex_gz, synctex_plain)?;
+    crate::synctex_boxes::parse_source_map_reader(reader)
+        .map_err(|e| format!("Failed to read or decompress synctex: {e}"))
+}
+
+fn read_synctex_location(
+    synctex_gz: &Path,
+    synctex_plain: &Path,
+    page: u32,
+    x: f64,
+    y: f64,
+) -> Result<Option<(String, u32, u32)>, String> {
+    let reader = open_synctex_reader(synctex_gz, synctex_plain)?;
     parse_synctex_reader(reader, page, x, y).map_err(|e| format!("Failed to read synctex: {e}"))
 }
 
@@ -1622,8 +1621,7 @@ pub async fn get_synctex_source_map(
     let synctex_plain = output.path().join(format!("{}.synctex", build.main_file_name));
     tokio::task::spawn_blocking(move || {
         let _output = output;
-        let data = read_synctex_data(&synctex_gz, &synctex_plain)?;
-        let mut map = crate::synctex_boxes::parse_source_map(&data);
+        let mut map = read_synctex_source_map(&synctex_gz, &synctex_plain)?;
         for file in map.inputs.values_mut() {
             *file = relative_synctex_path(&source_dir, &work_dir.join(&*file).to_string_lossy());
         }
@@ -2052,14 +2050,19 @@ mod tests {
     }
 
     #[test]
-    fn inverse_synctex_reads_plain_and_gzip_and_observes_replaced_data() {
+    fn synctex_readers_handle_plain_and_gzip_and_observe_replaced_data() {
         use std::io::Write;
         let directory = tempfile::tempdir().unwrap();
         let plain = directory.path().join("main.synctex");
         let gzip = directory.path().join("main.synctex.gz");
         assert!(read_synctex_location(&gzip, &plain, 1, 0.0, 0.0).is_err());
+        assert_eq!(
+            read_synctex_source_map(&gzip, &plain).unwrap_err(),
+            "No synctex data found. Recompile with synctex enabled."
+        );
         let first = "Input:1:main.tex\nContent:\n{1\nh1,12,0:0,0\n}1\n";
         std::fs::write(&plain, first).unwrap();
+        assert_eq!(read_synctex_source_map(&gzip, &plain).unwrap().inputs[&1], "main.tex");
         assert_eq!(
             read_synctex_location(&gzip, &plain, 1, 0.0, 0.0).unwrap(),
             Some(("main.tex".to_string(), 12, 0))
@@ -2072,6 +2075,7 @@ mod tests {
             );
             encoder.write_all(data.as_bytes()).unwrap();
             encoder.finish().unwrap();
+            assert_eq!(read_synctex_source_map(&gzip, &plain).unwrap().inputs[&1], "other.tex");
             assert_eq!(
                 read_synctex_location(&gzip, &plain, 1, 0.0, 0.0).unwrap(),
                 Some(("other.tex".to_string(), line, 0))
@@ -2081,6 +2085,7 @@ mod tests {
                 .is_none());
         }
         std::fs::write(&gzip, b"invalid gzip").unwrap();
+        assert!(read_synctex_source_map(&gzip, &plain).is_err());
         assert!(read_synctex_location(&gzip, &plain, 1, 0.0, 0.0).is_err());
     }
 

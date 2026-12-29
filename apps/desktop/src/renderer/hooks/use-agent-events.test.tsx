@@ -61,16 +61,10 @@ const mocks = vi.hoisted(() => {
       rootId: "main",
       targetPath: "main.tex",
     })),
-    getOrOpenDocument: vi.fn(() =>
-      Promise.resolve({
-        docId: 7,
-        pageSizes: [
-          { width: 612, height: 792 },
-          { width: 612, height: 792 },
-        ],
-        cacheHit: true,
-      }),
-    ),
+    getMupdfClient: vi.fn(),
+    openDocument: vi.fn(),
+    countPages: vi.fn(),
+    closeDocument: vi.fn(),
     renderThumbnail: vi.fn(),
   };
 });
@@ -127,14 +121,8 @@ vi.mock("@/lib/project-files", () => ({
 }));
 
 vi.mock("@/lib/mupdf/mupdf-client", () => ({
-  getMupdfClient: vi.fn(() => ({
-    renderThumbnail: mocks.renderThumbnail,
-  })),
-}));
-
-vi.mock("@/lib/mupdf/pdf-doc-cache", () => ({
-  getOrOpenDocument: mocks.getOrOpenDocument,
-  invalidateDoc: vi.fn(),
+  getMupdfClient: mocks.getMupdfClient,
+  getMupdfClientRevision: () => 1,
 }));
 
 function Harness() {
@@ -247,14 +235,14 @@ describe("useAgentEvents provider updates", () => {
     mocks.documentState.addAgentWorkspaceReviewFiles.mockClear();
     mocks.compileLatex.mockClear();
     mocks.resolveCompileTarget.mockClear();
-    mocks.getOrOpenDocument.mockClear();
-    mocks.getOrOpenDocument.mockResolvedValue({
-      docId: 7,
-      pageSizes: [
-        { width: 612, height: 792 },
-        { width: 612, height: 792 },
-      ],
-      cacheHit: true,
+    mocks.openDocument.mockReset().mockResolvedValue(7);
+    mocks.countPages.mockReset().mockResolvedValue(2);
+    mocks.closeDocument.mockReset().mockResolvedValue(undefined);
+    mocks.getMupdfClient.mockReset().mockReturnValue({
+      openDocument: mocks.openDocument,
+      countPages: mocks.countPages,
+      renderThumbnail: mocks.renderThumbnail,
+      closeDocument: mocks.closeDocument,
     });
     mocks.renderThumbnail.mockReset();
     mocks.renderThumbnail.mockResolvedValue(pngBuffer(1800, 2329));
@@ -1884,7 +1872,7 @@ describe("useAgentEvents provider updates", () => {
     expect(mocks.documentState.isCompiling).toBe(false);
   });
 
-  it("renders requested compiled PDF pages through the shared MuPDF cache", async () => {
+  it("renders requested compiled PDF pages on a private MuPDF document", async () => {
     mocks.renderThumbnail
       .mockResolvedValueOnce(pngBuffer(1800, 2329))
       .mockResolvedValueOnce(pngBuffer(1800, 2400));
@@ -1917,7 +1905,10 @@ describe("useAgentEvents provider updates", () => {
     expect(invoke).toHaveBeenCalledWith("get_compiled_pdf_snapshot", {
       projectDir: "/background-project",
     });
-    expect(mocks.getOrOpenDocument).toHaveBeenCalledWith(verifiedPdf);
+    expect(mocks.getMupdfClient).toHaveBeenCalledOnce();
+    expect(mocks.openDocument).toHaveBeenCalledExactlyOnceWith(verifiedPdf);
+    expect(mocks.countPages).toHaveBeenCalledExactlyOnceWith(7);
+    expect(mocks.closeDocument).toHaveBeenCalledExactlyOnceWith(7);
     expect(invoke).toHaveBeenCalledWith("desktop:pdf:release", {
       id: verifiedPdf.id,
     });
@@ -1947,6 +1938,73 @@ describe("useAgentEvents provider updates", () => {
     expect(mocks.documentState.setPdfData).not.toHaveBeenCalled();
     expect(mocks.documentState.setCompileError).not.toHaveBeenCalled();
     expect(mocks.documentState.isCompiling).toBe(false);
+  });
+
+  it.each([
+    0, 1,
+  ])("keeps verification on the old client after a restart at %i pages", async (completed) => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_compiled_pdf_snapshot") return verifiedPdf;
+    });
+    const replacement = {
+      countPages: vi.fn(),
+      renderThumbnail: vi.fn(),
+      closeDocument: vi.fn(),
+    };
+    const failure = new Error("MuPDF worker was destroyed");
+    mocks.closeDocument.mockRejectedValueOnce(failure);
+    if (completed === 0) {
+      mocks.openDocument.mockImplementationOnce(async () => {
+        mocks.getMupdfClient.mockReturnValue(replacement);
+        return 7;
+      });
+      mocks.countPages.mockRejectedValueOnce(failure);
+    } else {
+      mocks.renderThumbnail
+        .mockImplementationOnce(async () => {
+          mocks.getMupdfClient.mockReturnValue(replacement);
+          return pngBuffer(1800, 2329);
+        })
+        .mockRejectedValueOnce(failure);
+    }
+    await act(async () => {
+      root?.render(<Harness />);
+    });
+    const render = await waitForEventHandler(
+      "catalex-verification-render-page",
+    );
+    await act(async () => {
+      render({
+        payload: {
+          request_id: "restart",
+          tab_id: "tab-default",
+          project_path: "/project",
+          root_id: "main",
+          pages: [1, 2],
+          target_width: 900,
+        },
+      });
+      await settleAsyncWork();
+    });
+
+    expect(mocks.getMupdfClient).toHaveBeenCalledOnce();
+    expect(mocks.countPages).toHaveBeenCalledExactlyOnceWith(7);
+    expect(mocks.renderThumbnail).toHaveBeenCalledTimes(completed ? 2 : 0);
+    expect(replacement.countPages).not.toHaveBeenCalled();
+    expect(replacement.renderThumbnail).not.toHaveBeenCalled();
+    expect(replacement.closeDocument).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("resolve_verification_render_request", {
+      requestId: "restart",
+      result: {
+        status: "error",
+        code: "render_failed",
+        message: failure.message,
+      },
+    });
+    expect(mocks.closeDocument).toHaveBeenCalledExactlyOnceWith(7);
+    expect(invoke).toHaveBeenCalledWith("desktop:pdf:release", {
+      id: verifiedPdf.id,
+    });
   });
 
   it("returns a bounded invalid-page error without rendering or changing preview state", async () => {
@@ -1979,6 +2037,10 @@ describe("useAgentEvents provider updates", () => {
     });
 
     expect(mocks.renderThumbnail).not.toHaveBeenCalled();
+    expect(mocks.closeDocument).toHaveBeenCalledExactlyOnceWith(7);
+    expect(invoke).toHaveBeenCalledWith("desktop:pdf:release", {
+      id: verifiedPdf.id,
+    });
     expect(invoke).toHaveBeenCalledWith("resolve_verification_render_request", {
       requestId: "render-invalid",
       result: {
@@ -2021,7 +2083,7 @@ describe("useAgentEvents provider updates", () => {
       await settleAsyncWork();
     });
 
-    expect(mocks.getOrOpenDocument).not.toHaveBeenCalled();
+    expect(mocks.openDocument).not.toHaveBeenCalled();
     expect(invoke).toHaveBeenCalledWith("resolve_verification_render_request", {
       requestId: "render-missing",
       result: {
@@ -2033,7 +2095,7 @@ describe("useAgentEvents provider updates", () => {
   });
 
   it("returns a structured render failure when MuPDF cannot open the compiled PDF", async () => {
-    mocks.getOrOpenDocument.mockRejectedValueOnce(new Error("damaged PDF"));
+    mocks.openDocument.mockRejectedValueOnce(new Error("damaged PDF"));
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "get_compiled_pdf_snapshot") {
         return verifiedPdf;
@@ -2062,6 +2124,10 @@ describe("useAgentEvents provider updates", () => {
       await settleAsyncWork();
     });
 
+    expect(mocks.closeDocument).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("desktop:pdf:release", {
+      id: verifiedPdf.id,
+    });
     expect(invoke).toHaveBeenCalledWith("resolve_verification_render_request", {
       requestId: "render-failed",
       result: {

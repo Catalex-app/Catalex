@@ -1,6 +1,5 @@
 //! Process-wide domain services and the small event boundary to Electron.
 use serde::Serialize;
-use serde_json::json;
 use std::{io::Write, path::{Path, PathBuf}, sync::Arc};
 
 pub type ServiceContext = Arc<ServiceState>;
@@ -109,11 +108,15 @@ impl ServiceState {
     pub fn emit(&self, event: &str, payload: impl Serialize) -> Result<(), String> {
         let storage = self.bound_project_storage.as_ref()
             .map_or(&self.data_dir, |(_, paths, _)| &paths.data_dir);
-        write_message(&json!({"event": event, "payload": payload, "storageContext": storage}))
+        write_message(&StorageEvent {
+            event,
+            payload,
+            storage_context: storage,
+        })
     }
 
     pub fn emit_global(&self, event: &str, payload: impl Serialize) -> Result<(), String> {
-        write_message(&json!({"event": event, "payload": payload}))
+        write_message(&GlobalEvent { event, payload })
     }
 
     pub async fn close_window(&self, window_id: &str) {
@@ -145,8 +148,61 @@ impl WindowContext {
     }
 
     pub fn emit(&self, event: &str, payload: impl Serialize) -> Result<(), String> {
-        write_message(&json!({"windowId": self.id, "event": event, "payload": payload}))
+        write_message(&WindowEvent {
+            window_id: &self.id,
+            event,
+            payload,
+        })
     }
+}
+
+#[derive(Serialize)]
+struct ResultEnvelope<T> {
+    id: u64,
+    result: T,
+}
+
+#[derive(Serialize)]
+struct ErrorEnvelope<T> {
+    id: u64,
+    error: T,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StorageEvent<'a, T> {
+    event: &'a str,
+    payload: T,
+    storage_context: &'a Path,
+}
+
+#[derive(Serialize)]
+struct GlobalEvent<'a, T> {
+    event: &'a str,
+    payload: T,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowEvent<'a, T> {
+    window_id: &'a str,
+    event: &'a str,
+    payload: T,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BinaryHeader {
+    id: u64,
+    binary_length: usize,
+}
+
+pub fn write_result(id: u64, result: impl Serialize) -> Result<(), String> {
+    write_message(&ResultEnvelope { id, result })
+}
+
+pub fn write_error(id: u64, error: impl Serialize) -> Result<(), String> {
+    write_message(&ErrorEnvelope { id, error })
 }
 
 /// Stdout is reserved for this protocol. One lock covers a complete line so
@@ -164,8 +220,11 @@ pub fn write_message(message: &impl Serialize) -> Result<(), String> {
 /// Hold the same stdout lock across the header and payload, so events cannot
 /// split a binary PDF response. The PDF bytes themselves are never serialized.
 pub fn write_binary_message(id: u64, bytes: &[u8]) -> Result<(), String> {
-    let header = serde_json::to_vec(&json!({"id": id, "binaryLength": bytes.len()}))
-        .map_err(|error| error.to_string())?;
+    let header = serde_json::to_vec(&BinaryHeader {
+        id,
+        binary_length: bytes.len(),
+    })
+    .map_err(|error| error.to_string())?;
     let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(&header)
@@ -173,4 +232,41 @@ pub fn write_binary_message(id: u64, bytes: &[u8]) -> Result<(), String> {
         .and_then(|_| stdout.write_all(bytes))
         .and_then(|_| stdout.flush())
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn envelopes_preserve_the_electron_wire_format() {
+        fn check(message: impl Serialize, expected: &str) {
+            assert_eq!(serde_json::to_string(&message).unwrap(), expected);
+        }
+        check(
+            ResultEnvelope { id: 1, result: serde_json::json!({"boxes": [1]}) },
+            r#"{"id":1,"result":{"boxes":[1]}}"#,
+        );
+        check(ResultEnvelope { id: 2, result: () }, r#"{"id":2,"result":null}"#);
+        check(
+            ErrorEnvelope { id: 3, error: "failed" },
+            r#"{"id":3,"error":"failed"}"#,
+        );
+        check(
+            WindowEvent { window_id: "main", event: "changed", payload: 5 },
+            r#"{"windowId":"main","event":"changed","payload":5}"#,
+        );
+        check(
+            StorageEvent { event: "changed", payload: 5, storage_context: Path::new("data") },
+            r#"{"event":"changed","payload":5,"storageContext":"data"}"#,
+        );
+        check(
+            GlobalEvent { event: "changed", payload: 5 },
+            r#"{"event":"changed","payload":5}"#,
+        );
+        check(
+            BinaryHeader { id: 4, binary_length: 1024 },
+            r#"{"id":4,"binaryLength":1024}"#,
+        );
+    }
 }

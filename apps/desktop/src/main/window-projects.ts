@@ -84,8 +84,11 @@ export function createWindowProjects({
     projectOwnership.invalidate(id);
     const cleanup = (projectCleanup.get(id) ?? Promise.resolve())
       .then(async () => {
-        await request(id, "__close_window", {});
-        await closeSnapshots(id);
+        try {
+          await request(id, "__close_window", {});
+        } finally {
+          await closeSnapshots(id);
+        }
       })
       .catch((error) => console.error("Window cleanup failed", error))
       .then(() => projectOwnership.releaseWindow(id));
