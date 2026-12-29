@@ -1,4 +1,5 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
+import { useEffect, useMemo, useState } from "react";
 
 type MarkdownSyntaxNode = ReturnType<
   ReturnType<typeof markdownLanguage.parser.parse>["resolve"]
@@ -12,6 +13,62 @@ export interface OutlineItem {
 }
 
 export type DocumentOutlineFormat = "latex" | "markdown";
+
+interface DocumentOutline {
+  items: OutlineItem[];
+  positions: Array<{ line: number; offset: number }>;
+}
+
+/** Preview and outline follow edits on pause, but never show a previous file on reveal. */
+export function useVisibleDocumentSource(
+  content: string | undefined,
+  documentKey: string,
+  visible: boolean,
+  immediate = false,
+) {
+  // Selecting a file can precede its first read from disk.
+  const key = !visible ? null : content === undefined ? undefined : documentKey;
+  const source = content ?? "";
+  const [snapshot, setSnapshot] = useState({
+    key,
+    source: visible ? source : "",
+  });
+  // Reset during render so the first frame after a switch has the right offsets.
+  const reset =
+    key !== snapshot.key ||
+    (visible && immediate && source !== snapshot.source);
+  if (reset) {
+    setSnapshot({ key, source: visible ? source : snapshot.source });
+  }
+  useEffect(() => {
+    if (key === null || source === snapshot.source) return;
+    const timer = window.setTimeout(() => setSnapshot({ key, source }), 150);
+    return () => window.clearTimeout(timer);
+  }, [key, source, snapshot.source]);
+  return visible && reset ? source : snapshot.source;
+}
+
+const EMPTY_OUTLINE = { source: "", items: [], positions: [] };
+
+export function useDocumentOutline(
+  content: string | undefined,
+  fileId: string,
+  format: DocumentOutlineFormat,
+  visible: boolean,
+) {
+  const source = useVisibleDocumentSource(
+    content,
+    `${format}:${fileId}`,
+    visible,
+  );
+  return useMemo(
+    () =>
+      visible
+        ? { source, ...parseDocumentOutlineWithPositions(source, format) }
+        : EMPTY_OUTLINE,
+    [visible, source, format],
+  );
+}
 
 function stripLatexComment(line: string): string {
   for (let i = 0; i < line.length; i++) {
@@ -27,9 +84,9 @@ function stripLatexComment(line: string): string {
   return line;
 }
 
-function parseLatexOutline(content: string): OutlineItem[] {
-  const lines = content.split("\n");
-  const outline: OutlineItem[] = [];
+function parseLatexOutline(content: string): DocumentOutline {
+  const items: OutlineItem[] = [];
+  const positions: DocumentOutline["positions"] = [];
   const sectionRegex =
     /\\(section|subsection|subsubsection|chapter|part)\*?\s*\{([^}]*)\}/;
   const levelMap: Record<string, number> = {
@@ -41,25 +98,35 @@ function parseLatexOutline(content: string): OutlineItem[] {
   };
   const counters = [0, 0, 0, 0, 0];
 
-  lines.forEach((line, index) => {
-    const match = stripLatexComment(line).match(sectionRegex);
-    if (!match) return;
-
-    const [, type, title] = match;
-    const level = levelMap[type] ?? 2;
-    counters[level] += 1;
-    for (let i = level + 1; i < counters.length; i++) {
-      counters[i] = 0;
+  let line = 1;
+  let offset = 0;
+  let backslash = content.indexOf("\\");
+  while (backslash !== -1) {
+    const newline = content.indexOf("\n", offset);
+    const end = newline === -1 ? content.length : newline;
+    if (backslash < end) {
+      const match = stripLatexComment(content.slice(offset, end)).match(
+        sectionRegex,
+      );
+      if (match) {
+        const [, type, title] = match;
+        const level = levelMap[type] ?? 2;
+        counters[level] += 1;
+        counters.fill(0, level + 1);
+        items.push({
+          level,
+          number: counters.filter((count) => count > 0).join("."),
+          title: title.trim(),
+          line,
+        });
+        positions.push({ line, offset });
+      }
+      backslash = content.indexOf("\\", end + 1);
     }
-    outline.push({
-      level,
-      number: counters.filter((count) => count > 0).join("."),
-      title: title.trim(),
-      line: index + 1,
-    });
-  });
-
-  return outline;
+    offset = end + 1;
+    line++;
+  }
+  return { items, positions };
 }
 
 interface TextEdit {
@@ -166,8 +233,9 @@ function lineNumberAtOffset(lineStarts: number[], offset: number): number {
   return high + 1;
 }
 
-function parseMarkdownOutline(content: string): OutlineItem[] {
-  const outline: OutlineItem[] = [];
+function parseMarkdownOutline(content: string): DocumentOutline {
+  const items: OutlineItem[] = [];
+  const positions: DocumentOutline["positions"] = [];
   const lineStarts = buildLineStarts(content);
   const tree = markdownLanguage.parser.parse(content);
 
@@ -179,22 +247,31 @@ function parseMarkdownOutline(content: string): OutlineItem[] {
       if (!headingMatch) return;
 
       const level = Number.parseInt(headingMatch[1], 10);
-      outline.push({
+      const line = lineNumberAtOffset(lineStarts, node.from);
+      positions.push({ line, offset: lineStarts[line - 1] });
+      items.push({
         level,
         number: "",
         title: markdownHeadingTitle(content, node.node),
-        line: lineNumberAtOffset(lineStarts, node.from),
+        line,
       });
     },
   });
 
-  return outline;
+  return { items, positions };
 }
 
 export function parseDocumentOutline(
   content: string,
   format: DocumentOutlineFormat,
 ): OutlineItem[] {
+  return parseDocumentOutlineWithPositions(content, format).items;
+}
+
+export function parseDocumentOutlineWithPositions(
+  content: string,
+  format: DocumentOutlineFormat,
+): DocumentOutline {
   return format === "markdown"
     ? parseMarkdownOutline(content)
     : parseLatexOutline(content);

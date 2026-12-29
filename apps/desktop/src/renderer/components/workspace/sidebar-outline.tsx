@@ -215,7 +215,7 @@ export function SidebarOutline({
                   </div>
                 );
               })
-            ) : (
+            ) : collapsed ? null : (
               <div className="px-2 py-1 text-muted-foreground text-xs">
                 {emptyState}
               </div>

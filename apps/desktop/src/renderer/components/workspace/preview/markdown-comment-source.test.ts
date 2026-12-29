@@ -1,5 +1,15 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useDocumentStore } from "@/stores/document-store";
+import * as toolbar from "../editor/selection-toolbar";
+import { MarkdownComments } from "./markdown-comments";
 import { markdownSelectionRange } from "./markdown-comment-source";
+
+const setFiles = vi.fn();
+vi.mock("../editor/use-project-comments", () => ({
+  useProjectComments: () => [{}, setFiles, null, true],
+}));
 
 afterEach(() => {
   document.getSelection()?.removeAllRanges();
@@ -28,6 +38,72 @@ function select(
 }
 
 describe("Markdown comment selection", () => {
+  it("rejects highlight and comment writes when the file changes after selection", () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const before = useDocumentStore.getState();
+    const root = createRoot(document.createElement("div"));
+    const selectionToolbar = vi
+      .spyOn(toolbar, "SelectionToolbar")
+      .mockReturnValue(null);
+    const id = "paper.md";
+    const source = "velocity";
+    const file = {
+      id,
+      name: id,
+      relativePath: id,
+      absolutePath: "/paper.md",
+      type: "other" as const,
+      isDirty: true,
+      content: source,
+    };
+    try {
+      document.body.id = "write";
+      useDocumentStore.setState({ projectRoot: "/project", files: [file] });
+      act(() =>
+        root.render(
+          createElement(MarkdownComments, {
+            frameDocument: document,
+            source,
+            filePath: id,
+            editorVisible: true,
+            layoutAnimating: false,
+            toolbarHost: null,
+            panelHost: null,
+          }),
+        ),
+      );
+      select(
+        source,
+        [{ text: source, from: 0, to: source.length }],
+        0,
+        source.length,
+      );
+      act(() => {
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      const actions = selectionToolbar.mock.lastCall![0];
+      act(() => {
+        useDocumentStore.setState({
+          files: [{ ...file, content: "new velocity" }],
+        });
+        actions.onHighlight!("yellow");
+        actions.onAction("comment");
+      });
+      expect(setFiles).not.toHaveBeenCalled();
+      act(() => {
+        useDocumentStore.setState({ files: [file] });
+        actions.onHighlight!("yellow");
+      });
+      expect(setFiles).toHaveBeenCalledOnce();
+    } finally {
+      act(() => root.unmount());
+      document.body.removeAttribute("id");
+      useDocumentStore.setState(before, true);
+      selectionToolbar.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("anchors repeated text to its own source occurrence", () => {
     expect(
       select("same **same**", [{ text: "same", from: 7, to: 11 }], 1, 4),

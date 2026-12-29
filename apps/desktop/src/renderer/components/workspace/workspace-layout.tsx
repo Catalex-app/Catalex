@@ -32,7 +32,6 @@ import {
 import {
   createFileListSelector,
   createFilesSelector,
-  type FileListEntry,
 } from "@/lib/file-selectors";
 import { useSettingsStore } from "@/stores/settings-store";
 import { Hint } from "@/components/ui/tooltip";
@@ -55,7 +54,6 @@ import {
 import { useWorkspaceTheme } from "@/hooks/use-workspace-theme";
 import { WorkspaceHistoryControl } from "./workspace-history-control";
 import { preparePdfCommentLayout } from "@/lib/workspace-events";
-import { invoke } from "@/lib/desktop/core";
 import {
   useReviewFileNavigation,
   useWorkspaceGitConflicts,
@@ -393,11 +391,8 @@ function ProjectWorkspaceLayout() {
   const [workspaceDrawerAnchor, setWorkspaceDrawerAnchor] =
     useState<DrawerHostAnchor | null>(null);
   const [frontMorphToPanel, setFrontMorphToPanel] = useState(false);
-  const [backLayerTransform, setBackLayerTransform] = useState<string | null>(
-    null,
-  );
-  const [backLayerTransition, setBackLayerTransition] =
-    useState<string>("none");
+  const [, setBackLayerTransform] = useState<string | null>(null);
+  const [, setBackLayerTransition] = useState<string>("none");
   const [composerTransferPhase, setComposerTransferPhase] =
     useState<ComposerTransferPhase>("idle");
   const [artisanToDuetFadeActive, setArtisanToDuetFadeActive] = useState(false);
@@ -482,7 +477,7 @@ function ProjectWorkspaceLayout() {
     ? "Show sidebar"
     : "Hide sidebar";
 
-  const modeContentGroupRef = useRef<ImperativePanelGroupHandle | null>(null);
+  const _modeContentGroupRef = useRef<ImperativePanelGroupHandle | null>(null);
   const contentGroupRef = useRef<ImperativePanelGroupHandle | null>(null);
   const headerRowRef = useRef<HTMLDivElement | null>(null);
   const workspaceRowRef = useRef<HTMLDivElement | null>(null);
@@ -504,8 +499,8 @@ function ProjectWorkspaceLayout() {
     null,
   );
   const hasInitializedLayoutRef = useRef(false);
-  const hasInitializedModeLayoutRef = useRef(false);
-  const modeLayoutRef = useRef<[number, number]>(SIDECAR_MODE_LAYOUT);
+  const _hasInitializedModeLayoutRef = useRef(false);
+  const _modeLayoutRef = useRef<[number, number]>(SIDECAR_MODE_LAYOUT);
   const splitLayoutRef = useRef<[number, number]>([50, 50]);
   const workspaceChatLayoutRef = useRef<[number, number]>(
     DEFAULT_HANDOFF_LAYOUT,
@@ -796,6 +791,8 @@ function ProjectWorkspaceLayout() {
   const isEditorVisible = openColumns.includes("editor");
   const editorPaneVisible = isEditorVisible && expandedPanel !== "pdf";
   const isPdfVisible = openColumns.includes("pdf");
+  const previewPaneVisible =
+    isPdfVisible && (!expandedPanel || expandedPanel === "pdf");
   const isPreviewOnly = isPdfVisible && !isEditorVisible;
   const [{ rowWidth, workspaceWidth }, setWorkspaceWidths] = useState({
     rowWidth: 0,
@@ -925,7 +922,7 @@ function ProjectWorkspaceLayout() {
     });
   }, [hasWholeFileComparison, workspaceChatRightPanelMode, isPreviewableFile]);
 
-  const getWorkspaceChatDrawerAnchor =
+  const _getWorkspaceChatDrawerAnchor =
     useCallback((): DrawerHostAnchor | null => {
       const modeArea = modeAreaRef.current;
       if (!modeArea) return null;
@@ -1048,7 +1045,7 @@ function ProjectWorkspaceLayout() {
     };
   }, [drawerTracksEditorHalf, effectiveViewMode, isSplitFromPdfTransition]);
 
-  const getVisibleDrawerPanelAnchor =
+  const _getVisibleDrawerPanelAnchor =
     useCallback((): DrawerHostAnchor | null => {
       const modeArea = modeAreaRef.current;
       if (!modeArea) return null;
@@ -1457,7 +1454,7 @@ function ProjectWorkspaceLayout() {
     [clearComposerTransferTimers],
   );
 
-  const getBackLayerHandoffTransform = useCallback(() => {
+  const _getBackLayerHandoffTransform = useCallback(() => {
     const modeArea = modeAreaRef.current;
     if (!modeArea) return null;
     const readRect = createLayoutRectReader(modeArea);
@@ -1478,7 +1475,7 @@ function ProjectWorkspaceLayout() {
     return `translate3d(${leftWidth}px, 0, 0) scaleX(${rightScale})`;
   }, []);
 
-  const getBackLayerSidecarTransformFromDirect = useCallback(() => {
+  const _getBackLayerSidecarTransformFromDirect = useCallback(() => {
     const modeArea = modeAreaRef.current;
     if (!modeArea) return null;
     const readRect = createLayoutRectReader(modeArea);
@@ -1500,7 +1497,7 @@ function ProjectWorkspaceLayout() {
     return `translate3d(${-leftWidth}px, 0, 0) scaleX(${inverseScale})`;
   }, []);
 
-  const runCompositorTransition = useCallback(
+  const _runCompositorTransition = useCallback(
     ({
       direction,
       startAnchor,
@@ -2626,6 +2623,7 @@ function ProjectWorkspaceLayout() {
           onSettled={settleSidebar}
         >
           <Sidebar
+            collapsed={isSidebarCollapsed}
             trafficLightInset={`var(--workspace-controls-end, ${trafficLightInset}px)`}
             assistantMode={sidebarTarget?.mode ?? workspaceMode}
             onAssistantModeChange={requestWorkspaceMode}
@@ -3047,6 +3045,7 @@ function ProjectWorkspaceLayout() {
                                       <CsvTable />
                                     ) : isMarkdownDocument ? (
                                       <MarkdownPreview
+                                        previewVisible={previewPaneVisible}
                                         editorVisible={editorPaneVisible}
                                         layoutAnimating={
                                           isColumnLayoutAnimating

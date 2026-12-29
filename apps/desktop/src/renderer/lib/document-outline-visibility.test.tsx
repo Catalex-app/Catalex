@@ -1,0 +1,205 @@
+import { markdownLanguage } from "@codemirror/lang-markdown";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { Sidebar } from "@/components/workspace/sidebar";
+import { useDocumentStore } from "@/stores/document-store";
+import {
+  type DocumentOutlineFormat,
+  useDocumentOutline,
+  useVisibleDocumentSource,
+} from "./document-outline";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+test("preview freezes hidden edits and only delays edits to the same visible document", () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  function Preview({
+    source,
+    id,
+    visible,
+    immediate,
+  }: {
+    source: string | undefined;
+    id: string;
+    visible: boolean;
+    immediate: boolean;
+  }) {
+    return useVisibleDocumentSource(source, id, visible, immediate);
+  }
+  const render = (
+    source: string | undefined,
+    visible = true,
+    id = "file:a",
+    immediate = false,
+  ) =>
+    act(() =>
+      root.render(
+        <Preview
+          source={source}
+          id={id}
+          visible={visible}
+          immediate={immediate}
+        />,
+      ),
+    );
+  try {
+    render("one");
+    expect(host.textContent).toBe("one");
+    render("two");
+    act(() => vi.advanceTimersByTime(100));
+    render("three");
+    act(() => vi.advanceTimersByTime(149));
+    expect(host.textContent).toBe("one");
+    act(() => vi.advanceTimersByTime(1));
+    expect(host.textContent).toBe("three");
+    render("export");
+    expect(host.textContent).toBe("three");
+    render("export", true, "file:a", true);
+    expect(host.textContent).toBe("export");
+    expect(vi.getTimerCount()).toBe(0);
+    render("pending");
+    render("pending", false);
+    render("hidden", false);
+    act(() => vi.advanceTimersByTime(300));
+    expect(host.textContent).toBe("export");
+    render("hidden");
+    expect(host.textContent).toBe("hidden");
+    render("pending");
+    render(undefined, true, "file:b");
+    expect(host.textContent).toBe("");
+    render("another", true, "file:b");
+    expect(host.textContent).toBe("another");
+    render("standalone preview", true, "standalone");
+    act(() => vi.advanceTimersByTime(300));
+    expect(host.textContent).toBe("standalone preview");
+    render("pending", true, "standalone");
+  } finally {
+    act(() => root.unmount());
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("stale outline clicks use live line starts and collapse hides the empty state", () => {
+  const before = useDocumentStore.getState();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const navigate = vi.fn();
+  const id = "paper.md";
+  const edit = (content: string) =>
+    act(() =>
+      useDocumentStore.setState({
+        activeFileId: id,
+        files: [
+          {
+            id,
+            name: id,
+            relativePath: id,
+            absolutePath: "/paper.md",
+            type: "other",
+            isDirty: true,
+            content,
+          },
+        ],
+      }),
+    );
+  try {
+    edit("# Start\n\n## Target");
+    act(() =>
+      root.render(
+        <Sidebar disableInteractiveIntegrations onOutlineNavigate={navigate} />,
+      ),
+    );
+    const target = host.querySelector<HTMLButtonElement>(
+      '[data-outline-line="3"]',
+    )!;
+    edit("# Longer start\n\n## Target");
+    act(() => target.click());
+    expect(navigate).toHaveBeenLastCalledWith("# Longer start\n\n".length);
+    edit("# X");
+    act(() => target.click());
+    expect(navigate).toHaveBeenLastCalledWith(3);
+    const toggle = host.querySelector<HTMLButtonElement>(
+      '[data-sidebar-section="outline"] [data-sidebar-toggle]',
+    )!;
+    act(() => toggle.click());
+    expect(host.querySelector("[data-outline-line]")).toBeNull();
+    expect(host.textContent).not.toContain("No sections found");
+  } finally {
+    act(() => root.unmount());
+    useDocumentStore.setState(before, true);
+  }
+});
+
+test("outline skips closed documents, indexes the latest edit on reveal and coalesces typing", () => {
+  const parse = vi.spyOn(markdownLanguage.parser, "parse");
+  const root = createRoot(document.createElement("div"));
+  let outline: ReturnType<typeof useDocumentOutline>;
+  function Outline({
+    text,
+    visible,
+    file,
+    format,
+  }: {
+    text: string;
+    visible: boolean;
+    file: string;
+    format: DocumentOutlineFormat;
+  }) {
+    outline = useDocumentOutline(text, file, format, visible);
+    return null;
+  }
+  const render = (
+    text: string,
+    visible = true,
+    file = "a",
+    format: DocumentOutlineFormat = "markdown",
+  ) => {
+    act(() =>
+      root.render(
+        <Outline text={text} visible={visible} file={file} format={format} />,
+      ),
+    );
+    return outline;
+  };
+  try {
+    const closed = render("# Start", false);
+    expect(render("# Edited", false)).toBe(closed);
+    act(() => vi.advanceTimersByTime(300));
+    expect(parse).not.toHaveBeenCalled();
+    const open = render("# Edited");
+    expect(open.items[0].title).toBe("Edited");
+    expect(parse).toHaveBeenCalledTimes(1);
+    render("# Pending");
+    act(() => vi.advanceTimersByTime(100));
+    expect(render("Text\n# Latest")).toBe(open);
+    act(() => vi.advanceTimersByTime(149));
+    expect(parse).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(1));
+    expect(render("Text\n# Latest").positions).toEqual([
+      { line: 2, offset: 5 },
+    ]);
+    expect(parse).toHaveBeenCalledTimes(2);
+    render("# Pending");
+    expect(render("# Closed", false)).toBe(closed);
+    act(() => vi.advanceTimersByTime(300));
+    expect(parse).toHaveBeenCalledTimes(2);
+    expect(render("# Reopened").items[0].title).toBe("Reopened");
+    expect(render("# Next", true, "b").items[0].title).toBe("Next");
+    expect(
+      render("\\section{New format}", true, "b", "latex").items[0].title,
+    ).toBe("New format");
+  } finally {
+    act(() => root.unmount());
+  }
+});

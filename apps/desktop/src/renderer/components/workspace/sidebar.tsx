@@ -115,8 +115,7 @@ import {
 } from "@/lib/keyboard-shortcuts";
 import { isMarkdownFile, isMarkdownPath } from "@/lib/markdown";
 import {
-  parseDocumentOutline,
-  indexOutlinePositions,
+  useDocumentOutline,
   findCurrentOutlineLine,
 } from "@/lib/document-outline";
 import { useSidebarExtensions } from "@/lib/extensions/sidebar-sections";
@@ -657,6 +656,7 @@ function SystemPromptsSection({
 // ─── Sidebar ───
 
 interface SidebarProps {
+  collapsed?: boolean;
   onOutlineNavigate?: (position: number) => void;
   showHeaderActions?: boolean;
   onToggleSidebar?: () => void;
@@ -741,6 +741,7 @@ function SidebarWizardOnly({
 }
 
 function SidebarDefault({
+  collapsed = false,
   onOutlineNavigate,
   showHeaderActions = false,
   onToggleSidebar,
@@ -766,7 +767,6 @@ function SidebarDefault({
     () => files.find((file) => file.id === activeFileId),
     [activeFileId, files],
   );
-  const activeFileContent = activeFile?.content ?? "";
   const requestJumpToPosition = useDocumentStore(
     (s) => s.requestJumpToPosition,
   );
@@ -822,17 +822,16 @@ function SidebarDefault({
   const activeOutlineIsMarkdown = Boolean(
     activeFile && isMarkdownFile(activeFile),
   );
-  const toc = useMemo(
-    () =>
-      parseDocumentOutline(
-        activeFileContent,
-        activeOutlineIsMarkdown ? "markdown" : "latex",
-      ),
-    [activeFileContent, activeOutlineIsMarkdown],
-  );
-  const outlinePositionIndex = useMemo(
-    () => indexOutlinePositions(activeFileContent, toc),
-    [activeFileContent, toc],
+  const outlineVisible = !collapsed && !closed.outline;
+  const {
+    items: toc,
+    positions: outlinePositionIndex,
+    source: outlineSource,
+  } = useDocumentOutline(
+    activeFile?.content,
+    activeFileId,
+    activeOutlineIsMarkdown ? "markdown" : "latex",
+    outlineVisible,
   );
   // Subscribe to the derived heading, not the cursor, so movement within a section does not rerender the sidebar.
   const currentOutlineLine = useDocumentStore(
@@ -849,15 +848,33 @@ function SidebarDefault({
   );
   const handleTocClick = useCallback(
     (line: number) => {
-      const lines = activeFileContent.split("\n");
-      let position = 0;
-      for (let i = 0; i < line - 1 && i < lines.length; i++) {
-        position += lines[i].length + 1;
+      const liveContent = useDocumentStore
+        .getState()
+        .files.find((file) => file.id === activeFileId)?.content;
+      if (liveContent === undefined) return;
+      let position =
+        outlinePositionIndex.find((item) => item.line === line)?.offset ?? 0;
+      if (liveContent !== outlineSource || position > liveContent.length) {
+        position = 0;
+        for (let current = 1; current < line; current++) {
+          const end = liveContent.indexOf("\n", position);
+          if (end === -1) {
+            position = liveContent.length;
+            break;
+          }
+          position = end + 1;
+        }
       }
       if (onOutlineNavigate) onOutlineNavigate(position);
       else requestJumpToPosition(position);
     },
-    [activeFileContent, requestJumpToPosition, onOutlineNavigate],
+    [
+      activeFileId,
+      outlinePositionIndex,
+      outlineSource,
+      requestJumpToPosition,
+      onOutlineNavigate,
+    ],
   );
 
   // ─── Render ───

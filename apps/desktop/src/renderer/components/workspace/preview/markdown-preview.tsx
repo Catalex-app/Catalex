@@ -99,6 +99,7 @@ import {
   resolveMarkdownThemeDirectory,
   rewriteExternalMarkdownThemeAssetUrls,
 } from "@/lib/markdown-theme";
+import { useVisibleDocumentSource } from "@/lib/document-outline";
 import { getAssetUrl } from "@/lib/project-files";
 import { useDocumentStore } from "@/stores/document-store";
 import { useSettingsStore } from "@/stores/settings-store";
@@ -134,6 +135,12 @@ function markdownThemeIdForSelection(selection: string) {
   return isBuiltInMarkdownTheme(selection)
     ? selection
     : externalMarkdownThemeId(selection);
+}
+
+function waitForPaint() {
+  return new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
 }
 
 async function exportMarkdownPdfNative(
@@ -235,9 +242,7 @@ async function exportMarkdownPdfNative(
       ...Array.from(printRoot.querySelectorAll("img"), (image) =>
         image.decode().catch(() => undefined),
       ),
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
+      waitForPaint(),
     ]);
     return await invoke<boolean>("export_markdown_pdf_native", { filePath });
   } finally {
@@ -432,6 +437,7 @@ function sourceRangeFromNode(
 export function MarkdownPreview({
   content,
   editorVisible = false,
+  previewVisible = true,
   commentScope,
   markdownView,
   layoutAnimating = false,
@@ -445,6 +451,7 @@ export function MarkdownPreview({
 }: {
   content?: string;
   editorVisible?: boolean;
+  previewVisible?: boolean;
   commentScope?: string | null;
   markdownView?: MarkdownView;
   layoutAnimating?: boolean;
@@ -668,10 +675,13 @@ export function MarkdownPreview({
   );
   const activeFile = files.find((file) => file.id === activeFileId);
   const markdownSource =
-    content ??
-    (activeFile && isMarkdownFile(activeFile)
-      ? (activeFile.content ?? "")
-      : "");
+    content ?? (isMarkdownFile(activeFile) ? activeFile?.content : undefined);
+  const renderedSource = useVisibleDocumentSource(
+    markdownSource,
+    standalone ? "standalone" : `file:${activeFileId}`,
+    previewVisible || isExportingPdf,
+    isExportingPdf,
+  );
   const search = usePreviewSearch(searchScope, activeFileId, {
     frameDocument,
     available: !editorVisible,
@@ -685,16 +695,16 @@ export function MarkdownPreview({
   const markdownSearch = useMarkdownSearch(
     search,
     frameDocument,
-    markdownSource,
+    renderedSource,
     beforeSearchScroll,
   );
   const lineStartOffsets = useMemo(() => {
     const offsets = [0];
-    for (let index = 0; index < markdownSource.length; index += 1) {
-      if (markdownSource[index] === "\n") offsets.push(index + 1);
+    for (let index = 0; index < renderedSource.length; index += 1) {
+      if (renderedSource[index] === "\n") offsets.push(index + 1);
     }
     return offsets;
-  }, [markdownSource]);
+  }, [renderedSource]);
   const themeFiles = useMemo(
     () =>
       files
@@ -992,6 +1002,8 @@ export function MarkdownPreview({
       });
       if (!filePath) return;
 
+      // Let the flushed preview commit even when the save dialog returns immediately.
+      await waitForPaint();
       const exportedNatively = await exportMarkdownPdfNative(
         frameDocument,
         activeFile.name,
@@ -1054,13 +1066,24 @@ export function MarkdownPreview({
     [frameDocument],
   );
 
+  const jumpFromPreview = useCallback(
+    (position: number) => {
+      const state = useDocumentStore.getState();
+      if (state.activeFileId !== activeFileId) return;
+      const source = state.files.find(
+        (file) => file.id === activeFileId,
+      )?.content;
+      if (source === undefined) return;
+      state.requestJumpToPosition(Math.min(position, source.length), true);
+    },
+    [activeFileId],
+  );
+
   const navigatePreviewToEditor = useCallback(() => {
     if (!frameDocument) return;
     const position = sourcePositionAtPreviewCenter(frameDocument);
-    if (position !== undefined) {
-      useDocumentStore.getState().requestJumpToPosition(position, true);
-    }
-  }, [frameDocument]);
+    if (position !== undefined) jumpFromPreview(position);
+  }, [frameDocument, jumpFromPreview]);
 
   useEffect(() => {
     if (!outlineTrackingEnabled || !frameDocument || scrollSyncPaused) return;
@@ -1145,7 +1168,7 @@ export function MarkdownPreview({
         const targetScrollTop =
           target.position <= 0
             ? 0
-            : target.position >= markdownSource.length
+            : target.position >= renderedSource.length
               ? maxScrollTop
               : Math.max(
                   0,
@@ -1165,7 +1188,7 @@ export function MarkdownPreview({
       }),
     [
       frameDocument,
-      markdownSource.length,
+      renderedSource.length,
       scrollSyncEnabled,
       scrollSyncTarget,
       scrollSyncPaused,
@@ -1199,7 +1222,7 @@ export function MarkdownPreview({
         return;
       }
       lastNavigation = { position: range.start, timestamp };
-      useDocumentStore.getState().requestJumpToPosition(range.start, true);
+      jumpFromPreview(range.start);
     };
     const handleSecondClick = (event: MouseEvent) => {
       if (event.detail >= 2) navigateEventTargetToEditor(event);
@@ -1213,7 +1236,7 @@ export function MarkdownPreview({
       frameDocument.removeEventListener("click", handleSecondClick);
       frameDocument.removeEventListener("dblclick", handleDoubleClick);
     };
-  }, [frameDocument]);
+  }, [frameDocument, jumpFromPreview]);
 
   useEffect(() => {
     if (!frameDocument || !syncNavigationRequest) return;
@@ -1234,14 +1257,40 @@ export function MarkdownPreview({
     syncNavigationRequest,
   ]);
 
+  // File bodies change on every edit. Only path changes affect link resolution.
+  const pathKey = useMemo(
+    () =>
+      files
+        .map((file) => `${file.id}\0${file.relativePath}\0${file.absolutePath}`)
+        .join("\0"),
+    [files],
+  );
+  const linkFiles = useMemo(
+    () =>
+      files.map(({ id, relativePath, absolutePath, name, type }) => ({
+        id,
+        relativePath,
+        absolutePath,
+        name,
+        type,
+        isDirty: false,
+      })),
+    [pathKey],
+  );
+
   // Keep the rendered nodes stable while search state changes, so DOM ranges
   // and the user's text selection stay attached to the document.
   const renderedMarkdown = useMemo(() => {
+    const activeFile = linkFiles.find((file) => file.id === activeFileId);
     if (!standalone && (!activeFile || !isMarkdownFile(activeFile)))
       return null;
     const resolveSource = (source: string | undefined) => {
       if (!source || !activeFile) return source;
-      const resolved = resolveMarkdownProjectFile(source, activeFile, files);
+      const resolved = resolveMarkdownProjectFile(
+        source,
+        activeFile,
+        linkFiles,
+      );
       return resolved
         ? `${getAssetUrl(resolved.file.absolutePath)}${resolved.suffix}`
         : source;
@@ -1315,7 +1364,7 @@ export function MarkdownPreview({
                   ? null
                   : href?.startsWith("#")
                     ? { file: activeFile, suffix: href }
-                    : resolveMarkdownProjectFile(href, activeFile, files);
+                    : resolveMarkdownProjectFile(href, activeFile, linkFiles);
                 if (activeFile && resolved) {
                   return (
                     <a
@@ -1337,7 +1386,10 @@ export function MarkdownPreview({
                               ? {
                                   fileId: activeFile.id,
                                   name: activeFile.name,
-                                  content: activeFile.content,
+                                  content:
+                                    before.files.find(
+                                      (file) => file.id === activeFile.id,
+                                    )?.content ?? renderedSource,
                                   top: scroll.scrollTop,
                                   left: scroll.scrollLeft,
                                   position:
@@ -1348,11 +1400,15 @@ export function MarkdownPreview({
                                   sessionId: before.agentWorkspaceSessionId,
                                 }
                               : null;
+                          const linkedFile = before.files.find(
+                            (file) => file.id === resolved.file.id,
+                          );
                           if (
-                            resolved.file.content === undefined &&
-                            !resolved.file.isBinary &&
-                            resolved.file.type !== "image" &&
-                            resolved.file.type !== "pdf"
+                            linkedFile &&
+                            linkedFile.content === undefined &&
+                            !linkedFile.isBinary &&
+                            linkedFile.type !== "image" &&
+                            linkedFile.type !== "pdf"
                           )
                             await before.loadFileContent(resolved.file.id);
                           const state = useDocumentStore.getState();
@@ -1422,17 +1478,17 @@ export function MarkdownPreview({
               },
             }}
           >
-            {markdownSource}
+            {renderedSource}
           </ReactMarkdown>,
           frameDocument.getElementById("write")!,
         )
       : null;
   }, [
-    activeFile,
-    files,
+    activeFileId,
+    linkFiles,
     frameDocument,
     standalone,
-    markdownSource,
+    renderedSource,
     lineStartOffsets,
     setActiveFile,
     openFileInBackground,
@@ -1835,7 +1891,8 @@ export function MarkdownPreview({
             onToolbarVisibilityChange={setCommentToolbarVisible}
             panelHost={commentPanel}
             closeSearch={search.open ? search.close : undefined}
-            source={markdownSource}
+            previewVisible={previewVisible}
+            source={renderedSource}
             filePath={activeFile.relativePath}
           />
         )}

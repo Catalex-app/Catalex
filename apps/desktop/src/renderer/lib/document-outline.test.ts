@@ -1,11 +1,56 @@
 import { describe, expect, it } from "vitest";
 import {
   parseDocumentOutline,
+  parseDocumentOutlineWithPositions,
   indexOutlinePositions,
   findCurrentOutlineLine,
 } from "./document-outline";
 
 describe("document outline", () => {
+  it("indexes Markdown headings at line starts including indentation and Setext", () => {
+    const content = "# First\n\n📝 notes\r\n\r\n  ## Second\n\n  Last\n  ----";
+    const { items, positions } = parseDocumentOutlineWithPositions(
+      content,
+      "markdown",
+    );
+    expect(items).toEqual([
+      { level: 1, number: "", title: "First", line: 1 },
+      { level: 2, number: "", title: "Second", line: 5 },
+      { level: 2, number: "", title: "Last", line: 7 },
+    ]);
+    expect(positions).toEqual([
+      { line: 1, offset: 0 },
+      { line: 5, offset: content.indexOf("  ##") },
+      { line: 7, offset: content.indexOf("  Last") },
+    ]);
+    expect(indexOutlinePositions(content, items)).toEqual(positions);
+  });
+
+  it("indexes LaTeX through blank lines, comments and escaped percent signs", () => {
+    const content = String.raw`\chapter{Start}
+% \section{Hidden}
+
+Plain text
+  10\% \section*{Visible} % \section{Ignored}
+\\% \section{Hidden}
+  \subsection{End}`;
+    const { items, positions } = parseDocumentOutlineWithPositions(
+      content,
+      "latex",
+    );
+    expect(items).toEqual([
+      { level: 1, number: "1", title: "Start", line: 1 },
+      { level: 2, number: "1.1", title: "Visible", line: 5 },
+      { level: 3, number: "1.1.1", title: "End", line: 7 },
+    ]);
+    expect(positions).toEqual([
+      { line: 1, offset: 0 },
+      { line: 5, offset: content.indexOf("  10") },
+      { line: 7, offset: content.indexOf("  \\subsection") },
+    ]);
+    expect(indexOutlinePositions(content, items)).toEqual(positions);
+  });
+
   it("extracts Markdown ATX headings with levels, numbers, and source lines", () => {
     const content = `# Introduction
 

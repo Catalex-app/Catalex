@@ -263,8 +263,10 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
           page,
           `../../output/playwright/markdown-menu-${forward ? "forward" : "back"}-midpoint.png`,
         );
-        await surface.evaluate((el) => {
+        await surface.evaluate(async (el) => {
           for (const animation of el.getAnimations()) animation.finish();
+          // Let the resize transition handle finish before reversing direction.
+          await new Promise(requestAnimationFrame);
         });
         const after = await surface.boundingBox();
         expect(middle!.width).toBeGreaterThan(
@@ -735,6 +737,8 @@ test("highlights fenced code across preview themes while preserving text and pla
   ].join("\n\n");
   await page.locator(".cm-content").fill(source);
   const preview = page.frameLocator('iframe[title="README.md preview"]');
+  // Both the initial sample and the replacement contain a "const" keyword.
+  await expect(preview.locator("h1")).toHaveText("Code samples");
   const code = preview.locator("pre code.language-ts");
   const keyword = code.locator(".hljs-keyword");
   await expect(keyword).toHaveText("const");

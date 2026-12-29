@@ -58,6 +58,14 @@ import {
 
 const emptyLookup = async () => [];
 
+function isCurrentSource(filePath: string, source: string) {
+  return (
+    useDocumentStore
+      .getState()
+      .files.find((file) => file.relativePath === filePath)?.content === source
+  );
+}
+
 /** Markdown supplies source geometry; the PDF preview owns all comment UI. */
 export function MarkdownComments({
   frameDocument,
@@ -65,6 +73,7 @@ export function MarkdownComments({
   filePath,
   commentScope,
   editorVisible,
+  previewVisible = true,
   layoutAnimating,
   toolbarHost,
   panelHost,
@@ -76,6 +85,7 @@ export function MarkdownComments({
   filePath: string;
   commentScope?: string | null;
   editorVisible: boolean;
+  previewVisible?: boolean;
   layoutAnimating: boolean;
   toolbarHost: HTMLDivElement | null;
   panelHost: HTMLDivElement | null;
@@ -100,7 +110,14 @@ export function MarkdownComments({
   );
   const agentWorkspaceRoot = useDocumentStore((s) => s.agentWorkspaceRoot);
   const draftSessionId = useDocumentStore((s) => s.agentWorkspaceSessionId);
-  const projectFiles = useDocumentStore((s) => s.files);
+  // Wait for the iframe to catch up before matching live comment offsets.
+  const projectFile = useDocumentStore((s) =>
+    previewVisible
+      ? s.files.find(
+          (file) => file.relativePath === filePath && file.content === source,
+        )
+      : undefined,
+  );
   const visible = useSettingsStore(
     (s) => s.displayComments && s.showPdfComments,
   );
@@ -160,11 +177,8 @@ export function MarkdownComments({
     range: CommentRange;
   } | null>(null);
   const targets = useMemo(
-    () =>
-      pdfCommentTargets(projectFiles, files).filter(
-        (target) => target.filePath === filePath,
-      ),
-    [projectFiles, files, filePath],
+    () => (projectFile ? pdfCommentTargets([projectFile], files) : []),
+    [projectFile, files],
   );
   const navigate = useCallback(
     (target: PdfCommentTarget) => {
@@ -263,6 +277,7 @@ export function MarkdownComments({
     const click = (event: MouseEvent) => {
       if (
         event.detail > 1 ||
+        !isCurrentSource(filePath, source) ||
         !frameDocument.getSelection()?.isCollapsed ||
         (event.target as Element).closest?.("a, button")
       )
@@ -338,14 +353,21 @@ export function MarkdownComments({
 
   const sidebarMoving = useSidebarMotion();
   useEffect(() => {
-    if (sidebarMoving) return;
+    if (!previewVisible || !projectFile || sidebarMoving) return;
     const update = () => {
       const scroll = frameDocument.scrollingElement;
       const scrollTop = scroll?.scrollTop ?? 0;
       const scrollLeft = scroll?.scrollLeft ?? 0;
-      const spans = [
-        ...frameDocument.querySelectorAll<HTMLElement>("[data-comment-start]"),
-      ];
+      const spans = targets.length
+        ? Array.from(
+            frameDocument.querySelectorAll<HTMLElement>("[data-comment-start]"),
+            (span) => ({
+              span,
+              from: Number(span.dataset.commentStart),
+              to: Number(span.dataset.commentEnd),
+            }),
+          )
+        : [];
       const writeBounds = frameDocument
         .getElementById("write")!
         .getBoundingClientRect();
@@ -361,9 +383,7 @@ export function MarkdownComments({
             : original;
         const comment = target.comment;
         const targetRanges: PreviewCommentRegion["ranges"][number][] = [];
-        for (const span of spans) {
-          const from = Number(span.dataset.commentStart);
-          const to = Number(span.dataset.commentEnd);
+        for (const { span, from, to } of spans) {
           if (to <= comment.from || from >= comment.to || !span.firstChild)
             continue;
           const offsets = markdownTextOffsets(span, source);
@@ -460,7 +480,15 @@ export function MarkdownComments({
       frameDocument.removeEventListener("scroll", schedule, true);
       frameDocument.defaultView?.removeEventListener("resize", schedule);
     };
-  }, [targets, frameDocument, source, rangePreview, sidebarMoving]);
+  }, [
+    targets,
+    frameDocument,
+    source,
+    rangePreview,
+    sidebarMoving,
+    previewVisible,
+    projectFile,
+  ]);
 
   const actionsFor = useCallback(
     (target: PdfCommentTarget): InlineCommentActions => {
@@ -482,7 +510,8 @@ export function MarkdownComments({
           commentScope !== undefined || isReferencePanelWindow()
             ? undefined
             : (comment) => attachCommentToChat(projectRoot, filePath, comment),
-        onResize: (id, range) =>
+        onResize: (id, range) => {
+          if (!isCurrentSource(filePath, source)) return;
           setFiles(
             (current) => ({
               ...current,
@@ -498,7 +527,8 @@ export function MarkdownComments({
               ),
             }),
             true,
-          ),
+          );
+        },
         onSave: (_id, text) => update((c) => saveCommentText(c, text)),
         onEdit: () => {
           update(beginCommentEdit);
@@ -527,6 +557,7 @@ export function MarkdownComments({
     },
     [
       filePath,
+      source,
       setFiles,
       projectRoot,
       commentScope,
@@ -554,7 +585,8 @@ export function MarkdownComments({
     sourceRange: ReturnType<typeof markdownSelectionRange>,
     highlightColor?: CommentColor,
   ) => {
-    if (!sourceRange || !commentsLoaded) return;
+    if (!sourceRange || !commentsLoaded || !isCurrentSource(filePath, source))
+      return;
     const id = crypto.randomUUID();
     const draftComment = {
       id,

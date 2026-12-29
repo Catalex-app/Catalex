@@ -128,6 +128,22 @@ function renderFocusedEditor({ host, root }: ReturnType<typeof setupEditor>) {
   return { view, toolbar };
 }
 
+it("clamps stale jumps to the editor document and consumes each request", () => {
+  const editor = setupEditor();
+  try {
+    const { view } = renderFocusedEditor(editor);
+    const get = useDocumentStore.getState;
+    act(() => get().requestJumpToPosition(editor.content.length + 10));
+    expect(view.state.selection.main.head).toBe(editor.content.length);
+    expect(get().jumpToPosition).toBeNull();
+    act(() => get().requestJumpToPosition(-1));
+    expect(view.state.selection.main.head).toBe(0);
+    expect(get().jumpToPosition).toBeNull();
+  } finally {
+    editor.cleanup();
+  }
+});
+
 it.each([
   "word",
   "document",

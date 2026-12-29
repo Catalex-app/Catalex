@@ -3997,18 +3997,22 @@ export function LatexEditor({
   useEffect(() => {
     const view = viewRef.current;
     if (!view || jumpToPosition === null) return;
+    const position = Math.min(
+      Math.max(0, jumpToPosition),
+      view.state.doc.length,
+    );
     if (pendingChangeRef.current?.source === "proposal") {
       proposalNeedsCenterRef.current = false;
       mergeAutoCenterTokenRef.current += 1;
     }
     if (scrollSyncEnabled) {
-      lastScrollSyncPositionRef.current = jumpToPosition;
+      lastScrollSyncPositionRef.current = position;
       ignoreScrollSyncUntilRef.current = performance.now() + 250;
     }
     view.dispatch({
-      selection: { anchor: jumpToPosition },
+      selection: { anchor: position },
     });
-    scrollToEditorPosition(view, jumpToPosition, {
+    scrollToEditorPosition(view, position, {
       highlight: jumpToPositionHighlight,
     });
     view.focus();
