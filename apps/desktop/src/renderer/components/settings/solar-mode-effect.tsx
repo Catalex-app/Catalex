@@ -3,12 +3,10 @@ import { type SolarModeLevel, useSettingsStore } from "@/stores/settings-store";
 
 const SETTINGS_CHANNEL = "catalex-settings";
 
-type SettingsChannelMessage =
-  | "settings-changed"
-  | {
-      type: "solar-mode-preview";
-      level: SolarModeLevel;
-    };
+type SettingsChannelMessage = {
+  type: "solar-mode-preview";
+  level: SolarModeLevel;
+};
 
 function broadcastSettingsMessage(message: SettingsChannelMessage) {
   if (typeof window === "undefined" || !("BroadcastChannel" in window)) return;
@@ -18,8 +16,18 @@ function broadcastSettingsMessage(message: SettingsChannelMessage) {
   channel.close();
 }
 
+// Explicit reconciliation for callers that write localStorage directly.
+// Ordinary persisted controls already notify other windows via storage.
 export function broadcastSettingsChanged() {
-  broadcastSettingsMessage("settings-changed");
+  void useSettingsStore.persist.rehydrate();
+  broadcastSolarModePreview(useSettingsStore.getState().solarModeLevel);
+}
+
+export function saveSolarModeLevel(level: SolarModeLevel) {
+  const settings = useSettingsStore.getState();
+  settings.setSolarModeLevel(level);
+  // A same-value commit has no storage event to clear a transient preview.
+  if (level === settings.solarModeLevel) broadcastSolarModePreview(level);
 }
 
 export function broadcastSolarModePreview(level: SolarModeLevel) {
@@ -65,10 +73,6 @@ export function SolarModeEffect() {
   }, [solarModeLevel]);
 
   useEffect(() => {
-    const rehydrateSettings = () => {
-      void useSettingsStore.persist.rehydrate();
-    };
-
     const channel =
       "BroadcastChannel" in window
         ? new BroadcastChannel(SETTINGS_CHANNEL)
@@ -80,10 +84,7 @@ export function SolarModeEffect() {
           event.data?.type === "solar-mode-preview"
         ) {
           applySolarModeLevel(event.data.level);
-          return;
         }
-
-        rehydrateSettings();
       };
     }
 

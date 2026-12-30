@@ -1,9 +1,17 @@
 import { useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { invoke } from "@/lib/desktop/core";
 import { useProjectStore } from "@/stores/project-store";
 
 export function useProjectOwnership() {
-  const recentProjects = useProjectStore((state) => state.recentProjects);
+  const paths = useProjectStore(
+    useShallow((state) => state.recentProjects.map((project) => project.path)),
+  );
+  const roles = useProjectStore(
+    useShallow((state) =>
+      state.recentProjects.map((project) => project.role ?? "author"),
+    ),
+  );
   const [owners, setOwners] = useState<Record<string, string | null>>({});
   useEffect(() => {
     if (!window.catalex) return;
@@ -15,8 +23,11 @@ export function useProjectOwnership() {
         const next = await invoke<Record<string, string | null>>(
           "desktop:project:owners",
           {
-            paths: recentProjects.map((project) => project.path),
-            projects: recentProjects.map(({ path, role }) => ({ path, role })),
+            paths,
+            projects: paths.map((path, index) => ({
+              path,
+              role: roles[index],
+            })),
           },
         );
         if (!disposed && current === revision) setOwners(next);
@@ -33,6 +44,6 @@ export function useProjectOwnership() {
       disposed = true;
       unsubscribe();
     };
-  }, [recentProjects]);
+  }, [paths, roles]);
   return owners;
 }

@@ -7,6 +7,7 @@ import { useReviewerStageProposalInput } from "@/hooks/use-reviewer-workflow";
 import { registerReviewerWorkflowFlush } from "@/lib/reviewer-workflow";
 import { invoke } from "@/lib/desktop/core";
 import * as projectFiles from "@/lib/project-files";
+import { prepareProjectExit } from "@/lib/project-chat-lifecycle";
 import * as workspaceStorage from "@/lib/workspace-state-storage";
 import { useAgentReviewQueueStore } from "@/stores/agent-review-queue-store";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
@@ -124,6 +125,95 @@ beforeEach(() => {
 });
 
 describe("agent draft queue", () => {
+  it("blocks exit until a failed enqueue is saved even without an active review", async () => {
+    const queue = useAgentReviewQueueStore.getState();
+    const full = () => {
+      throw new Error("quota");
+    };
+    await vi.mocked(localStorage.setItem).withImplementation(full, async () => {
+      await expect(queue.enqueue(session("a"))).rejects.toThrow("quota");
+      await expect(prepareProjectExit()).rejects.toThrow("quota");
+    });
+    expect(useAgentChatStore.getState().isLeavingProject).toBe(false);
+    queue.captureEdits();
+    await useAgentReviewQueueStore.persist.rehydrate();
+    expect(useAgentReviewQueueStore.getState().entries).toMatchObject([
+      { session: { sessionId: "a" }, phase: "queued" },
+    ]);
+  });
+
+  it("serializes a review checkpoint only when a draft edit changes", async () => {
+    const queue = useAgentReviewQueueStore;
+    queue.setState({
+      entries: [
+        {
+          session: session("a"),
+          preview: preview("a"),
+          phase: "review",
+          conflicts: [],
+        },
+      ],
+    });
+    const file = {
+      id: "main.tex",
+      name: "main.tex",
+      relativePath: "main.tex",
+      absolutePath: "/a/candidate/main.tex",
+      type: "tex" as const,
+      content: "a",
+      isDirty: true,
+    };
+    const capture = queue.getState().captureEdits;
+    const serialize = vi.spyOn(JSON, "stringify");
+    vi.mocked(localStorage.setItem).mockClear();
+    try {
+      useDocumentStore.setState({
+        agentWorkspaceSessionId: "other",
+        files: [file],
+      });
+      capture();
+      useDocumentStore.setState({ agentWorkspaceSessionId: "a" });
+      capture();
+      expect(serialize).not.toHaveBeenCalled();
+      expect(localStorage.setItem).not.toHaveBeenCalled();
+      useDocumentStore.setState({ files: [{ ...file, content: "edited" }] });
+      capture();
+      capture();
+      expect(serialize).toHaveBeenCalledOnce();
+      expect(localStorage.setItem).toHaveBeenCalledOnce();
+    } finally {
+      serialize.mockRestore();
+    }
+    vi.mocked(localStorage.setItem).mockImplementationOnce(() => {
+      throw new Error("quota");
+    });
+    useDocumentStore.setState({ files: [{ ...file, content: "retry" }] });
+    await expect(prepareProjectExit()).rejects.toThrow("quota");
+    expect(useAgentChatStore.getState().isLeavingProject).toBe(false);
+    capture();
+    await queue.persist.rehydrate();
+    expect(queue.getState().entries[0].editedContents).toEqual({
+      "a-change": "retry",
+    });
+
+    useDocumentStore.setState({ files: [{ ...file, content: "latest" }] });
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      stringify.mockImplementationOnce(() => {
+        throw new Error("serialization failed");
+      });
+      expect(capture).toThrow("serialization failed");
+      await queue.getState().enqueue(session("b"));
+      stringify.mockClear();
+      vi.mocked(localStorage.setItem).mockClear();
+      capture();
+      expect(stringify).not.toHaveBeenCalled();
+      expect(localStorage.setItem).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
   it.each([
     false,
     true,

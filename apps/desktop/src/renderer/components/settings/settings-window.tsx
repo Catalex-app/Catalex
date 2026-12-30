@@ -1,3 +1,4 @@
+import { saveSolarModeLevel } from "@/components/settings/solar-mode-effect";
 import { isChatProvider } from "../../../chat-provider";
 import { CatCompanion } from "@/components/cat-companion";
 import { ProviderIcon } from "@/components/ui/provider-icon";
@@ -143,7 +144,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { invoke } from "@/lib/desktop/core";
 import { Textarea } from "@/components/ui/textarea";
-import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import {
   AppearancePicker,
   EditorColorSchemePicker,
@@ -202,9 +202,7 @@ import {
   type CodexModelId,
   type CodexReasoningEffort,
   type DefaultAgent,
-  type EditorColorScheme,
   type MarkdownMathEngine,
-  type SolarModeLevel,
   useSettingsStore,
 } from "@/stores/settings-store";
 import {
@@ -835,7 +833,6 @@ function handleExtensionReenabled(id: BuiltinExtensionId) {
     );
   if (!unassignedActions.length) return;
   useSettingsStore.setState({ keyboardShortcutOverrides: nextOverrides });
-  broadcastSettingsChanged();
   for (const action of unassignedActions) {
     toast.info(
       `${action.label} was unassigned because its shortcut is already in use.`,
@@ -1264,7 +1261,6 @@ export function SettingsWindow() {
   const setShowTooltips = useSettingsStore((s) => s.setShowTooltips);
   const setTooltipHoverDelay = useSettingsStore((s) => s.setTooltipHoverDelay);
   const solarModeLevel = useSettingsStore((s) => s.solarModeLevel);
-  const setSolarModeLevel = useSettingsStore((s) => s.setSolarModeLevel);
   const catDisplayMode = useSettingsStore((s) => s.catDisplayMode);
   const setCatDisplayMode = useSettingsStore((s) => s.setCatDisplayMode);
   const catStaticDisplay = useSettingsStore((s) => s.catStaticDisplay);
@@ -2301,18 +2297,6 @@ export function SettingsWindow() {
     return () => cancelAnimationFrame(frameId);
   }, [pendingScrollRowId, activeSection]);
 
-  const handleSolarModeChange = (level: SolarModeLevel) => {
-    setSolarModeLevel(level);
-    broadcastSettingsChanged();
-  };
-  const handleEditorFontSizeChange = (fontSize: number) => {
-    setEditorFontSize(fontSize);
-    broadcastSettingsChanged();
-  };
-  const handleEditorColorSchemeChange = (scheme: EditorColorScheme) => {
-    setEditorColorScheme(scheme);
-    broadcastSettingsChanged();
-  };
   const resetMarkdownPreviewThemes = () => {
     setMarkdownPreviewTheme(GITHUB_LIGHT_MARKDOWN_THEME_ID);
     setMarkdownPreviewLightTheme(GITHUB_LIGHT_MARKDOWN_THEME_ID);
@@ -2330,17 +2314,11 @@ export function SettingsWindow() {
     setMarkdownThemeDirectoryDraft(selected);
     setMarkdownThemeDirectory(selected);
     resetMarkdownPreviewThemes();
-    broadcastSettingsChanged();
   };
   const handleClearMarkdownThemeDirectory = () => {
     setMarkdownThemeDirectoryDraft("");
     setMarkdownThemeDirectory(null);
     resetMarkdownPreviewThemes();
-    broadcastSettingsChanged();
-  };
-  const handleLoadTyporaThemesChange = (enabled: boolean) => {
-    setMarkdownLoadTyporaThemes(enabled);
-    broadcastSettingsChanged();
   };
   const commitMarkdownThemeDirectoryDraft = () => {
     const nextDirectory = markdownThemeDirectoryDraft.trim();
@@ -2349,11 +2327,6 @@ export function SettingsWindow() {
     if (nextDirectory === currentDirectory) return;
     setMarkdownThemeDirectory(nextDirectory || null);
     resetMarkdownPreviewThemes();
-    broadcastSettingsChanged();
-  };
-  const handleSeparateMarkdownThemesChange = (enabled: boolean) => {
-    setMarkdownSeparateLightDarkThemes(enabled);
-    broadcastSettingsChanged();
   };
   const saveGlobalAgentPrompt = () => {
     if (globalPromptDraft === null) return;
@@ -2361,7 +2334,6 @@ export function SettingsWindow() {
     void useSettingsStore.persist.rehydrate();
     setGlobalAgentPrompt(globalPromptDraft);
     setGlobalPromptDraft(null);
-    broadcastSettingsChanged();
   };
   const findShortcutConflict = (
     actionId: KeyboardShortcutActionId,
@@ -2392,7 +2364,6 @@ export function SettingsWindow() {
     setKeyboardShortcut(actionId, binding);
     setRecordingShortcut(null);
     setShortcutError(null);
-    broadcastSettingsChanged();
   };
   const handleShortcutReset = (actionId: KeyboardShortcutActionId) => {
     const message = findShortcutConflict(
@@ -2406,7 +2377,6 @@ export function SettingsWindow() {
     resetKeyboardShortcut(actionId);
     if (recordingShortcut === actionId) setRecordingShortcut(null);
     setShortcutError(null);
-    broadcastSettingsChanged();
   };
   const handleShortcutResetAll = () => {
     // Reset only the shortcuts shown here. Disabled extensions retain their bindings.
@@ -2415,29 +2385,6 @@ export function SettingsWindow() {
     useSettingsStore.setState({ keyboardShortcutOverrides: remaining });
     setRecordingShortcut(null);
     setShortcutError(null);
-    broadcastSettingsChanged();
-  };
-  const handleCatDisplayModeChange = (mode: CatDisplayMode) => {
-    setCatDisplayMode(mode);
-    broadcastSettingsChanged();
-  };
-  const handleCatStaticDisplayChange = (display: CatStaticDisplay) => {
-    setCatStaticDisplay(display);
-    broadcastSettingsChanged();
-  };
-  const handleCatCustomTextChange = (text: string) => {
-    setCatCustomText(text);
-    broadcastSettingsChanged();
-  };
-  const handleCatDisplayTimezoneChange = (timezone: CatDisplayTimezone) => {
-    setCatDisplayTimezone(timezone);
-    broadcastSettingsChanged();
-  };
-  const handleCatCountdownPrecisionChange = (
-    precision: CatCountdownPrecision,
-  ) => {
-    setCatCountdownPrecision(precision);
-    broadcastSettingsChanged();
   };
   const handleSearchMatchClick = (setting: SearchMatch) => {
     if (setting.id.startsWith("agent-claude-")) selectAgentProvider("claude");
@@ -2595,7 +2542,7 @@ export function SettingsWindow() {
                         <SettingsRow id="appearance-solarize" title="Solarize">
                           <SolarizeSlider
                             value={solarModeLevel}
-                            onChange={handleSolarModeChange}
+                            onChange={saveSolarModeLevel}
                           />
                         </SettingsRow>
                         <SettingsRow id="appearance-app-zoom" title="App zoom">
@@ -2612,7 +2559,6 @@ export function SettingsWindow() {
                             label="Show minimap"
                             onCheckedChange={(enabled) => {
                               setShowEditorMinimap(enabled);
-                              broadcastSettingsChanged();
                             }}
                           />
                         </SettingsRow>
@@ -2622,7 +2568,7 @@ export function SettingsWindow() {
                         >
                           <EditorColorSchemePicker
                             value={editorColorScheme}
-                            onChange={handleEditorColorSchemeChange}
+                            onChange={setEditorColorScheme}
                           />
                         </PickerRow>
                         <SettingsRow
@@ -2631,7 +2577,7 @@ export function SettingsWindow() {
                         >
                           <EditorFontSizeDropdown
                             value={editorFontSize}
-                            onValueChange={handleEditorFontSizeChange}
+                            onValueChange={setEditorFontSize}
                           />
                         </SettingsRow>
                       </SettingsGroup>
@@ -2664,7 +2610,6 @@ export function SettingsWindow() {
                             label="Show tooltips"
                             onCheckedChange={(enabled) => {
                               setShowTooltips(enabled);
-                              broadcastSettingsChanged();
                             }}
                           />
                         </SettingsRow>
@@ -2678,7 +2623,6 @@ export function SettingsWindow() {
                             label="Tooltip hover delay"
                             onCheckedChange={(enabled) => {
                               setTooltipHoverDelay(enabled);
-                              broadcastSettingsChanged();
                             }}
                           />
                         </SettingsRow>
@@ -2702,7 +2646,7 @@ export function SettingsWindow() {
                         <SettingsDropdown
                           value={catDisplayMode}
                           options={CAT_MODE_OPTIONS}
-                          onChange={handleCatDisplayModeChange}
+                          onChange={setCatDisplayMode}
                         />
                       </SettingsRow>
                       {catDisplayMode === "ccfddl" ? (
@@ -2711,16 +2655,14 @@ export function SettingsWindow() {
                             id="cat-conference-deadline"
                             title="Conference deadline"
                           >
-                            <ConferenceDeadlinePicker
-                              onChange={broadcastSettingsChanged}
-                            />
+                            <ConferenceDeadlinePicker />
                           </SettingsRow>
                           <SettingsRow id="cat-time-zone" title="Time zone">
                             <div className="ml-auto flex min-w-0 flex-col items-end gap-1">
                               <SettingsDropdown
                                 value={catDisplayTimezone}
                                 options={CAT_TIMEZONE_OPTIONS}
-                                onChange={handleCatDisplayTimezoneChange}
+                                onChange={setCatDisplayTimezone}
                               />
                               <span className="max-w-sm truncate text-muted-foreground text-xs">
                                 {formatDeadlinePreview(
@@ -2734,7 +2676,7 @@ export function SettingsWindow() {
                             <SettingsDropdown
                               value={catCountdownPrecision}
                               options={CAT_COUNTDOWN_OPTIONS}
-                              onChange={handleCatCountdownPrecisionChange}
+                              onChange={setCatCountdownPrecision}
                             />
                           </SettingsRow>
                         </>
@@ -2744,7 +2686,7 @@ export function SettingsWindow() {
                             <SettingsDropdown
                               value={catStaticDisplay}
                               options={CAT_STATIC_OPTIONS}
-                              onChange={handleCatStaticDisplayChange}
+                              onChange={setCatStaticDisplay}
                             />
                           </SettingsRow>
                           {catStaticDisplay === "custom" ? (
@@ -2757,7 +2699,7 @@ export function SettingsWindow() {
                                 className="w-56"
                                 maxLength={28}
                                 onChange={(event) =>
-                                  handleCatCustomTextChange(event.target.value)
+                                  setCatCustomText(event.target.value)
                                 }
                                 value={catCustomText}
                               />
@@ -2993,7 +2935,6 @@ export function SettingsWindow() {
                               options={AGENT_MODE_OPTIONS}
                               onChange={(mode) => {
                                 setDefaultAgentExecutionMode(mode);
-                                broadcastSettingsChanged();
                               }}
                             />
                           </SettingsRow>
@@ -3291,7 +3232,6 @@ export function SettingsWindow() {
                             options={MARKDOWN_MATH_ENGINE_OPTIONS}
                             onChange={(engine) => {
                               setDefaultMarkdownMathEngine(engine);
-                              broadcastSettingsChanged();
                             }}
                           />
                         </SettingsRow>
@@ -3302,7 +3242,7 @@ export function SettingsWindow() {
                           <SettingsSwitch
                             checked={markdownLoadTyporaThemes}
                             label="Load Typora themes"
-                            onCheckedChange={handleLoadTyporaThemesChange}
+                            onCheckedChange={setMarkdownLoadTyporaThemes}
                           />
                         </SettingsRow>
                         {markdownLoadTyporaThemes ? (
@@ -3382,7 +3322,7 @@ export function SettingsWindow() {
                           <SettingsSwitch
                             checked={markdownSeparateLightDarkThemes}
                             label="Separate light and dark Markdown themes"
-                            onCheckedChange={handleSeparateMarkdownThemesChange}
+                            onCheckedChange={setMarkdownSeparateLightDarkThemes}
                           />
                         </SettingsRow>
                         {markdownSeparateLightDarkThemes ? (
@@ -3397,7 +3337,6 @@ export function SettingsWindow() {
                                 renderIcon={renderMarkdownThemeIcon}
                                 onChange={(value) => {
                                   setMarkdownPreviewLightTheme(value);
-                                  broadcastSettingsChanged();
                                 }}
                               />
                             </SettingsRow>
@@ -3411,7 +3350,6 @@ export function SettingsWindow() {
                                 renderIcon={renderMarkdownThemeIcon}
                                 onChange={(value) => {
                                   setMarkdownPreviewDarkTheme(value);
-                                  broadcastSettingsChanged();
                                 }}
                               />
                             </SettingsRow>
@@ -3427,7 +3365,6 @@ export function SettingsWindow() {
                               renderIcon={renderMarkdownThemeIcon}
                               onChange={(value) => {
                                 setMarkdownPreviewTheme(value);
-                                broadcastSettingsChanged();
                               }}
                             />
                           </SettingsRow>
@@ -3500,7 +3437,6 @@ export function SettingsWindow() {
                             useSettingsStore.setState({
                               autoDownloadUpdates: value,
                             });
-                            broadcastSettingsChanged();
                           }}
                         />
                       </SettingsRow>

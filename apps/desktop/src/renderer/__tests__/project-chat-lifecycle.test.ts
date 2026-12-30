@@ -1030,9 +1030,11 @@ describe("project chat lifecycle", () => {
     );
   });
 
-  it("blocks departure on a storage error", async () => {
-    vi.mocked(localStorage.setItem).mockImplementationOnce(() => {
-      throw new Error("quota");
+  it("blocks departure when the chat checkpoint cannot be stored", async () => {
+    const invokeNormally = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "desktop:chat:checkpoint-save") throw new Error("quota");
+      return invokeNormally(command, args);
     });
     await expect(prepareProjectExit()).rejects.toThrow("quota");
     expect(useAgentChatStore.getState().isLeavingProject).toBe(false);

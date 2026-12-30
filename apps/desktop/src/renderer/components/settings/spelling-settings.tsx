@@ -12,7 +12,6 @@ import {
 } from "@/lib/spelling/types";
 import { SettingsDropdown } from "./settings-dropdown";
 import { SettingsGroup, SettingsRow } from "./settings-layout";
-import { broadcastSettingsChanged } from "./solar-mode-effect";
 
 export function SpellingSettings() {
   const spellingLanguage = useSettingsStore((s) => s.spellingLanguage);
@@ -34,7 +33,6 @@ export function SpellingSettings() {
               useSettingsStore
                 .getState()
                 .setSpellingLanguage(normalizeSpellingLanguage(value));
-              broadcastSettingsChanged();
             }}
           />
         </SettingsRow>
@@ -56,7 +54,6 @@ export function SpellingSettings() {
                         title={`Remove ${word}`}
                         onClick={() => {
                           useSettingsStore.getState().removeSpellingWord(word);
-                          broadcastSettingsChanged();
                         }}
                       >
                         <Trash2Icon />

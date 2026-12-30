@@ -2,12 +2,18 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useUpdater } from "./use-updater";
-import { useUpdaterStore } from "@/stores/updater-store";
+import { initializeUpdater, useUpdaterStore } from "@/stores/updater-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { check, UpdateUnavailableError } from "@/lib/desktop/updater";
 import { open } from "@/lib/desktop/shell";
 import { relaunch } from "@/lib/desktop/process";
 vi.mock("@/lib/desktop/updater", () => ({
+  getUpdateState: async () => ({
+    status: "idle",
+    revision: 0,
+    update: null,
+    checking: false,
+  }),
   check: vi.fn(),
   UpdateUnavailableError: class extends Error {},
 }));
@@ -276,4 +282,36 @@ it("never checks merely because views mount and ignores older host snapshots", a
   const next = await renderUpdater({ startCheck: false });
   expect(next.result.current.notice.state).toBe("available");
   expect(check).not.toHaveBeenCalled();
+});
+
+it("refreshes native updater preferences only for effective skip or auto-download changes", async () => {
+  const previous = window.catalex;
+  const invoke = vi.fn();
+  const settings = useSettingsStore.getState();
+  useSettingsStore.setState({
+    skippedUpdateVersions: ["1.2.3"],
+    autoDownloadUpdates: false,
+  });
+  window.catalex = {
+    invoke,
+    listen: () => () => {},
+  } as unknown as typeof window.catalex;
+  try {
+    await initializeUpdater();
+    useSettingsStore.getState().setEditorColorScheme("ocean");
+    await useSettingsStore.persist.rehydrate();
+    useSettingsStore.setState({
+      skippedUpdateVersions: ["1.2.3", "1.2.3", ""],
+    });
+    expect(invoke).not.toHaveBeenCalled();
+    useSettingsStore.getState().skipUpdateVersion("1.2.4");
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(
+      "desktop:updater:preferences",
+    );
+    useSettingsStore.setState({ autoDownloadUpdates: true });
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally {
+    window.catalex = previous;
+    useSettingsStore.setState(settings, true);
+  }
 });

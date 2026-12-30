@@ -23,7 +23,10 @@ import {
 } from "@/lib/workspace-state-storage";
 import { toast } from "sonner";
 import { persist } from "zustand/middleware";
-import { synchronizePersistedStore } from "@/lib/persisted-store-sync";
+import {
+  ownsWorkspaceState,
+  synchronizePersistedStore,
+} from "@/lib/persisted-store-sync";
 import { useDocumentStore } from "./document-store";
 import { createLogger } from "@/lib/debug/logger";
 import { useHistoryStore } from "./history-store";
@@ -1482,7 +1485,7 @@ export const useProposedChangesStore = create<ProposedChangesState>()(
   ),
 );
 
-synchronizePersistedStore(useProposedChangesStore);
+if (ownsWorkspaceState()) synchronizePersistedStore(useProposedChangesStore);
 
 /** Navigate only after the file decision has finished refreshing the draft. */
 export async function settleFileReview(id: string, accept: boolean) {

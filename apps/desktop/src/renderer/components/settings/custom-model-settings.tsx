@@ -23,7 +23,6 @@ import {
   customModelIdError,
   type CustomModel,
 } from "@/lib/custom-models";
-import { broadcastSettingsChanged } from "./solar-mode-effect";
 
 export function CustomModelSettings({
   provider,
@@ -120,7 +119,6 @@ export function CustomModelSettings({
                     );
                   }
                   remove(model.provider, model.id);
-                  broadcastSettingsChanged();
                   setMessage(`Removed ${model.id}.`);
                 }}
               >
@@ -173,7 +171,6 @@ export function CustomModelSettings({
               displayName: verified.displayName,
               effort: provider === "claude" ? "default" : "medium",
             });
-            broadcastSettingsChanged();
             setMessage(
               `Added ${trimmed} to the ${provider === "claude" ? "Claude" : "Codex"} model picker.`,
             );

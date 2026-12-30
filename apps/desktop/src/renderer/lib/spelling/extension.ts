@@ -9,7 +9,6 @@ import {
 } from "@codemirror/view";
 import { toast } from "sonner";
 import { useSettingsStore } from "@/stores/settings-store";
-import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import {
   registerEditorContextProvider,
   type ContextAction,
@@ -242,7 +241,6 @@ class EditorSpelling {
         run: () => {
           if (!current()) return;
           useSettingsStore.getState().learnSpellingWord(word.text);
-          broadcastSettingsChanged();
         },
       });
       return actions;

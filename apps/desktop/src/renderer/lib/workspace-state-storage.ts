@@ -66,6 +66,12 @@ function schedule(key: string, value: string) {
   });
 }
 
+/** Retry a failed checkpoint using the already serialized native snapshot. */
+export function retryPendingWorkspaceWrite(key: string) {
+  const value = pending.get(key);
+  if (value !== undefined && !scheduled.has(key)) schedule(key, value);
+}
+
 /** Await before applying a draft or leaving: failed saves must not authorize progress. */
 export async function flushWorkspaceState() {
   if (!native()) return;

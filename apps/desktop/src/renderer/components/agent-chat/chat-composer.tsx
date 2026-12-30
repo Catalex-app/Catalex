@@ -8,7 +8,6 @@ import {
   AgentEffortSlider,
   effortShortLabel,
 } from "@/components/settings/agent-effort-slider";
-import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import { HARNESSES, PROVIDER_ORDER } from "@/lib/agent-harness";
 import type { ReviewStep } from "@/lib/reviewer-workflow";
 import { useChatSendUnavailable } from "@/hooks/use-chat-send-unavailable";
@@ -969,7 +968,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     }
   }, [activeTabId, input, pinnedContexts, acceptPendingAttachments]);
 
-  const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
   const composerRef = useRef<HTMLDivElement>(null);
   const inputSurfaceRef = useRef<HTMLDivElement>(null);
 
@@ -1137,7 +1135,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
   const selectedExecutionMode = useSettingsStore(
     (s) => s.defaultAgentExecutionMode,
   );
-  const setDefaultExecutionMode = useSettingsStore(
+  const setExecutionMode = useSettingsStore(
     (s) => s.setDefaultAgentExecutionMode,
   );
   const currentLlmLabel = llmConfigLabel(
@@ -1162,13 +1160,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
         pendingResumeChoice.sessionPiModel,
       )
     : null;
-  const setExecutionMode = useCallback(
-    (mode: AgentExecutionMode) => {
-      setDefaultExecutionMode(mode);
-      broadcastSettingsChanged();
-    },
-    [setDefaultExecutionMode],
-  );
   const cycleExecutionMode = useCallback(() => {
     setExecutionMode(nextExecutionMode(selectedExecutionMode));
   }, [selectedExecutionMode, setExecutionMode]);
@@ -1363,7 +1354,6 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
                     onClick={() => {
                       if (cliUnavailable) return;
                       setAgentPermission(selectedProvider, value);
-                      broadcastSettingsChanged();
                     }}
                   >
                     <Icon className="size-3 shrink-0" aria-hidden="true" />
@@ -1816,21 +1806,55 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
     });
   }, [mentionQuery, mentionFiles.length, slashQuery, isCollapsed, isVisible]);
 
-  // Load slash commands when picker is activated (keep loaded after close for send resolution)
-  useEffect(() => {
-    if (slashQuery === null) return;
-    // Pi and Antigravity receive skill names directly. Only the picker needs their catalogs.
-    if (selectedProvider === "pi" || selectedProvider === "antigravity") {
-      setSlashCommands([]);
-      return;
-    }
+  const slashOpen = slashQuery !== null;
+  const piBinaryPath = useSettingsStore((s) =>
+    selectedProvider === "pi" ? s.piBinaryPath : undefined,
+  );
+  const piConfigDirectory = useSettingsStore((s) =>
+    selectedProvider === "pi" ? s.piConfigDirectory : undefined,
+  );
+  const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
+  const [isLoadingSlashCommands, setIsLoadingSlashCommands] = useState(false);
+  const slashRequest = useRef(0);
+
+  // A closed picker can still be resolving a typed command. Invalidate only
+  // when its provider/project changes or a fresh activation supersedes it.
+  useLayoutEffect(() => {
+    slashRequest.current++;
+    setSlashCommands((commands) => (commands.length ? [] : commands));
+    setIsLoadingSlashCommands(false);
+  }, [projectRoot, selectedProvider, piBinaryPath, piConfigDirectory]);
+
+  useLayoutEffect(() => {
+    if (!slashOpen) return;
+    const request = ++slashRequest.current;
+    // Keep the current catalog available for sends while the picker refreshes.
+    setIsLoadingSlashCommands(true);
     invoke<SlashCommand[]>("slash_commands_list", {
       projectPath: projectRoot ?? undefined,
       provider: selectedProvider,
+      ...(selectedProvider === "pi"
+        ? {
+            piConfig: {
+              binaryPath: piBinaryPath,
+              configDirectory: piConfigDirectory,
+            },
+          }
+        : {}),
     })
-      .then(setSlashCommands)
-      .catch(() => setSlashCommands([]));
-  }, [slashQuery !== null, projectRoot, selectedProvider]);
+      .catch(() => [])
+      .then((commands) => {
+        if (request !== slashRequest.current) return;
+        setSlashCommands(commands);
+        setIsLoadingSlashCommands(false);
+      });
+  }, [
+    slashOpen,
+    projectRoot,
+    selectedProvider,
+    piBinaryPath,
+    piConfigDirectory,
+  ]);
 
   const selectMention = useCallback(
     (entry: MentionFile & Pick<ProjectFile, "content">) => {
@@ -2174,7 +2198,7 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       selectedProvider !== "antigravity" &&
       slashMatch &&
       slashMatch[1] !== "compact" &&
-      slashCommands.length > 0
+      slashCommands.length
     ) {
       const cmdName = slashMatch[1];
       const args = slashMatch[2].trim();
@@ -2529,6 +2553,8 @@ export const ChatComposer: FC<AuthorChatComposerProps> = ({
       {/* / slash command picker — portal to body to escape all stacking contexts */}
       {!renderControlsOnly && slashQuery !== null && (
         <SlashCommandPicker
+          commands={slashCommands}
+          isLoading={isLoadingSlashCommands}
           projectPath={projectRoot}
           provider={selectedProvider}
           query={slashQuery}

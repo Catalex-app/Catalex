@@ -146,3 +146,51 @@ describe("frontend health snapshot", () => {
     ]);
   });
 });
+
+it("samples native focus once and coalesces a visibility burst into one recovery event", async () => {
+  const { invoke } = await import("@/lib/desktop/core");
+  const { listen } = await import("@/lib/desktop/event");
+  const restored = vi.fn();
+  const previous = window.catalex;
+  window.catalex = {
+    windowId: "workspace",
+    listen: () => () => {},
+  } as unknown as typeof window.catalex;
+  document.body.innerHTML = '<main id="root"></main>';
+  window.addEventListener("app-visibility-restored", restored);
+  vi.useFakeTimers();
+  // Stop bootstrap at project resolution. Only the native listeners are under test.
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "desktop:project:context") return new Promise(() => {});
+  });
+  try {
+    await import("../../main");
+    const focus = vi
+      .mocked(listen)
+      .mock.calls.find(([name]) => name === "window-focus-restored")![1];
+    const reports = () =>
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(
+          ([command, args]) =>
+            command === "js_log" &&
+            String(args?.msg).startsWith("[health][frontend]"),
+        );
+    expect(reports()).toHaveLength(1);
+    const event = { event: "window-focus-restored", id: 1, payload: null };
+    focus(event);
+    expect(reports()).toHaveLength(2);
+    window.dispatchEvent(new Event("pageshow"));
+    focus(event);
+    vi.advanceTimersByTime(200);
+    expect(reports()).toHaveLength(2);
+    expect(restored).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(60_000);
+    expect(reports()).toHaveLength(3);
+  } finally {
+    window.removeEventListener("app-visibility-restored", restored);
+    window.catalex = previous;
+    vi.useRealTimers();
+    vi.mocked(invoke).mockReset();
+  }
+});

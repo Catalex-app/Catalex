@@ -103,7 +103,6 @@ import { useVisibleDocumentSource } from "@/lib/document-outline";
 import { getAssetUrl } from "@/lib/project-files";
 import { useDocumentStore } from "@/stores/document-store";
 import { useSettingsStore } from "@/stores/settings-store";
-import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import { Button } from "@/components/ui/button";
 import { DialogResizeTransition } from "@/components/ui/dialog-resize-transition";
 import {
@@ -592,7 +591,6 @@ export function MarkdownPreview({
         if (cancelled) return;
         toast.error("Could not load MathJax");
         setMathEngine("katex");
-        broadcastSettingsChanged();
       });
     return () => {
       cancelled = true;
@@ -754,7 +752,6 @@ export function MarkdownPreview({
   useEffect(() => {
     if (!selectedCustomThemePath) return;
     recordRecentTheme(selectedCustomThemePath);
-    broadcastSettingsChanged();
   }, [recordRecentTheme, selectedCustomThemePath]);
   useEffect(() => {
     if (!themeMenuOpen || !showAllTyporaThemes) return;
@@ -976,7 +973,6 @@ export function MarkdownPreview({
       } else {
         setMarkdownPreviewLightTheme(persistentTheme);
       }
-      broadcastSettingsChanged();
     },
     [
       markdownSeparateLightDarkThemes,
@@ -1703,7 +1699,6 @@ export function MarkdownPreview({
                           setMathEngine(
                             value === "mathjax" ? "mathjax" : "katex",
                           );
-                          broadcastSettingsChanged();
                         }}
                       >
                         <DropdownMenuRadioItem

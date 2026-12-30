@@ -12,7 +12,12 @@ import {
 } from "@/lib/desktop/updater";
 import { open } from "@/lib/desktop/shell";
 
-import type { DownloadProgress, UpdateSnapshot } from "../../update-types";
+import { shallow } from "zustand/shallow";
+import {
+  skippedVersions,
+  type DownloadProgress,
+  type UpdateSnapshot,
+} from "../../update-types";
 
 export type UpdateStatus =
   | { state: "idle" }
@@ -207,7 +212,8 @@ export function initializeUpdater(): Promise<void> {
   const stopSettings = useSettingsStore.subscribe((next, previous) => {
     if (
       next.autoDownloadUpdates !== previous.autoDownloadUpdates ||
-      next.skippedUpdateVersions !== previous.skippedUpdateVersions
+      (next.skippedUpdateVersions !== previous.skippedUpdateVersions &&
+        !shallow(skippedVersions(next), skippedVersions(previous)))
     )
       void window.catalex?.invoke("desktop:updater:preferences");
   });

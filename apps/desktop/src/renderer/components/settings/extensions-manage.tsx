@@ -66,7 +66,6 @@ import {
   SettingsUtility,
 } from "./settings-primitives";
 import { SettingsSwitch } from "./settings-switch";
-import { broadcastSettingsChanged } from "./solar-mode-effect";
 
 export function roleLabel(roles: readonly ExtensionRole[]) {
   return roles
@@ -408,7 +407,6 @@ export function ExtensionsManage({
   function toggleBuiltin(id: BuiltinExtensionId, next: boolean) {
     if (id === "spelling") {
       useSettingsStore.getState().setSpellCheck(next);
-      broadcastSettingsChanged();
     } else
       void change(async () => {
         const updated = await useZoteroStore

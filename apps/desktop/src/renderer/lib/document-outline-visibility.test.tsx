@@ -2,6 +2,8 @@ import { markdownLanguage } from "@codemirror/lang-markdown";
 import { act, Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { WorkspaceLayout } from "@/components/workspace/workspace-layout";
+import * as csv from "./csv";
 import { Sidebar } from "@/components/workspace/sidebar";
 import { useDocumentStore } from "@/stores/document-store";
 import {
@@ -9,6 +11,22 @@ import {
   useDocumentOutline,
   useVisibleDocumentSource,
 } from "./document-outline";
+
+vi.mock("react-resizable-panels", () => ({
+  PanelGroup: ({ children }: React.PropsWithChildren) => children,
+  Panel: ({ children }: React.PropsWithChildren) => children,
+  PanelResizeHandle: () => null,
+  customizeGlobalCursorStyles: vi.fn(),
+}));
+vi.mock("@/components/workspace/editor/latex-editor", () => ({
+  LatexEditor: () => null,
+}));
+vi.mock("@/components/workspace/external-app-selector", () => ({
+  ExternalAppSelector: () => null,
+}));
+vi.mock("@/components/agent-chat/chat-workspace-pane", () => ({
+  ChatWorkspacePane: () => null,
+}));
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -88,6 +106,98 @@ test("preview freezes hidden edits and only delays edits to the same visible doc
     act(() => root.unmount());
   }
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test("Raw editing leaves the CSV grid untouched and reveals the latest rows at the same scroll position", async () => {
+  const before = useDocumentStore.getState();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const parse = vi.spyOn(csv, "parseCsv");
+  const label = vi.spyOn(csv, "csvColumnLabel");
+  const edit = (content: string) =>
+    act(() =>
+      useDocumentStore.setState({
+        initialized: true,
+        activeFileId: "a.csv",
+        files: [
+          {
+            id: "a.csv",
+            name: "a.csv",
+            relativePath: "a.csv",
+            absolutePath: "/a.csv",
+            type: "csv",
+            content,
+            isDirty: true,
+          },
+        ],
+      }),
+    );
+  const switchTo = (label: string) =>
+    act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          `[role="tab"][aria-label="${label}"]`,
+        )!
+        .click();
+    });
+  document.body.append(host);
+  try {
+    edit("first,second");
+    await act(async () => root.render(<WorkspaceLayout />));
+    const grid = host.querySelector<HTMLElement>('[data-testid="csv-grid"]')!;
+    grid.scrollTop = 48;
+    parse.mockClear();
+    label.mockClear();
+    await switchTo("Raw");
+    edit("pending");
+    edit("latest,value\nnext,row");
+    expect(parse).not.toHaveBeenCalled();
+    expect(label).not.toHaveBeenCalled();
+    const cell = grid.querySelector("input")!;
+    expect(cell.value).toBe("first");
+    const editCell = () =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )!.set!.call(cell, "changed");
+        cell.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    editCell();
+    const paste = Object.assign(
+      new Event("paste", { bubbles: true, cancelable: true }),
+      {
+        clipboardData: { getData: () => "x\ty" },
+      },
+    );
+    act(() => {
+      cell.dispatchEvent(paste);
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="Add CSV row"]')!
+        .click();
+    });
+    expect(paste.defaultPrevented).toBe(true);
+    expect(useDocumentStore.getState().files[0].content).toBe(
+      "latest,value\nnext,row",
+    );
+    expect(grid.closest("[inert]")).not.toBeNull();
+    parse.mockClear();
+    await switchTo("Split");
+    expect(grid.closest("[inert]")).toBeNull();
+    expect(parse).toHaveBeenCalledOnce();
+    expect(host.querySelector('[data-testid="csv-grid"]')).toBe(grid);
+    expect(grid.scrollTop).toBe(48);
+    expect(grid.querySelector("input")?.value).toBe("latest");
+    expect(grid.querySelectorAll("tbody tr")).toHaveLength(2);
+    editCell();
+    expect(useDocumentStore.getState().files[0].content).toBe(
+      "changed,value\nnext,row",
+    );
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    useDocumentStore.setState(before, true);
+  }
 });
 
 test("stale outline clicks use live line starts and collapse keeps rows mounted", () => {

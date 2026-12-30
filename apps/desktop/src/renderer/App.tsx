@@ -46,13 +46,12 @@ const LazyDebugPage = lazy(() =>
   })),
 );
 
-function ReviewerAgentEvents() {
+function AgentEvents() {
   useAgentEvents();
   return null;
 }
 
 function WorkspaceWithAgent() {
-  useAgentEvents();
   const projectRoot = useDocumentStore((s) => s.projectRoot);
   const initialized = useDocumentStore((s) => s.initialized);
   const projectName = useProjectName(projectRoot);
@@ -79,9 +78,12 @@ function WorkspaceWithAgent() {
   }, [initialized]);
 
   return (
-    <HistoryWorkspace>
-      <WorkspaceLayout />
-    </HistoryWorkspace>
+    <>
+      <AgentEvents />
+      <HistoryWorkspace>
+        <WorkspaceLayout />
+      </HistoryWorkspace>
+    </>
   );
 }
 
@@ -249,7 +251,7 @@ export function App({ onReady }: { onReady?: () => void }) {
             <div className="h-full bg-background" data-project-screen>
               {reviewing ? (
                 <>
-                  {runtimeRoot && <ReviewerAgentEvents />}
+                  {runtimeRoot && <AgentEvents />}
                   <ReviewerProjectScreen />
                 </>
               ) : projectRoot ? (

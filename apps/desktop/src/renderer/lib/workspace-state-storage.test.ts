@@ -46,6 +46,13 @@ it("does not throw from UI updates on disk failure; flush blocks progress and re
   expect(() => storage.setItem(key, snapshot)).not.toThrow();
   await expect(flushWorkspaceState()).rejects.toThrow("disk full");
   bridge.invoke.mockResolvedValue({ result: "saved-revision" });
+  const { retryPendingWorkspaceWrite } = await import(
+    "./workspace-state-storage"
+  );
+  bridge.invoke.mockClear();
+  retryPendingWorkspaceWrite(key);
+  await Promise.resolve();
+  expect(bridge.invoke).toHaveBeenCalledOnce();
   await flushWorkspaceState();
   expect(bridge.invoke).toHaveBeenLastCalledWith(
     "desktop:workspace-state:write",
@@ -104,4 +111,39 @@ it("retires a conflicting browser copy only after backup acknowledgement and sho
       description: expect.stringContaining("/recovery/conflict.json"),
     }),
   );
+});
+
+it("keeps native Settings out of recovery bootstrap and sync even after importing all draft stores", async () => {
+  const previous = window.location.href;
+  window.history.replaceState(null, "", "/?settings");
+  bridge.listen.mockReturnValue(() => {});
+  bridge.invoke.mockResolvedValue({ result: null });
+  try {
+    const { ownsWorkspaceState } = await import("./persisted-store-sync");
+    expect(ownsWorkspaceState()).toBe(false);
+    const { workspaceStateKeys } = await import("./workspace-state-storage");
+    await import("@/stores/agent-review-queue-store");
+    await import("@/stores/proposed-changes-store");
+    await import("@/stores/paused-review-store");
+    for (const key of workspaceStateKeys) {
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+      window.dispatchEvent(
+        new CustomEvent("workspace-state-saved", { detail: key }),
+      );
+      for (const [name, callback] of bridge.listen.mock.calls) {
+        if (name === "workspace-state-changed") callback({ key });
+      }
+    }
+    expect(
+      bridge.invoke.mock.calls.filter(([command]) =>
+        command.startsWith("desktop:workspace-state:"),
+      ),
+    ).toEqual([]);
+    window.history.replaceState(null, "", "/");
+    expect(ownsWorkspaceState()).toBe(true);
+    window.history.replaceState(null, "", "/?panel-window=preview");
+    expect(ownsWorkspaceState()).toBe(false);
+  } finally {
+    window.history.replaceState(null, "", previous);
+  }
 });

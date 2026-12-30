@@ -9,11 +9,15 @@ import { invoke } from "@/lib/desktop/core";
 import { retireAgentDraft } from "@/lib/retire-agent-draft";
 import {
   workspaceStatePersistence,
+  retryPendingWorkspaceWrite,
   flushWorkspaceState,
 } from "@/lib/workspace-state-storage";
 import { persist } from "zustand/middleware";
 import { toast } from "sonner";
-import { synchronizePersistedStore } from "@/lib/persisted-store-sync";
+import {
+  ownsWorkspaceState,
+  synchronizePersistedStore,
+} from "@/lib/persisted-store-sync";
 import {
   workspaceProjectKey,
   sameWorkspaceProject,
@@ -154,6 +158,9 @@ function changeKey(change: AgentWorkspacePreview["changes"][number]) {
   ]);
 }
 const processing = new Set<string>();
+const reviewQueueKey = "catalex-agent-review-queue";
+const queueStorage = workspaceStatePersistence.storage;
+let writeFailed = false;
 
 const create = createPanelStore("reviews");
 export const useAgentReviewQueueStore = create<{
@@ -608,33 +615,43 @@ export const useAgentReviewQueueStore = create<{
       },
       captureEdits: () => {
         const doc = useDocumentStore.getState();
-        set((state) => ({
-          entries: state.entries.map((entry) => {
+        retryPendingWorkspaceWrite(reviewQueueKey);
+        if (!doc.agentWorkspaceSessionId && !writeFailed) return;
+        const entries = get().entries;
+        let next: ReviewQueueEntry[] | undefined;
+        for (const [index, entry] of entries.entries()) {
+          if (
+            entry.session.sessionId !== doc.agentWorkspaceSessionId ||
+            !entry.preview
+          )
+            continue;
+          let editedContents: Record<string, string> | undefined;
+          for (const change of entry.preview.changes) {
+            if (change.binary || change.kind === "deleted") continue;
+            const content = doc.files.find(
+              (file) =>
+                file.relativePath === (change.newFilePath ?? change.filePath),
+            )?.content;
             if (
-              entry.session.sessionId !== doc.agentWorkspaceSessionId ||
-              !entry.preview
+              content === undefined ||
+              content === entry.editedContents?.[change.id] ||
+              content ===
+                normalizeDocumentText(
+                  entry.preview.mergedContents[change.id] ?? "",
+                )
             )
-              return entry;
-            const editedContents = { ...entry.editedContents };
-            for (const change of entry.preview.changes) {
-              const file = doc.files.find(
-                (file) =>
-                  file.relativePath === (change.newFilePath ?? change.filePath),
-              );
-              if (
-                !change.binary &&
-                file?.content !== undefined &&
-                change.kind !== "deleted" &&
-                file.content !==
-                  normalizeDocumentText(
-                    entry.preview.mergedContents[change.id] ?? "",
-                  )
-              )
-                editedContents[change.id] = file.content;
-            }
-            return { ...entry, editedContents };
-          }),
-        }));
+              continue;
+            editedContents ??= { ...entry.editedContents };
+            editedContents[change.id] = content;
+          }
+          if (editedContents) {
+            next ??= entries.slice();
+            next[index] = { ...entry, editedContents };
+          }
+        }
+        // Even a no-op persisted setter serializes the entire queue.
+        if (!next && !writeFailed) return;
+        set({ entries: next ?? entries });
       },
       enqueue: async (session) => {
         const refining = get().entries.find(
@@ -1236,11 +1253,25 @@ export const useAgentReviewQueueStore = create<{
       },
     }),
     {
-      name: "catalex-agent-review-queue",
+      name: reviewQueueKey,
       ...workspaceStatePersistence,
+      storage: queueStorage && {
+        ...queueStorage,
+        setItem(key, value) {
+          // Zustand updates memory before serialization or browser storage can throw.
+          try {
+            const result = queueStorage.setItem(key, value);
+            writeFailed = false;
+            return result;
+          } catch (error) {
+            writeFailed = true;
+            throw error;
+          }
+        },
+      },
       partialize: (state) => ({ entries: state.entries }),
     },
   ),
 );
 
-synchronizePersistedStore(useAgentReviewQueueStore);
+if (ownsWorkspaceState()) synchronizePersistedStore(useAgentReviewQueueStore);

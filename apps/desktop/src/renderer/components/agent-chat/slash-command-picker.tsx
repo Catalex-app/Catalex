@@ -14,7 +14,6 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { invoke } from "@/lib/desktop/core";
 import {
   CommandIcon,
   GlobeIcon,
@@ -31,7 +30,6 @@ import {
   PlugIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useSettingsStore } from "@/stores/settings-store";
 import type { ChatProvider } from "@/stores/agent-chat-store";
 
 export interface SlashCommand {
@@ -51,6 +49,8 @@ export interface SlashCommand {
 }
 
 interface SlashCommandPickerProps {
+  commands: SlashCommand[];
+  isLoading: boolean;
   projectPath: string | null;
   provider: ChatProvider;
   query: string;
@@ -531,6 +531,8 @@ function SkillPreview({ content }: { content: string }) {
 }
 
 export const SlashCommandPicker: FC<SlashCommandPickerProps> = ({
+  commands: rawCommands,
+  isLoading,
   projectPath,
   provider,
   query,
@@ -538,8 +540,16 @@ export const SlashCommandPicker: FC<SlashCommandPickerProps> = ({
   onSelect,
   onClose,
 }) => {
-  const [commands, setCommands] = useState<SlashCommand[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const commands = useMemo(
+    () =>
+      isLoading
+        ? []
+        : [
+            ...(HARNESSES[provider].compact ? [compactCommand] : []),
+            ...rawCommands.filter((cmd) => cmd.full_command !== "/compact"),
+          ],
+    [isLoading, provider, rawCommands],
+  );
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [activeTab, setActiveTab] = useState<Tab>("all");
   const [showPreview, setShowPreview] = useState(false);
@@ -593,44 +603,6 @@ export const SlashCommandPicker: FC<SlashCommandPickerProps> = ({
     e.preventDefault();
     container.scrollLeft += delta;
   }, []);
-
-  const piBinaryPath = useSettingsStore((s) => s.piBinaryPath);
-  const piConfigDirectory = useSettingsStore((s) => s.piConfigDirectory);
-
-  // Load the commands for the selected installation and configuration.
-  useEffect(() => {
-    let cancelled = false;
-    setIsLoading(true);
-    setCommands([]);
-    invoke<SlashCommand[]>("slash_commands_list", {
-      projectPath: projectPath ?? undefined,
-      provider,
-      ...(provider === "pi"
-        ? {
-            piConfig: {
-              binaryPath: piBinaryPath,
-              configDirectory: piConfigDirectory,
-            },
-          }
-        : {}),
-    })
-      .then((cmds) => {
-        if (cancelled) return;
-        setCommands([
-          ...(HARNESSES[provider].compact ? [compactCommand] : []),
-          ...cmds.filter((cmd) => cmd.full_command !== "/compact"),
-        ]);
-        setIsLoading(false);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setCommands(HARNESSES[provider].compact ? [compactCommand] : []);
-        setIsLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectPath, provider, piBinaryPath, piConfigDirectory]);
 
   useEffect(() => {
     if (!availableTabs.includes(activeTab)) {

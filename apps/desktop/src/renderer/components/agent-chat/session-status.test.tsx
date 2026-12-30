@@ -1,3 +1,8 @@
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { invoke } from "@/lib/desktop/core";
+import { SHARED_SESSION_SAVED_EVENT } from "@/lib/workspace-events";
+import { SessionSelector } from "./session-selector";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentQuestion } from "@/stores/agent-question-store";
@@ -75,6 +80,132 @@ beforeEach(() => {
   state.questions = [];
   state.entries = [];
   state.projectRoot = "/project";
+});
+
+it("refreshes session history on open and matching saves only while open", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const list = vi.fn(async () => []);
+  vi.mocked(invoke).mockImplementation(async (command) =>
+    command === "list_shared_sessions" ? list() : undefined,
+  );
+  const save = (projectRoot = "/project") =>
+    act(async () => {
+      window.dispatchEvent(
+        new CustomEvent(SHARED_SESSION_SAVED_EVENT, {
+          detail: { projectRoot },
+        }),
+      );
+    });
+  try {
+    await act(async () => root.render(<SessionSelector />));
+    await save();
+    expect(list).not.toHaveBeenCalled();
+    await act(async () => {
+      host
+        .querySelector("button")!
+        .dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+        );
+    });
+    expect(list).toHaveBeenCalledOnce();
+    await save("/other");
+    expect(list).toHaveBeenCalledOnce();
+    await save();
+    expect(list).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    await save();
+    expect(list).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.mocked(invoke).mockReset();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  false,
+  true,
+])("resets archived rows and restore confirmation on reopen (mid-fade: %s)", async (midFade) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  vi.mocked(invoke).mockResolvedValue([
+    {
+      shared_session_id: "old",
+      archived: true,
+      title: "Old chat",
+      last_provider: "claude",
+      last_modified: Date.now(),
+    },
+  ]);
+  // Radix reads a live animation name to decide whether to keep closing rows mounted.
+  const computedStyle = window.getComputedStyle;
+  if (midFade)
+    vi.stubGlobal("getComputedStyle", (element: Element) => {
+      const style = computedStyle(element);
+      if (element.matches('[role="menu"]')) {
+        Object.defineProperty(style, "animationName", {
+          get: () =>
+            element.getAttribute("data-state") === "closed"
+              ? "fade-out"
+              : "fade-in",
+        });
+      }
+      return style;
+    });
+  const open = () =>
+    act(async () => {
+      host
+        .querySelector("button")!
+        .dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+        );
+    });
+  const toggleArchived = () =>
+    act(() => {
+      Array.from(document.querySelectorAll("button"))
+        .find((button) => button.textContent === "Archived (1)")!
+        .click();
+    });
+  const restore = () =>
+    document.querySelector<HTMLButtonElement>('[aria-label="Restore chat"]');
+  const confirmation = () =>
+    Array.from(document.querySelectorAll("span")).find(
+      (span) => span.textContent === "Restore?",
+    )!;
+  try {
+    await act(async () => root.render(<SessionSelector />));
+    await open();
+    toggleArchived();
+    act(() => restore()!.click());
+    expect(confirmation().classList.contains("opacity-100")).toBe(true);
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+    if (midFade)
+      expect(confirmation().classList.contains("opacity-100")).toBe(true);
+    else expect(restore()).toBeNull();
+    await open();
+    expect(restore()).toBeNull();
+    toggleArchived();
+    expect(confirmation().classList.contains("opacity-0")).toBe(true);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.mocked(invoke).mockReset();
+    vi.unstubAllGlobals();
+  }
 });
 
 describe("session status", () => {

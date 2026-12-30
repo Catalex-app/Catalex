@@ -108,6 +108,15 @@ export function useWorkspaceLayoutAnimation({
     [panels],
   );
 
+  const finish = useCallback(() => {
+    const target = targetRef.current;
+    stop();
+    if (!target || !groupRef.current) return;
+    groupRef.current.setLayout(target);
+    applyOpacity(target);
+    onComplete(target);
+  }, [stop, groupRef, applyOpacity, onComplete]);
+
   const animate = useCallback(
     (
       from: number[],
@@ -187,5 +196,5 @@ export function useWorkspaceLayoutAnimation({
   );
 
   useEffect(() => stop, [stop]);
-  return { animate, stop, applyOpacity, isAnimating, isAnimatingRef };
+  return { animate, stop, finish, applyOpacity, isAnimating, isAnimatingRef };
 }

@@ -1338,7 +1338,9 @@ const AssistantMessage: FC<{
               <MarkdownRenderer
                 key={idx}
                 content={parsed?.text[blockOffset + idx] ?? block.text}
-                reviewerReferences={parsed}
+                reviewerReferences={
+                  parsed?.references.length ? parsed : undefined
+                }
                 referenceResponseKey={referenceResponseKey}
                 className="chat-markdown"
               />
@@ -1416,7 +1418,7 @@ const ResultMessage: FC<{
         ) : (
           <MarkdownRenderer
             content={parsed?.text[blockOffset] ?? resultText}
-            reviewerReferences={parsed}
+            reviewerReferences={parsed?.references.length ? parsed : undefined}
             referenceResponseKey={responseReferences?.responseKey}
             className="chat-markdown"
           />

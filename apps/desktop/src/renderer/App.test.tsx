@@ -1,10 +1,13 @@
-import { act } from "react";
+import { act, useEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 
 const mocks = vi.hoisted(() => ({
   close: vi.fn(),
+  workspace: vi.fn(() => null),
+  processed: vi.fn(),
+  stopEvents: vi.fn(),
   ask: vi.fn(),
   prepare: vi.fn(),
   subscribe: vi.fn(() => () => {}),
@@ -18,6 +21,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/desktop/window", () => ({
   getCurrentWindow: () => ({
     close: mocks.close,
+    setTitle: vi.fn(),
     onCloseRequested: async (handler: typeof mocks.handler) => {
       mocks.handler = handler;
       return () => {};
@@ -55,7 +59,20 @@ vi.mock("@/hooks/use-keyboard-shortcuts", () => ({
 vi.mock("@/hooks/use-project-file-watch", () => ({
   useProjectFileWatch: vi.fn(),
 }));
-vi.mock("@/hooks/use-agent-events", () => ({ useAgentEvents: vi.fn() }));
+vi.mock("@/hooks/use-agent-events", () => ({
+  useAgentEvents() {
+    const [updates, setUpdates] = useState(0);
+    useEffect(() => {
+      const update = () => setUpdates((count) => count + 1);
+      window.addEventListener("background-chat", update);
+      return () => {
+        mocks.stopEvents();
+        window.removeEventListener("background-chat", update);
+      };
+    }, []);
+    mocks.processed(updates);
+  },
+}));
 vi.mock("@/components/project-picker", () => ({ ProjectPicker: () => null }));
 vi.mock("@/components/onboarding", () => ({ Onboarding: () => null }));
 vi.mock("@/components/comment-close-dialog", () => ({
@@ -68,7 +85,7 @@ vi.mock("@/components/workspace/git-credential-recovery", () => ({
   GitCredentialRecovery: () => null,
 }));
 vi.mock("@/components/workspace/history-workspace", () => ({
-  HistoryWorkspace: () => null,
+  HistoryWorkspace: mocks.workspace,
 }));
 vi.mock("@/components/workspace/workspace-layout", () => ({
   WorkspaceLayout: () => null,
@@ -86,6 +103,23 @@ vi.mock("sonner", () => ({ toast: { error: mocks.toast } }));
 describe("project screen", () => {
   afterEach(() => {
     mocks.project = { projectRoot: null, projectRole: "author" };
+  });
+
+  it("processes background chat updates without rendering the Author history tree again", async () => {
+    mocks.project.projectRoot = "/paper";
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(<App />));
+      expect(mocks.workspace).toHaveBeenCalledOnce();
+      act(() => {
+        window.dispatchEvent(new Event("background-chat"));
+      });
+      expect(mocks.processed).toHaveBeenLastCalledWith(1);
+      expect(mocks.workspace).toHaveBeenCalledOnce();
+    } finally {
+      act(() => root.unmount());
+    }
+    expect(mocks.stopEvents).toHaveBeenCalledOnce();
   });
 
   it("shows a Reviewer project inside the shared, animated project screen", async () => {

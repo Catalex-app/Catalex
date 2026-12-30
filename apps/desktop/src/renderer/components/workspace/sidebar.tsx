@@ -1,3 +1,4 @@
+import { saveSolarModeLevel } from "@/components/settings/solar-mode-effect";
 import { UpdateButton } from "@/components/update-button";
 import { SidebarOutline } from "./sidebar-outline";
 import {
@@ -170,7 +171,6 @@ import { ShortcutKeys } from "@/components/ui/kbd";
 import { open as openDialog } from "@/lib/desktop/dialog";
 import { getCurrentWebview } from "@/lib/desktop/webview";
 import { createLogger } from "@/lib/debug/logger";
-import { broadcastSettingsChanged } from "@/components/settings/solar-mode-effect";
 import {
   GIT_STATS_REFRESH_EVENT,
   normalizeGitPath,
@@ -221,9 +221,6 @@ export function SidebarUtilityControls({
   );
   const modeLabel = WORKSPACE_MODES.find(({ id }) => id === mode)?.label;
   const solarModeLevel = useSettingsStore((state) => state.solarModeLevel);
-  const setSolarModeLevel = useSettingsStore(
-    (state) => state.setSolarModeLevel,
-  );
   const editorColorScheme = useSettingsStore(
     (state) => state.editorColorScheme,
   );
@@ -337,20 +334,14 @@ export function SidebarUtilityControls({
               <SolarizeSlider
                 className="w-[156px]"
                 value={solarModeLevel}
-                onChange={(level) => {
-                  setSolarModeLevel(level);
-                  broadcastSettingsChanged();
-                }}
+                onChange={saveSolarModeLevel}
               />
             </div>
             <div className="flex h-8 items-center justify-between gap-4 text-xs">
               <span>Editor theme</span>
               <EditorColorSchemeDropdown
                 value={editorColorScheme}
-                onChange={(scheme) => {
-                  setEditorColorScheme(scheme);
-                  broadcastSettingsChanged();
-                }}
+                onChange={setEditorColorScheme}
               />
             </div>
             {mode && modeLabel && modeTheme && (

@@ -579,6 +579,7 @@ function ProjectWorkspaceLayout() {
   const {
     animate: animateWorkspaceLayout,
     stop: stopRunningAnimation,
+    finish: finishRunningAnimation,
     applyOpacity: applyWorkspacePanelOpacity,
     isAnimating: isColumnLayoutAnimating,
     isAnimatingRef: isAnimatingColumnLayoutRef,
@@ -2246,7 +2247,7 @@ function ProjectWorkspaceLayout() {
 
   useEffect(() => {
     const handleVisibilityRestored = () => {
-      stopRunningAnimation();
+      finishRunningAnimation();
       setDrawerViewMotion(null);
       clearModeTransitionGuardTimer();
       clearComposerTransferTimers();
@@ -2288,7 +2289,7 @@ function ProjectWorkspaceLayout() {
     workspacePreferences,
     clearComposerTransferTimers,
     clearModeTransitionGuardTimer,
-    stopRunningAnimation,
+    finishRunningAnimation,
     updateDrawerAnchor,
   ]);
 
@@ -3034,6 +3035,7 @@ function ProjectWorkspaceLayout() {
                                   previewPanelLabel,
                                 )}
                                 data-workspace-column="preview"
+                                inert={isCsvDocument && !previewPaneVisible}
                                 className="h-full"
                               >
                                 <div className="flex h-full min-h-0 flex-col">
@@ -3043,7 +3045,10 @@ function ProjectWorkspaceLayout() {
                                   />
                                   <div className="min-h-0 flex-1">
                                     {isCsvDocument ? (
-                                      <CsvTable />
+                                      <CsvTable
+                                        key={activeFileId}
+                                        previewVisible={previewPaneVisible}
+                                      />
                                     ) : isMarkdownDocument ? (
                                       <MarkdownPreview
                                         previewVisible={previewPaneVisible}

@@ -1,5 +1,6 @@
 import { useCodexSetupStore } from "@/stores/codex-setup-store";
 import { act, Profiler } from "react";
+import { useClaudeSetupStore } from "@/stores/claude-setup-store";
 import * as chatContext from "@/lib/chat-context";
 import { createRoot } from "react-dom/client";
 import { useAgentChatStore } from "@/stores/agent-chat-store";
@@ -42,6 +43,153 @@ function makeFile(
     isDirty: false,
   };
 }
+
+it.each([
+  "claude",
+  "codex",
+] as const)("loads one %s catalog per opening and expands typed arguments after close", async (provider) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const media = window.matchMedia;
+  const scrollIntoView = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    ...media(query),
+    matches: query.includes("prefers-reduced-motion"),
+  }));
+  const chat = useAgentChatStore.getState();
+  const doc = useDocumentStore.getState();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const sendPrompt = vi.fn(async () => {});
+  const claude = useClaudeSetupStore.getState();
+  const codex = useCodexSetupStore.getState();
+  const setup = {
+    status: "ready",
+    modelsStatus: "ready",
+    checkStatus: async () => {},
+  } as const;
+  useClaudeSetupStore.setState({
+    ...setup,
+    models: [{ value: "sonnet", displayName: "Sonnet", description: "" }],
+  });
+  useCodexSetupStore.setState({
+    ...setup,
+    models: [
+      {
+        model: "local",
+        display_name: "Local",
+        description: "",
+        supported_reasoning_efforts: [],
+        default_reasoning_effort: "medium",
+        is_default: true,
+      },
+    ],
+  });
+  const pending: ((commands: unknown[]) => void)[] = [];
+  const catalog = vi.fn(
+    () => new Promise<unknown[]>((resolve) => pending.push(resolve)),
+  );
+  const command = {
+    id: "draft",
+    name: "draft",
+    full_command: "/draft",
+    scope: "default",
+    content: "Draft $ARGUMENTS",
+    accepts_arguments: true,
+  };
+  const type = (value: string) =>
+    act(async () => {
+      const input = host.querySelector("textarea")!;
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const enter = () =>
+    act(async () => {
+      host.querySelector("textarea")!.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  try {
+    useDocumentStore.setState({ projectRoot: "/paper", projectRole: "author" });
+    useAgentChatStore.setState({
+      selectedProvider: provider,
+      selectedClaudeModel: "sonnet",
+      selectedCodexModel: "local",
+      chatProjectRoot: "/paper",
+      sendPrompt,
+    });
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      if (name !== "slash_commands_list") return;
+      expect(args).toEqual({ projectPath: "/paper", provider });
+      return catalog();
+    });
+    await act(async () => root.render(<ChatComposer isOpen />));
+    await type("/");
+    await type("/dr");
+    expect(catalog).toHaveBeenCalledOnce();
+    await type("/draft first");
+    await act(async () => pending[0]([command]));
+    await type("/");
+    expect(document.body.textContent).toContain("Loading...");
+    await type("/draft summary");
+    await enter();
+    expect(catalog).toHaveBeenCalledTimes(2);
+    expect(sendPrompt).toHaveBeenLastCalledWith(
+      "Draft summary",
+      undefined,
+      false,
+      expect.any(Function),
+    );
+
+    await type("/draft");
+    expect(catalog).toHaveBeenCalledTimes(3);
+    await type("/draft the abstract");
+    await act(async () =>
+      pending[2]([{ ...command, content: "Updated $ARGUMENTS" }]),
+    );
+    await act(async () => pending[1]([{ ...command, content: "stale" }]));
+    await enter();
+    expect(sendPrompt).toHaveBeenCalledWith(
+      "Updated the abstract",
+      undefined,
+      false,
+      expect.any(Function),
+    );
+
+    await act(async () => {
+      if (provider === "claude")
+        useAgentChatStore.setState({ selectedProvider: "codex" });
+      else useDocumentStore.setState({ projectRoot: "/different" });
+    });
+    await type("/draft elsewhere");
+    await enter();
+    expect(sendPrompt).toHaveBeenLastCalledWith(
+      "/draft elsewhere",
+      undefined,
+      false,
+      expect.any(Function),
+    );
+    expect(catalog).toHaveBeenCalledTimes(3);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.mocked(invoke).mockReset();
+    useClaudeSetupStore.setState(claude, true);
+    useCodexSetupStore.setState(codex, true);
+    useAgentChatStore.setState(chat, true);
+    useDocumentStore.setState(doc, true);
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("commandSyntaxForProvider", () => {
   it("uses Pi's explicit skill marker", () => {

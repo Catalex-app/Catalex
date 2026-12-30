@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { useSettingsStore } from "@/stores/settings-store";
 import {
   applySolarModeLevel,
+  saveSolarModeLevel,
   SolarModeEffect,
   solarModeFilterMatrix,
 } from "./solar-mode-effect";
@@ -44,11 +45,15 @@ it("applies and disables the overlay even before the filter mounts", () => {
 it("keeps the filter in sync with previews and saved levels and cleans up on unmount", () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   let channel: TestChannel;
+  const hydrate = vi.spyOn(useSettingsStore.persist, "rehydrate");
   class TestChannel {
     onmessage?: (event: MessageEvent) => void;
     close = vi.fn();
+    postMessage(data: unknown) {
+      channel.onmessage?.(new MessageEvent("message", { data }));
+    }
     constructor() {
-      channel = this;
+      channel ??= this;
     }
   }
   vi.stubGlobal("BroadcastChannel", TestChannel);
@@ -73,10 +78,14 @@ it("keeps the filter in sync with previews and saved levels and cleans up on unm
     expect(opacity()).toBe("0.24");
     expect(useSettingsStore.getState().solarModeLevel).toBe(2);
 
-    act(() => useSettingsStore.getState().setSolarModeLevel(1));
+    act(() => saveSolarModeLevel(2));
+    expect(opacity()).toBe("0.12");
+    expect(hydrate).not.toHaveBeenCalled();
+    act(() => saveSolarModeLevel(1));
     expect(matrix.getAttribute("values")).toBe(solarModeFilterMatrix(1));
     expect(opacity()).toBe("0.06");
   } finally {
+    hydrate.mockRestore();
     act(() => root.unmount());
     container.remove();
   }

@@ -13,6 +13,7 @@ import { getCurrentWindow } from "@/lib/desktop/window";
 import { listen } from "@/lib/desktop/event";
 import { ThemeProvider } from "next-themes";
 import { DEFAULT_APP_THEME, syncNativeTheme } from "./lib/app-theme";
+import { ownsWorkspaceState } from "./lib/persisted-store-sync";
 import { initializeAppZoom } from "./lib/app-zoom";
 import { usesWorkspaceVibrancy } from "./lib/workspace-vibrancy";
 import { createLogger } from "./lib/debug/logger";
@@ -154,7 +155,6 @@ window.addEventListener("pageshow", () => {
 // Native focus catches app switches that leave document visibility unchanged.
 if (isDesktopRuntime) {
   listen("window-focus-restored", () => {
-    reportFrontendHealth("window-focus-restored-event");
     dispatchVisibilityRestored("window-focus-restored");
   }).catch(() => {
     // The window may have closed before the event was delivered.
@@ -282,6 +282,8 @@ async function bootstrap() {
       "./stores/settings-store"
     );
     await initializeAgentPreferences();
+  }
+  if (window.catalex && ownsWorkspaceState()) {
     const { migrateBrowserWorkspaceState, showWorkspaceMigrationNotice } =
       await import("./lib/workspace-state-storage");
     const backups = await migrateBrowserWorkspaceState();

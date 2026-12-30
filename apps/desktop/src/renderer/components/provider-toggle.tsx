@@ -9,7 +9,6 @@ import type { ComponentProps } from "react";
 import { HARNESSES } from "@/lib/agent-harness";
 import { AgentEffortSlider } from "./settings/agent-effort-slider";
 import { SettingsDropdown } from "./settings/settings-dropdown";
-import { broadcastSettingsChanged } from "./settings/solar-mode-effect";
 import { SettingsRow } from "./settings/settings-layout";
 import { SettingsSwitch } from "./settings/settings-switch";
 
@@ -61,7 +60,6 @@ export function ProviderSettings({
               settings.setDefaultAgent(
                 checked ? provider : (fallback ?? provider),
               );
-              broadcastSettingsChanged();
             }}
           />
         </SettingsRow>
@@ -104,7 +102,6 @@ export function ProviderPermissionSettings({
         ]}
         onChange={(value) => {
           setPermission(provider, value);
-          broadcastSettingsChanged();
         }}
       />
     </SettingsRow>

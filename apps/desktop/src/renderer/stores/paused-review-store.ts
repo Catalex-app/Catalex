@@ -1,6 +1,9 @@
 import { sameWorkspaceProject } from "@/lib/agent-workspace";
 import { createPanelStore } from "@/lib/panel-window-runtime";
-import { synchronizePersistedStore } from "@/lib/persisted-store-sync";
+import {
+  ownsWorkspaceState,
+  synchronizePersistedStore,
+} from "@/lib/persisted-store-sync";
 import {
   workspaceStatePersistence,
   flushWorkspaceState,
@@ -231,4 +234,4 @@ export const usePausedReviewStore = create<{
   ),
 );
 
-synchronizePersistedStore(usePausedReviewStore);
+if (ownsWorkspaceState()) synchronizePersistedStore(usePausedReviewStore);

@@ -1,3 +1,4 @@
+import * as math from "./normalize-chat-math";
 import * as agentChatStore from "@/stores/agent-chat-store";
 import {
   REVIEWER_REFERENCE_EVENT,
@@ -95,6 +96,45 @@ it("expands and collapses completed Bash output in the chat", async () => {
 });
 
 describe("Reviewer reply references", () => {
+  it("skips unchanged reference-free Markdown while a later answer streams", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const root = createRoot(document.createElement("div"));
+    const { projectRole } = useDocumentStore.getState();
+    const { messages, isStreaming } = useAgentChatStore.getState();
+    const normalize = vi.spyOn(math, "normalizeChatMath");
+    const stream = (text: string) =>
+      useAgentChatStore.setState({
+        isStreaming: true,
+        messages: [
+          {
+            type: "assistant",
+            message: { content: [{ type: "text", text: "Earlier answer" }] },
+          },
+          {
+            type: "user",
+            message: { content: [{ type: "text", text: "Next" }] },
+          },
+          { type: "assistant", message: { content: [{ type: "text", text }] } },
+        ],
+      });
+    try {
+      useDocumentStore.setState({ projectRole: "reviewer" });
+      stream("Later");
+      await act(async () => root.render(<ChatMessages />));
+      expect(normalize).toHaveBeenCalledWith("Earlier answer");
+      normalize.mockClear();
+      await act(async () => stream("Later answer"));
+      expect(normalize).toHaveBeenCalledWith("Later answer");
+      expect(normalize).not.toHaveBeenCalledWith("Earlier answer");
+    } finally {
+      act(() => root.unmount());
+      normalize.mockRestore();
+      useAgentChatStore.setState({ messages, isStreaming });
+      useDocumentStore.setState({ projectRole });
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("renders number-only inline markers and one chip per reference in first-use order", async () => {
     const reply = await renderReply(
       `First. ${paper} then ${supplement} and ${paper}.`,

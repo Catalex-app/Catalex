@@ -89,6 +89,31 @@ it("animates an additional pane with the same timing and preserves closing conte
   expect(onComplete).toHaveBeenCalledExactlyOnceWith(target);
 });
 
+it("finishes an interrupted transition once and preserves a manual split when idle", () => {
+  act(() => motion.applyOpacity(layout));
+  const target = [0, 50, 50, 0, 0];
+  act(() => motion.animate(layout, target));
+  frame(0);
+  frame(16);
+  expect(layout[0]).toBeGreaterThan(0);
+  expect(layout[0]).toBeLessThan(50);
+  expect(panes[0].style.opacity).toBe("1");
+
+  act(() => motion.finish());
+  expect(frames.size).toBe(0);
+  expect(motion.isAnimating).toBe(false);
+  expect(motion.isAnimatingRef.current).toBe(false);
+  expect(layout).toEqual(target);
+  expect(panes[0].style.opacity).toBe("0");
+  expect(panes[2].style.opacity).toBe("1");
+  expect(onComplete).toHaveBeenCalledExactlyOnceWith(target);
+
+  layout = [0, 65, 35, 0, 0];
+  act(() => motion.finish());
+  expect(layout).toEqual([0, 65, 35, 0, 0]);
+  expect(onComplete).toHaveBeenCalledTimes(1);
+});
+
 it("cancels a superseded transition without completing its stale target", () => {
   const oldTarget = [0, 0, 0, 0, 100];
   act(() => motion.animate(layout, oldTarget));

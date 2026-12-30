@@ -6,6 +6,14 @@ interface PersistedStore {
   };
 }
 
+export function ownsWorkspaceState() {
+  const params = new URLSearchParams(window.location.search);
+  return (
+    !params.has("panel-window") &&
+    !(window.catalex && (params.has("settings") || params.has("debug")))
+  );
+}
+
 const subscriptions = new Map<string, () => void>();
 
 /** Keep each window's saved state current without broadcasting runtime state. */

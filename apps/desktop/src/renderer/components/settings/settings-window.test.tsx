@@ -189,6 +189,35 @@ describe("SettingsWindow", () => {
     document.body.replaceChildren();
   });
 
+  it("saves an editor color without a second cross-window broadcast", async () => {
+    const postMessage = vi.fn();
+    vi.stubGlobal(
+      "BroadcastChannel",
+      class {
+        postMessage = postMessage;
+        close() {}
+      },
+    );
+    const previous = useSettingsStore.getState().editorColorScheme;
+    try {
+      await act(async () =>
+        container
+          .querySelector<HTMLInputElement>(
+            '[aria-label="Editor color scheme"] input[value="ocean"]',
+          )!
+          .click(),
+      );
+      expect(
+        JSON.parse(localStorage.getItem("catalex-settings")!).state
+          .editorColorScheme,
+      ).toBe("ocean");
+      expect(postMessage).not.toHaveBeenCalled();
+    } finally {
+      act(() => useSettingsStore.getState().setEditorColorScheme(previous));
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows independent theme assignments alongside light and dark appearance", () => {
     expect(
       container.querySelector<HTMLInputElement>(

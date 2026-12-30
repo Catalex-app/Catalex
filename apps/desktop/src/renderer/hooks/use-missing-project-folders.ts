@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { invoke } from "@/lib/desktop/core";
 import { useProjectStore } from "@/stores/project-store";
 
@@ -8,7 +9,11 @@ import { useProjectStore } from "@/stores/project-store";
  * regains focus.
  */
 export function useMissingProjectFolders() {
-  const recentProjects = useProjectStore((state) => state.recentProjects);
+  const paths = useProjectStore(
+    useShallow((state) => [
+      ...new Set(state.recentProjects.map((project) => project.path)),
+    ]),
+  );
   const [missing, setMissing] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
     let disposed = false;
@@ -17,7 +22,7 @@ export function useMissingProjectFolders() {
       const current = ++revision;
       try {
         const folders = await invoke<string[]>("desktop:project:missing", {
-          paths: [...new Set(recentProjects.map((project) => project.path))],
+          paths,
         });
         if (!disposed && current === revision && Array.isArray(folders))
           setMissing(new Set(folders));
@@ -33,6 +38,6 @@ export function useMissingProjectFolders() {
       disposed = true;
       window.removeEventListener("focus", onFocus);
     };
-  }, [recentProjects]);
+  }, [paths]);
   return missing;
 }

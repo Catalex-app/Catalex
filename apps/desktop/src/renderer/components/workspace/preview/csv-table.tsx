@@ -1,5 +1,5 @@
 import { WorkspacePanelHeader } from "../workspace-panel";
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { Columns3Icon, PlusIcon, Rows3Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -8,7 +8,7 @@ import {
   serializeCsv,
   type CsvDocument,
 } from "@/lib/csv";
-import { useDocumentStore } from "@/stores/document-store";
+import { type ProjectFile, useDocumentStore } from "@/stores/document-store";
 import { getPanelWindowSession } from "@/lib/panel-window-runtime";
 
 function delimiterLabel(delimiter: CsvDocument["delimiter"]): string {
@@ -17,17 +17,37 @@ function delimiterLabel(delimiter: CsvDocument["delimiter"]): string {
   return "Comma separated";
 }
 
-export function CsvTable() {
-  const activeFile = useDocumentStore((state) =>
-    state.files.find((file) => file.id === state.activeFileId),
+export function CsvTable({
+  previewVisible = true,
+}: {
+  previewVisible?: boolean;
+}) {
+  const file = useDocumentStore((state) =>
+    previewVisible
+      ? state.files.find((file) => file.id === state.activeFileId)
+      : undefined,
   );
+  // Keep the outgoing grid mounted at the same scroll position during Raw edits.
+  const lastVisibleFile = useRef(file);
+  useLayoutEffect(() => {
+    if (previewVisible) lastVisibleFile.current = file;
+  }, [previewVisible, file]);
+  const activeFile = previewVisible ? file : lastVisibleFile.current;
+  return activeFile ? <CsvGrid activeFile={activeFile} /> : null;
+}
+
+const CsvGrid = memo(function CsvGrid({
+  activeFile,
+}: {
+  activeFile: ProjectFile;
+}) {
   const updateFileContent = useDocumentStore(
     (state) => state.updateFileContent,
   );
   const isReadOnly = useDocumentStore(
     (state) => state.isAgentWorkspaceReadOnly,
   );
-  const source = activeFile?.content ?? "";
+  const source = activeFile.content ?? "";
   const csv = useMemo(() => parseCsv(source), [source]);
   const columnCount = Math.max(1, ...csv.rows.map((row) => row.length));
   const visibleRows = csv.rows.length > 0 ? csv.rows : [[""]];
@@ -36,18 +56,23 @@ export function CsvTable() {
     const session = getPanelWindowSession();
     const initial = session?.initialScroll;
     if (
-      session?.fileId !== activeFile?.id ||
-      activeFile?.content === undefined ||
+      session?.fileId !== activeFile.id ||
+      activeFile.content === undefined ||
       !initial?.pixels
     )
       return;
     gridRef.current?.scrollTo(initial.pixels);
     delete initial.pixels;
-  }, [activeFile?.id, activeFile?.content]);
+  }, [activeFile.id, activeFile.content]);
 
   const commitRows = useCallback(
     (rows: string[][]) => {
-      if (!activeFile || activeFile.type !== "csv" || isReadOnly) return;
+      if (activeFile.type !== "csv" || isReadOnly) return;
+      // A late event from the frozen grid must not replace newer Raw edits.
+      const liveFile = useDocumentStore
+        .getState()
+        .files.find((file) => file.id === activeFile.id);
+      if (!liveFile || liveFile.content !== activeFile.content) return;
       updateFileContent(
         activeFile.id,
         serializeCsv({
@@ -112,7 +137,7 @@ export function CsvTable() {
     [commitRows, csv.rows],
   );
 
-  if (!activeFile || activeFile.type !== "csv") return null;
+  if (activeFile.type !== "csv") return null;
 
   if (activeFile.content === undefined) {
     return (
@@ -233,4 +258,4 @@ export function CsvTable() {
       </div>
     </section>
   );
-}
+});

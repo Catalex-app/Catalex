@@ -123,6 +123,111 @@ export function SessionSelector({
   const [history, setSessions] = useState<SharedSessionInfo[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isResolvingSession, setIsResolvingSession] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [openGeneration, setOpenGeneration] = useState(0);
+  const projectRoot = useDocumentStore(agentProjectRoot);
+
+  const loadSessions = useCallback(async () => {
+    if (!projectRoot) return;
+    setIsLoading(true);
+    log.debug(`loading shared sessions for projectRoot: ${projectRoot}`);
+    try {
+      const result = await invoke<SharedSessionInfo[]>("list_shared_sessions", {
+        projectPath: projectRoot,
+      });
+      log.debug("loaded shared sessions", { count: result.length });
+      setSessions(result);
+    } catch (err) {
+      log.error("Failed to load shared sessions", { error: String(err) });
+      setSessions([]);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [projectRoot]);
+
+  useSessionHistoryRefresh(projectRoot, loadSessions, open);
+
+  const handleOpenChange = useCallback(
+    (open: boolean) => {
+      setOpen(open);
+      if (open) {
+        setOpenGeneration((generation) => generation + 1);
+        void loadSessions();
+      }
+    },
+    [loadSessions],
+  );
+
+  return (
+    <DropdownMenu onOpenChange={handleOpenChange}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          className={cn(
+            triggerMode === "title"
+              ? "flex max-w-[190px] items-center gap-1 rounded-md border border-border/70 bg-background px-2.5 py-1.5 font-medium text-foreground text-xs shadow-sm transition-colors hover:bg-background/90"
+              : "flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
+            className,
+          )}
+          aria-label="Session history"
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {triggerMode === "title" ? (
+            <>
+              <span className="truncate">{titleLabel ?? "New Chat"}</span>
+              <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
+            </>
+          ) : (
+            <MessagesSquareIcon className="size-3.5" />
+          )}
+        </button>
+      </DropdownMenuTrigger>
+
+      <DropdownMenuContent
+        align="start"
+        collisionPadding={8}
+        side="top"
+        onCloseAutoFocus={(event) => {
+          // A reopened pending question owns focus; don't return it to history.
+          if (document.activeElement?.matches("[data-question-option]")) {
+            event.preventDefault();
+          }
+        }}
+        className="app-scrollbar max-h-80 w-72 overflow-y-auto"
+      >
+        <PopupHeader>
+          <MessagesSquareIcon className="size-3.5 text-muted-foreground" />
+          <span>Sessions</span>
+        </PopupHeader>
+        <DropdownMenuSeparator />
+
+        <SessionRows
+          key={openGeneration}
+          history={history}
+          setSessions={setSessions}
+          isLoading={isLoading}
+          isResolvingSession={isResolvingSession}
+          setIsResolvingSession={setIsResolvingSession}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function SessionRows({
+  history,
+  setSessions,
+  isLoading,
+  isResolvingSession,
+  setIsResolvingSession,
+}: {
+  history: SharedSessionInfo[];
+  setSessions: React.Dispatch<React.SetStateAction<SharedSessionInfo[]>>;
+  isLoading: boolean;
+  isResolvingSession: boolean;
+  setIsResolvingSession: (resolving: boolean) => void;
+}) {
   const [showArchived, setShowArchived] = useState(false);
   const [archiveChoice, setArchiveChoice] = useState<ArchiveChoiceState | null>(
     null,
@@ -144,37 +249,6 @@ export function SessionSelector({
   const projectRoot = useDocumentStore(agentProjectRoot);
   const activeSharedSessionId =
     tabs.find((tab) => tab.id === activeTabId)?.sharedSessionId ?? null;
-
-  const loadSessions = useCallback(async () => {
-    if (!projectRoot) return;
-    setIsLoading(true);
-    log.debug(`loading shared sessions for projectRoot: ${projectRoot}`);
-    try {
-      const result = await invoke<SharedSessionInfo[]>("list_shared_sessions", {
-        projectPath: projectRoot,
-      });
-      log.debug("loaded shared sessions", { count: result.length });
-      setSessions(result);
-    } catch (err) {
-      log.error("Failed to load shared sessions", { error: String(err) });
-      setSessions([]);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [projectRoot]);
-
-  useSessionHistoryRefresh(projectRoot, loadSessions);
-
-  const handleOpenChange = useCallback(
-    (open: boolean) => {
-      if (open) {
-        setShowArchived(false);
-        setArchiveChoice(null);
-        loadSessions();
-      }
-    },
-    [loadSessions],
-  );
 
   const activeSessions = useMemo(
     () => sessions.filter((session) => !session.archived),
@@ -371,64 +445,109 @@ export function SessionSelector({
     await handleArchiveToggle(session);
   }, [archiveChoice, handleArchiveToggle, sessions]);
 
-  return (
+  return isLoading ? (
+    <div className="flex items-center justify-center py-4">
+      <Loader2Icon className="size-4 animate-spin text-muted-foreground" />
+    </div>
+  ) : sessions.length === 0 ? (
+    <div className="px-2 py-4 text-center text-muted-foreground text-xs">
+      No previous chats
+    </div>
+  ) : (
     <>
-      <DropdownMenu onOpenChange={handleOpenChange}>
-        <DropdownMenuTrigger asChild>
+      {activeSessions.map((session) => {
+        const provider = normalizeProvider(session.last_provider);
+        const providerMeta = HARNESSES[provider];
+        const status = getStatus(
+          tabs.find((tab) => tab.sharedSessionId === session.shared_session_id),
+        );
+        const isCurrentSession =
+          session.shared_session_id === activeSharedSessionId;
+        return (
+          <ContextMenu key={session.shared_session_id}>
+            <ContextMenuTrigger asChild>
+              <DropdownMenuItem
+                onSelect={() => handleSelectSession(session)}
+                disabled={isResolvingSession}
+                aria-current={isCurrentSession ? "true" : undefined}
+                className={cn(
+                  "relative mx-1 overflow-hidden rounded-md",
+                  isCurrentSession
+                    ? CURRENT_SESSION_CLASS_NAME
+                    : SESSION_HOVER_CLASS_NAME,
+                )}
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-2 transition-transform duration-200">
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <span className="block truncate text-sm">
+                      {session.title}
+                    </span>
+                    <div className="mt-1 flex items-center gap-1.5 text-muted-foreground text-xs">
+                      <ProviderIcon provider={provider} className="size-3" />
+                      <span className={providerMeta.badgeTextClass}>
+                        {providerMeta.shortLabel}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatRelativeTime(session.last_modified)}</span>
+                    </div>
+                  </div>
+                  <span className="flex size-3.5 shrink-0 items-center justify-center">
+                    <SessionStatusIndicator
+                      status={status}
+                      workingClassName={providerMeta.accentTextClass}
+                    />
+                  </span>
+                </div>
+              </DropdownMenuItem>
+            </ContextMenuTrigger>
+            <ContextMenuContent aria-label="Chat session actions">
+              <ContextMenuItem
+                disabled={
+                  isResolvingSession ||
+                  !(window.catalex || (import.meta.env.DEV && browserHarness()))
+                }
+                onSelect={() => void handleSelectSession(session, true)}
+              >
+                <AppWindowIcon className="mr-2 size-4" />
+                Open in pop-out
+              </ContextMenuItem>
+              {canArchive && (
+                <ContextMenuConfirmItem
+                  label="Archive chat"
+                  icon={ArchiveIcon}
+                  tone="neutral"
+                  disabled={isResolvingSession}
+                  onConfirm={() => void handleArchiveToggle(session)}
+                />
+              )}
+            </ContextMenuContent>
+          </ContextMenu>
+        );
+      })}
+      {archivedSessions.length > 0 ? (
+        <>
+          <DropdownMenuSeparator />
           <button
             type="button"
-            className={cn(
-              triggerMode === "title"
-                ? "flex max-w-[190px] items-center gap-1 rounded-md border border-border/70 bg-background px-2.5 py-1.5 font-medium text-foreground text-xs shadow-sm transition-colors hover:bg-background/90"
-                : "flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
-              className,
-            )}
-            aria-label="Session history"
+            className="flex w-full items-center justify-between px-2 py-1.5 text-left font-medium text-muted-foreground text-xs transition-colors hover:text-foreground"
             onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowArchived((prev) => !prev);
+            }}
           >
-            {triggerMode === "title" ? (
-              <>
-                <span className="truncate">{titleLabel ?? "New Chat"}</span>
-                <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
-              </>
-            ) : (
-              <MessagesSquareIcon className="size-3.5" />
-            )}
+            <span>Archived ({archivedSessions.length})</span>
+            <ChevronDownIcon
+              className={`size-3.5 transition-transform ${showArchived ? "" : "-rotate-90"}`}
+            />
           </button>
-        </DropdownMenuTrigger>
-
-        <DropdownMenuContent
-          align="start"
-          collisionPadding={8}
-          side="top"
-          onCloseAutoFocus={(event) => {
-            // A reopened pending question owns focus; don't return it to history.
-            if (document.activeElement?.matches("[data-question-option]")) {
-              event.preventDefault();
-            }
-          }}
-          className="app-scrollbar max-h-80 w-72 overflow-y-auto"
-        >
-          <PopupHeader>
-            <MessagesSquareIcon className="size-3.5 text-muted-foreground" />
-            <span>Sessions</span>
-          </PopupHeader>
-          <DropdownMenuSeparator />
-
-          {isLoading ? (
-            <div className="flex items-center justify-center py-4">
-              <Loader2Icon className="size-4 animate-spin text-muted-foreground" />
-            </div>
-          ) : sessions.length === 0 ? (
-            <div className="px-2 py-4 text-center text-muted-foreground text-xs">
-              No previous chats
-            </div>
-          ) : (
-            <>
-              {activeSessions.map((session) => {
+          {showArchived
+            ? archivedSessions.map((session) => {
                 const provider = normalizeProvider(session.last_provider);
                 const providerMeta = HARNESSES[provider];
+                const isRestoreConfirmOpen =
+                  archiveChoice?.sharedSessionId ===
+                    session.shared_session_id && !archiveChoice.nextArchived;
                 const status = getStatus(
                   tabs.find(
                     (tab) => tab.sharedSessionId === session.shared_session_id,
@@ -437,237 +556,124 @@ export function SessionSelector({
                 const isCurrentSession =
                   session.shared_session_id === activeSharedSessionId;
                 return (
-                  <ContextMenu key={session.shared_session_id}>
-                    <ContextMenuTrigger asChild>
-                      <DropdownMenuItem
-                        onSelect={() => handleSelectSession(session)}
-                        disabled={isResolvingSession}
-                        aria-current={isCurrentSession ? "true" : undefined}
-                        className={cn(
-                          "relative mx-1 overflow-hidden rounded-md",
-                          isCurrentSession
-                            ? CURRENT_SESSION_CLASS_NAME
-                            : SESSION_HOVER_CLASS_NAME,
-                        )}
-                      >
-                        <div className="flex min-w-0 flex-1 items-center gap-2 transition-transform duration-200">
-                          <div className="flex min-w-0 flex-1 flex-col">
-                            <span className="block truncate text-sm">
-                              {session.title}
-                            </span>
-                            <div className="mt-1 flex items-center gap-1.5 text-muted-foreground text-xs">
-                              <ProviderIcon
-                                provider={provider}
-                                className="size-3"
-                              />
-                              <span className={providerMeta.badgeTextClass}>
-                                {providerMeta.shortLabel}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                              <span>
-                                {formatRelativeTime(session.last_modified)}
-                              </span>
-                            </div>
-                          </div>
-                          <span className="flex size-3.5 shrink-0 items-center justify-center">
-                            <SessionStatusIndicator
-                              status={status}
-                              workingClassName={providerMeta.accentTextClass}
-                            />
+                  <DropdownMenuItem
+                    key={session.shared_session_id}
+                    onSelect={() => handleSelectSession(session)}
+                    disabled={isResolvingSession}
+                    aria-current={isCurrentSession ? "true" : undefined}
+                    className={cn(
+                      "relative mx-1 overflow-hidden rounded-md pr-10 opacity-90",
+                      isCurrentSession
+                        ? CURRENT_SESSION_CLASS_NAME
+                        : SESSION_HOVER_CLASS_NAME,
+                    )}
+                  >
+                    <div
+                      className="flex min-w-0 flex-1 items-center gap-2 transition-transform duration-200"
+                      style={{
+                        transform: isRestoreConfirmOpen
+                          ? `translateX(-${SESSION_CONFIRM_SHIFT}px)`
+                          : undefined,
+                      }}
+                    >
+                      <div className="flex min-w-0 flex-1 flex-col">
+                        <span className="block truncate text-sm">
+                          {session.title}
+                        </span>
+                        <div className="mt-1 flex items-center gap-1.5 text-muted-foreground text-xs">
+                          <ProviderIcon
+                            provider={provider}
+                            className="size-3"
+                          />
+                          <span className={providerMeta.badgeTextClass}>
+                            {providerMeta.shortLabel}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {formatRelativeTime(session.last_modified)}
                           </span>
                         </div>
-                      </DropdownMenuItem>
-                    </ContextMenuTrigger>
-                    <ContextMenuContent aria-label="Chat session actions">
-                      <ContextMenuItem
-                        disabled={
-                          isResolvingSession ||
-                          !(
-                            window.catalex ||
-                            (import.meta.env.DEV && browserHarness())
-                          )
-                        }
-                        onSelect={() => void handleSelectSession(session, true)}
-                      >
-                        <AppWindowIcon className="mr-2 size-4" />
-                        Open in pop-out
-                      </ContextMenuItem>
-                      {canArchive && (
-                        <ContextMenuConfirmItem
-                          label="Archive chat"
-                          icon={ArchiveIcon}
-                          tone="neutral"
-                          disabled={isResolvingSession}
-                          onConfirm={() => void handleArchiveToggle(session)}
+                      </div>
+                      <span className="flex size-3.5 shrink-0 items-center justify-center">
+                        <SessionStatusIndicator
+                          status={status}
+                          workingClassName={providerMeta.accentTextClass}
                         />
-                      )}
-                    </ContextMenuContent>
-                  </ContextMenu>
-                );
-              })}
-              {archivedSessions.length > 0 ? (
-                <>
-                  <DropdownMenuSeparator />
-                  <button
-                    type="button"
-                    className="flex w-full items-center justify-between px-2 py-1.5 text-left font-medium text-muted-foreground text-xs transition-colors hover:text-foreground"
-                    onMouseDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setShowArchived((prev) => !prev);
-                    }}
-                  >
-                    <span>Archived ({archivedSessions.length})</span>
-                    <ChevronDownIcon
-                      className={`size-3.5 transition-transform ${showArchived ? "" : "-rotate-90"}`}
-                    />
-                  </button>
-                  {showArchived
-                    ? archivedSessions.map((session) => {
-                        const provider = normalizeProvider(
-                          session.last_provider,
-                        );
-                        const providerMeta = HARNESSES[provider];
-                        const isRestoreConfirmOpen =
-                          archiveChoice?.sharedSessionId ===
-                            session.shared_session_id &&
-                          !archiveChoice.nextArchived;
-                        const status = getStatus(
-                          tabs.find(
-                            (tab) =>
-                              tab.sharedSessionId === session.shared_session_id,
-                          ),
-                        );
-                        const isCurrentSession =
-                          session.shared_session_id === activeSharedSessionId;
-                        return (
-                          <DropdownMenuItem
-                            key={session.shared_session_id}
-                            onSelect={() => handleSelectSession(session)}
-                            disabled={isResolvingSession}
-                            aria-current={isCurrentSession ? "true" : undefined}
-                            className={cn(
-                              "relative mx-1 overflow-hidden rounded-md pr-10 opacity-90",
-                              isCurrentSession
-                                ? CURRENT_SESSION_CLASS_NAME
-                                : SESSION_HOVER_CLASS_NAME,
-                            )}
+                      </span>
+                    </div>
+                    <div
+                      className="absolute inset-y-0 right-0 w-[132px] overflow-hidden"
+                      style={{
+                        transform: isRestoreConfirmOpen
+                          ? "translateX(0)"
+                          : `translateX(${SESSION_CONFIRM_SHIFT}px)`,
+                        transition: "transform 200ms",
+                      }}
+                    >
+                      <div
+                        className={`absolute inset-y-0 right-0 flex w-[132px] items-center justify-end gap-2.5 px-2 ${isRestoreConfirmOpen ? "border-l bg-muted/30" : "border-l-0 bg-transparent"}`}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span
+                          className={`font-medium text-muted-foreground text-xs transition-opacity duration-150 ${isRestoreConfirmOpen ? "opacity-100" : "opacity-0"}`}
+                        >
+                          Restore?
+                        </span>
+                        <div
+                          className={`flex items-center gap-1 transition-opacity duration-150 ${isRestoreConfirmOpen ? "opacity-100" : "opacity-0"}`}
+                        >
+                          <Hint content="Confirm restore">
+                            <Button
+                              size="sm"
+                              className="h-6 w-6 p-0"
+                              aria-label="Confirm restore"
+                              onClick={() => void confirmArchiveToggle()}
+                            >
+                              <CheckIcon className="size-3.5 text-white dark:text-black" />
+                            </Button>
+                          </Hint>
+                          <Hint content="Cancel restore">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-6 w-6 p-0"
+                              aria-label="Cancel restore"
+                              onClick={() => setArchiveChoice(null)}
+                            >
+                              <XIcon className="size-3.5" />
+                            </Button>
+                          </Hint>
+                        </div>
+                      </div>
+                      <div
+                        className={`absolute top-1/2 left-0 flex w-8 -translate-y-1/2 items-center justify-center transition-opacity duration-150 ${isRestoreConfirmOpen ? "pointer-events-none opacity-0" : "opacity-100"}`}
+                      >
+                        <Hint content="Restore chat">
+                          <button
+                            type="button"
+                            className="flex size-6 items-center justify-center self-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                            aria-label="Restore chat"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setArchiveChoice({
+                                sharedSessionId: session.shared_session_id,
+                                nextArchived: false,
+                              });
+                            }}
                           >
-                            <div
-                              className="flex min-w-0 flex-1 items-center gap-2 transition-transform duration-200"
-                              style={{
-                                transform: isRestoreConfirmOpen
-                                  ? `translateX(-${SESSION_CONFIRM_SHIFT}px)`
-                                  : undefined,
-                              }}
-                            >
-                              <div className="flex min-w-0 flex-1 flex-col">
-                                <span className="block truncate text-sm">
-                                  {session.title}
-                                </span>
-                                <div className="mt-1 flex items-center gap-1.5 text-muted-foreground text-xs">
-                                  <ProviderIcon
-                                    provider={provider}
-                                    className="size-3"
-                                  />
-                                  <span className={providerMeta.badgeTextClass}>
-                                    {providerMeta.shortLabel}
-                                  </span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>
-                                    {formatRelativeTime(session.last_modified)}
-                                  </span>
-                                </div>
-                              </div>
-                              <span className="flex size-3.5 shrink-0 items-center justify-center">
-                                <SessionStatusIndicator
-                                  status={status}
-                                  workingClassName={
-                                    providerMeta.accentTextClass
-                                  }
-                                />
-                              </span>
-                            </div>
-                            <div
-                              className="absolute inset-y-0 right-0 w-[132px] overflow-hidden"
-                              style={{
-                                transform: isRestoreConfirmOpen
-                                  ? "translateX(0)"
-                                  : `translateX(${SESSION_CONFIRM_SHIFT}px)`,
-                                transition: "transform 200ms",
-                              }}
-                            >
-                              <div
-                                className={`absolute inset-y-0 right-0 flex w-[132px] items-center justify-end gap-2.5 px-2 ${isRestoreConfirmOpen ? "border-l bg-muted/30" : "border-l-0 bg-transparent"}`}
-                                onMouseDown={(e) => e.stopPropagation()}
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <span
-                                  className={`font-medium text-muted-foreground text-xs transition-opacity duration-150 ${isRestoreConfirmOpen ? "opacity-100" : "opacity-0"}`}
-                                >
-                                  Restore?
-                                </span>
-                                <div
-                                  className={`flex items-center gap-1 transition-opacity duration-150 ${isRestoreConfirmOpen ? "opacity-100" : "opacity-0"}`}
-                                >
-                                  <Hint content="Confirm restore">
-                                    <Button
-                                      size="sm"
-                                      className="h-6 w-6 p-0"
-                                      aria-label="Confirm restore"
-                                      onClick={() =>
-                                        void confirmArchiveToggle()
-                                      }
-                                    >
-                                      <CheckIcon className="size-3.5 text-white dark:text-black" />
-                                    </Button>
-                                  </Hint>
-                                  <Hint content="Cancel restore">
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      className="h-6 w-6 p-0"
-                                      aria-label="Cancel restore"
-                                      onClick={() => setArchiveChoice(null)}
-                                    >
-                                      <XIcon className="size-3.5" />
-                                    </Button>
-                                  </Hint>
-                                </div>
-                              </div>
-                              <div
-                                className={`absolute top-1/2 left-0 flex w-8 -translate-y-1/2 items-center justify-center transition-opacity duration-150 ${isRestoreConfirmOpen ? "pointer-events-none opacity-0" : "opacity-100"}`}
-                              >
-                                <Hint content="Restore chat">
-                                  <button
-                                    type="button"
-                                    className="flex size-6 items-center justify-center self-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                                    aria-label="Restore chat"
-                                    onMouseDown={(e) => e.stopPropagation()}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setArchiveChoice({
-                                        sharedSessionId:
-                                          session.shared_session_id,
-                                        nextArchived: false,
-                                      });
-                                    }}
-                                  >
-                                    <Undo2Icon className="size-3.5" />
-                                  </button>
-                                </Hint>
-                              </div>
-                            </div>
-                          </DropdownMenuItem>
-                        );
-                      })
-                    : null}
-                </>
-              ) : null}
-            </>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
+                            <Undo2Icon className="size-3.5" />
+                          </button>
+                        </Hint>
+                      </div>
+                    </div>
+                  </DropdownMenuItem>
+                );
+              })
+            : null}
+        </>
+      ) : null}
     </>
   );
 }

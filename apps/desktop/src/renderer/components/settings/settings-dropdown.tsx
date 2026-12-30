@@ -15,7 +15,6 @@ import {
   type SolarModeLevel,
   useSettingsStore,
 } from "@/stores/settings-store";
-import { broadcastSettingsChanged } from "./solar-mode-effect";
 
 export const UI_THEME_OPTIONS = UI_THEMES.map(({ id, label }) => ({
   value: id,
@@ -24,7 +23,6 @@ export const UI_THEME_OPTIONS = UI_THEMES.map(({ id, label }) => ({
 
 export function setWorkspaceModeTheme(mode: WorkspaceMode, theme: UiThemeId) {
   useSettingsStore.getState().setModeTheme(mode, theme);
-  broadcastSettingsChanged();
 }
 
 export const EDITOR_COLOR_SCHEME_OPTIONS: Array<{

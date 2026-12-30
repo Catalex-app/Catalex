@@ -25,7 +25,6 @@ import {
   useMemo,
   useState,
 } from "react";
-import { useShallow } from "zustand/react/shallow";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -51,9 +50,13 @@ interface MarkdownRendererProps {
 function normalizeMarkdownImagePath(src: string): string {
   const [withoutHash] = src.split("#", 1);
   const [withoutQuery] = withoutHash.split("?", 1);
-  return decodeURIComponent(withoutQuery)
-    .replace(/\\/g, "/")
-    .replace(/^\.?\//, "");
+  let decoded = withoutQuery;
+  try {
+    decoded = decodeURIComponent(withoutQuery);
+  } catch {
+    // A literal percent sign can also be part of an unresolved filename.
+  }
+  return decoded.replace(/\\/g, "/").replace(/^\.?\//, "");
 }
 
 function insertReferenceNodes(marker: string) {
@@ -402,6 +405,25 @@ function remoteComponents(open: (url: string) => void): Components {
   };
 }
 
+function RelativeChatImage({ src, alt }: { src: string; alt: string }) {
+  const path = useMemo(() => normalizeMarkdownImagePath(src), [src]);
+  const absolutePath = useDocumentStore(
+    (state) =>
+      state.files.find(
+        (file) =>
+          file.type === "image" &&
+          file.relativePath.replace(/\\/g, "/") === path,
+      )?.absolutePath,
+  );
+  return (
+    <ChatImagePreview
+      src={absolutePath ? getAssetUrl(absolutePath) : src}
+      alt={alt}
+      thumbnailClassName="my-2 max-h-80"
+    />
+  );
+}
+
 export const MarkdownRenderer: FC<MarkdownRendererProps> = memo(
   ({
     content,
@@ -410,10 +432,6 @@ export const MarkdownRenderer: FC<MarkdownRendererProps> = memo(
     reviewerReferences,
     referenceResponseKey = "",
   }) => {
-    const files = useDocumentStore(
-      useShallow((s) => s.files.filter((file) => file.type === "image")),
-    );
-
     const markdown = (
       <ReactMarkdown
         skipHtml={!!onExternalLink}
@@ -460,21 +478,12 @@ export const MarkdownRenderer: FC<MarkdownRendererProps> = memo(
                     src.startsWith("asset:") ||
                     src.startsWith("http://") ||
                     src.startsWith("https://");
-                  const imageFile = isDirectSrc
-                    ? null
-                    : files.find(
-                        (file) =>
-                          file.type === "image" &&
-                          file.relativePath.replace(/\\/g, "/") ===
-                            normalizeMarkdownImagePath(src),
-                      );
-                  const resolvedSrc = imageFile
-                    ? getAssetUrl(imageFile.absolutePath)
-                    : src;
+                  if (!isDirectSrc)
+                    return <RelativeChatImage src={src} alt={alt ?? ""} />;
 
                   return (
                     <ChatImagePreview
-                      src={resolvedSrc}
+                      src={src}
                       alt={alt ?? ""}
                       thumbnailClassName="my-2 max-h-80"
                     />
