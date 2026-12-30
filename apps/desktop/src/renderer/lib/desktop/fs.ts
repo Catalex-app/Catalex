@@ -2,6 +2,7 @@ import { browserHarness, hostInvoke } from "./bridge";
 
 export interface DirEntry {
   name: string;
+  path?: string;
   isFile: boolean;
   isDirectory: boolean;
   isSymlink: boolean;

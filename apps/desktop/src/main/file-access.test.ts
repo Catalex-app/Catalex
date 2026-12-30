@@ -121,6 +121,7 @@ describe("desktop filesystem access", () => {
     ).toEqual([
       {
         name: "example.bin",
+        path: file,
         isFile: true,
         isDirectory: false,
         isSymlink: false,
@@ -131,6 +132,29 @@ describe("desktop filesystem access", () => {
         path: path.join(folder, "missing"),
       }),
     ).toBe(false);
+  });
+
+  it("keeps the listed alias without granting access through a child link", async () => {
+    const alias = path.join(directory, "alias");
+    const secret = path.join(outside, "secret.tex");
+    await fs.symlink(project, alias, "dir");
+    await fs.writeFile(secret, "private");
+    await fs.symlink(secret, path.join(project, "link.tex"));
+    const child = path.join(alias, "link.tex");
+    expect(await filesystemCommand(access, "readDir", { path: alias })).toEqual(
+      [
+        {
+          name: "link.tex",
+          path: child,
+          isFile: false,
+          isDirectory: false,
+          isSymlink: true,
+        },
+      ],
+    );
+    await expect(
+      filesystemCommand(access, "readTextFile", { path: child }),
+    ).rejects.toThrow("granted");
   });
 
   it("checks both source and destination before copying or renaming", async () => {

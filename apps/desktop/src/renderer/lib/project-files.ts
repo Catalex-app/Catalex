@@ -169,7 +169,6 @@ export async function scanProjectFolder(rootPath: string): Promise<ScanResult> {
   async function walk(dir: string, prefix: string) {
     const entries = await readDir(dir);
     for (const entry of entries) {
-      const entryPath = await join(dir, entry.name);
       const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
 
       if (entry.isDirectory) {
@@ -178,10 +177,11 @@ export async function scanProjectFolder(rootPath: string): Promise<ScanResult> {
           continue;
         }
         folders.push(relativePath);
-        await walk(entryPath, relativePath);
+        await walk(entry.path ?? (await join(dir, entry.name)), relativePath);
       } else {
         const type = getFileType(entry.name);
         if (type) {
+          const entryPath = entry.path ?? (await join(dir, entry.name));
           // Only stat files that may be skipped by the large-file threshold
           // (image and other). tex/bib/style are always loaded, pdf is always lazy.
           let fileSize = 0;

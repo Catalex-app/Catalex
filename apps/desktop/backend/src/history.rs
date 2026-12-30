@@ -3033,34 +3033,37 @@ fn history_list_at(
     let tags = tag_map(&repo);
 
     let mut snapshots = Vec::new();
-    for oid in first_parent_history(&repo)?
-        .into_iter()
-        .skip(offset as usize)
-        .take(limit as usize)
-    {
-        let commit = repo
-            .find_commit(oid)
-            .map_err(|e| format!("Failed to find commit: {e}"))?;
-
-        let message = commit.message().unwrap_or("").to_string();
-        let timestamp = commit.time().seconds();
-        let labels = tags.get(&oid).cloned().unwrap_or_default();
-
-        let changed_files = commit
-            .parents()
-            .next()
-            .and_then(|p| p.tree().ok())
-            .zip(commit.tree().ok())
-            .map(|(old, new)| changed_paths(&repo, &old, &new))
-            .unwrap_or_default();
-
-        snapshots.push(SnapshotInfo {
-            id: oid.to_string(),
-            message,
-            timestamp,
-            labels,
-            changed_files,
-        });
+    let mut commit = repo
+        .head()
+        .and_then(|head| head.peel_to_commit())
+        .map_err(|error| format!("Failed to read automatic history HEAD: {error}"))?;
+    // The last diff needs one parent beyond the page. Reuse it as the next
+    // snapshot on earlier iterations, without looking up either commit twice.
+    for index in 0..u64::from(offset) + u64::from(limit) {
+        let parent = if commit.parent_count() == 0 {
+            None
+        } else {
+            Some(commit.parent(0).map_err(|error| {
+                format!("Failed to read automatic history ancestry: {error}")
+            })?)
+        };
+        if index >= u64::from(offset) {
+            let changed_files = parent
+                .as_ref()
+                .and_then(|p| p.tree().ok())
+                .zip(commit.tree().ok())
+                .map(|(old, new)| changed_paths(&repo, &old, &new))
+                .unwrap_or_default();
+            snapshots.push(SnapshotInfo {
+                id: commit.id().to_string(),
+                message: commit.message().unwrap_or("").to_string(),
+                timestamp: commit.time().seconds(),
+                labels: tags.get(&commit.id()).cloned().unwrap_or_default(),
+                changed_files,
+            });
+        }
+        let Some(next) = parent else { break };
+        commit = next;
     }
 
     Ok(snapshots)
@@ -7819,18 +7822,27 @@ mod tests {
         fs::write(dir.path().join("a.tex"), "z").unwrap();
         history_snapshot(r.clone(), "s2".into()).unwrap();
 
-        // limit=1 → returns exactly 1 entry
-        let page1 = history_list(r.clone(), 1, 0).unwrap();
-        assert_eq!(page1.len(), 1);
-
-        // offset=1 → returns a different entry
-        let page2 = history_list(r.clone(), 1, 1).unwrap();
-        assert_eq!(page2.len(), 1);
-        assert_ne!(page1[0].id, page2[0].id);
-
-        // All 3 entries accessible
-        let all = history_list(r, 10, 0).unwrap();
+        let all = history_list(r.clone(), 10, 0).unwrap();
         assert_eq!(all.len(), 3);
+        history_add_label(r.clone(), all[1].id.clone(), "middle".into()).unwrap();
+        let all = history_list(r.clone(), 10, 0).unwrap();
+        assert_eq!(all[1].labels, ["middle"]);
+        assert_eq!(all[0].changed_files, ["a.tex"]);
+        assert!(all[2].changed_files.is_empty());
+        for (offset, limit) in [(0, 1), (1, 1), (2, 1), (1, 2), (2, 2), (3, 1), (4, 1), (0, 0)] {
+            let page = history_list(r.clone(), limit, offset).unwrap();
+            let expected: Vec<_> = all.iter().skip(offset as usize).take(limit as usize).collect();
+            assert_eq!(serde_json::to_value(&page).unwrap(), serde_json::to_value(expected).unwrap());
+            let next = history_list(r.clone(), 1, offset + page.len() as u32).unwrap();
+            assert_eq!(!next.is_empty(), offset as usize + page.len() < all.len());
+        }
+
+        // A missing root matters only once the walk needs it for a diff.
+        let root_id = &all[2].id;
+        let objects = open_repo_at(&r, &test_paths(&r)).unwrap().path().join("objects");
+        fs::remove_file(objects.join(&root_id[..2]).join(&root_id[2..])).unwrap();
+        assert_eq!(history_list(r.clone(), 1, 0).unwrap()[0].id, all[0].id);
+        assert!(history_list(r, 1, 1).err().unwrap().contains("ancestry"));
     }
 
     // ─── history_diff ───

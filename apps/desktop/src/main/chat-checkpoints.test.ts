@@ -131,6 +131,43 @@ it("does not treat corrupted checkpoints as empty history", async () => {
   await expect(loadChatCheckpoint(dir)).rejects.toThrow();
 });
 
+it.each([
+  "null",
+  "false",
+  "0",
+  '""',
+  '{"chunks":[]}',
+  '{"total":1}',
+])("preserves recovery data when a first-message patch finds an invalid descriptor (%s)", async (invalid) => {
+  const dir = await directory();
+  const messages = [{ text: "saved" }];
+  await saveChatCheckpoint(dir, {
+    version: 1,
+    tabs: [{ id: "one", messages }],
+  });
+  const manifest = path.join(dir, "manifest.json");
+  const before = await fs.readFile(manifest, "utf8");
+  const descriptor = path.join(dir, JSON.parse(before).tabs[0].file);
+  const [chunk] = JSON.parse(await fs.readFile(descriptor, "utf8")).chunks;
+  await fs.writeFile(descriptor, invalid);
+  await expect(
+    saveChatCheckpoint(dir, {
+      version: 1,
+      tabs: [
+        {
+          id: "one",
+          messages: [{ text: "new" }],
+          checkpointPatch: { start: 0, total: 1 },
+        },
+      ],
+    }),
+  ).rejects.toThrow("Invalid saved chat history");
+  expect(await fs.readFile(manifest, "utf8")).toBe(before);
+  expect(JSON.parse(await fs.readFile(path.join(dir, chunk), "utf8"))).toEqual(
+    messages,
+  );
+});
+
 it("reads bounded windows and preserves untouched chunks in incremental saves", async () => {
   const dir = await directory();
   const messages = Array.from({ length: 1000 }, (_, id) => ({
@@ -219,6 +256,54 @@ it("appends a review without reading old chunks and retains it for shared-sessio
     decision,
   ]);
 });
+it("reads each descriptor once in a mixed save and keeps review retries idempotent", async () => {
+  const dir = await directory();
+  const messages = Array.from({ length: 101 }, (_, index) => ({ index }));
+  const whole = { id: "whole", runtimeSessionKey: "runtime" };
+  await saveChatCheckpoint(dir, {
+    version: 1,
+    tabs: [{ id: "cold", messages }, { id: "patch", messages }, whole],
+  });
+  const decision = { uuid: "review", subtype: "draft_review_decisions" };
+  await appendChatReviewDecision(dir, whole.id, "runtime", decision);
+  const [cold, patch] = (await loadChatCheckpoint(dir))!.tabs;
+  const manifest = path.join(dir, "manifest.json");
+  const previous = JSON.parse(await fs.readFile(manifest, "utf8"));
+  const reads = vi.spyOn(fs, "readFile");
+  try {
+    await saveChatCheckpoint(dir, {
+      version: 1,
+      tabs: [
+        cold,
+        {
+          ...patch,
+          checkpointPatch: { start: 100, total: 101 },
+          messages: [{ index: 200 }],
+        },
+        { ...whole, messages: [decision] },
+        { id: "new", messages: [{ index: 1 }] },
+      ],
+    });
+    expect(reads.mock.calls.map(([file]) => file)).toEqual([
+      manifest,
+      ...previous.tabs.map(({ file }: { file: string }) =>
+        path.join(dir, file),
+      ),
+    ]);
+  } finally {
+    reads.mockRestore();
+  }
+  expect(
+    await appendChatReviewDecision(dir, whole.id, "runtime", decision),
+  ).toBe(1);
+  expect(await loadChatMessages(dir, "cold", 0, 101)).toEqual(messages);
+  expect(await loadChatMessages(dir, "patch", 99, 2)).toEqual([
+    { index: 99 },
+    { index: 200 },
+  ]);
+  expect(await loadChatMessages(dir, "new", 0, 1)).toEqual([{ index: 1 }]);
+});
+
 it("retries a failed append publication exactly once", async () => {
   const dir = await directory();
   await saveChatCheckpoint(dir, {

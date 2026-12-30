@@ -1,6 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
 import path from "node:path";
+import { promisify } from "node:util";
 import { app, autoUpdater as nativeUpdater } from "electron";
 import {
   autoUpdater,
@@ -11,7 +12,13 @@ import { gt, valid } from "semver";
 import { RELEASES, macArtifact } from "./release-updates";
 import type { ReleaseUpdate } from "../update-types";
 
+let signature: Promise<boolean> | undefined;
+
 export function signedMacBuild() {
+  return (signature ??= verifyMacBuild());
+}
+
+async function verifyMacBuild() {
   if (
     !app.isPackaged ||
     process.env.CATALEX_DEV_URL ||
@@ -21,14 +28,14 @@ export function signedMacBuild() {
     return false;
   try {
     // Apple's Developer ID intermediate and Developer ID Application leaf.
-    execFileSync(
+    await promisify(execFile)(
       "/usr/bin/codesign",
       [
         "--verify",
         "-R=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists",
         path.resolve(process.execPath, "../../.."),
       ],
-      { stdio: "ignore" },
+      { timeout: 15_000 },
     );
     return true;
   } catch {

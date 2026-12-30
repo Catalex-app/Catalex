@@ -1,14 +1,18 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, it, vi, expect } from "vitest";
 import { downloadMacUpdate } from "./mac-update";
+import { ReleaseUpdates } from "./release-updates";
+import { UpdateService } from "./update-service";
 
 const mocks = vi.hoisted(() => ({
+  execFile: vi.fn(),
   check: vi.fn(),
   download: vi.fn(),
   feed: vi.fn(),
 }));
+vi.mock("node:child_process", () => ({ execFile: mocks.execFile }));
 vi.mock("electron", async () => ({
-  app: { getVersion: () => "1.0.0" },
+  app: { isPackaged: true, getVersion: () => "1.0.0" },
   autoUpdater: Object.assign(new (await import("node:events")).EventEmitter(), {
     checkForUpdates: vi.fn(),
   }),
@@ -34,7 +38,10 @@ const file = {
   sha512: Buffer.alloc(64).toString("base64"),
 };
 const events = autoUpdater as unknown as EventEmitter;
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
@@ -44,6 +51,81 @@ beforeEach(() => {
     updateInfo: { version: release.version, files: [file] },
   });
 });
+function loadMacUpdate(settings = {}) {
+  vi.stubGlobal("process", {
+    ...process,
+    platform: "darwin",
+    arch: "arm64",
+    env: {},
+    ...settings,
+  });
+  vi.resetModules();
+  return import("./mac-update");
+}
+
+it.each([
+  null,
+  new Error("invalid signature"),
+])("shares a lazy codesign verdict for %s", async (error) => {
+  const { signedMacBuild } = await loadMacUpdate();
+  expect(mocks.execFile).not.toHaveBeenCalled();
+  const pending = signedMacBuild();
+  expect(signedMacBuild()).toBe(pending);
+  expect(mocks.execFile).toHaveBeenCalledOnce();
+  const [binary, args, options, finish] = mocks.execFile.mock.calls[0];
+  expect(binary).toBe("/usr/bin/codesign");
+  expect(args[0]).toBe("--verify");
+  expect(options.timeout).toBe(15_000);
+  finish(error);
+  await expect(pending).resolves.toBe(!error);
+  await expect(signedMacBuild()).resolves.toBe(!error);
+  expect(mocks.execFile).toHaveBeenCalledOnce();
+});
+
+it("falls back to manual updates and allows rechecks after codesign times out", async () => {
+  const { signedMacBuild } = await loadMacUpdate();
+  mocks.execFile.mockImplementationOnce((_file, _args, { timeout }, finish) =>
+    setTimeout(() => finish(new Error("codesign timed out")), timeout),
+  );
+  const assets = [file.url, "Catalex-1.1.0-arm64.dmg", "latest-mac.yml"].map(
+    (name) => ({ name, state: "uploaded", size: 1 }),
+  );
+  const fetcher = vi.fn(async () =>
+    Response.json([{ draft: false, tag_name: "v1.1.0", assets }]),
+  );
+  const releases = new ReleaseUpdates(
+    "1.0.0",
+    "darwin",
+    "arm64",
+    fetcher,
+    15_000,
+    signedMacBuild,
+  );
+  const service = new UpdateService(() => releases.check(true), vi.fn());
+  const pending = service.check();
+  await vi.advanceTimersByTimeAsync(14_999);
+  expect(service.getState().checking).toBe(true);
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(signedMacBuild()).resolves.toBe(false);
+  await expect(pending).resolves.toMatchObject({
+    checking: false,
+    update: { mode: "manual" },
+  });
+  await service.check();
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(mocks.execFile).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { platform: "linux" },
+  { arch: "x64" },
+  { env: { CATALEX_DEV_URL: "http://localhost" } },
+])("skips codesign outside eligible builds (%j)", async (settings) => {
+  const { signedMacBuild } = await loadMacUpdate(settings);
+  await expect(signedMacBuild()).resolves.toBe(false);
+  expect(mocks.execFile).not.toHaveBeenCalled();
+});
+
 it("pins the tag, enables install on normal quit, and waits for native verification", async () => {
   const progress = vi.fn();
   const done = vi.fn();

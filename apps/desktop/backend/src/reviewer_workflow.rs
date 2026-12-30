@@ -1021,6 +1021,50 @@ mod tests {
     }
 
     #[test]
+    fn disclosure_scans_once_and_keeps_stage_and_chat_order() {
+        use crate::shared_sessions::SESSION_SCANS;
+        let (_temp, app) = fixture();
+        let state = minimal_review(&app);
+        let round = app.data_dir.parent().unwrap();
+        let sessions = round.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(sessions.join("broken.json"), "{").unwrap();
+        let mut expected = Vec::new();
+        for step in Step::ALL.into_iter().filter(|s| *s == Step::FreeDiscussion || s.is_text()) {
+            for time in [2, 1] {
+                let title = format!("{step:?}-{time}");
+                let chat = json!({
+                    "id": title, "title": title, "last_provider": "claude",
+                    "created_at": 0, "updated_at": time, "provider_session_ids": {},
+                    "reviewStage": step, "messages": [{"type": "user", "result": title}]
+                });
+                fs::write(sessions.join(format!("{title}.json")), chat.to_string()).unwrap();
+                expected.push(format!("Reviewer\n{title}"));
+            }
+        }
+        SESSION_SCANS.set(0);
+        let output = state.view(round).unwrap();
+        assert_eq!(SESSION_SCANS.get(), 1);
+        let trace = &output["outputs"]["trace"];
+        assert_eq!(trace["stages"].as_array().unwrap().len(), 6);
+        let record = trace["record"].as_array().unwrap();
+        assert_eq!(record.iter().map(|turn| turn[1].as_str().unwrap()).collect::<Vec<_>>(), expected);
+        assert_eq!(output["outputs"]["review"], state.render_review().unwrap());
+        assert_eq!(*trace, json!(state.trace_disclosure(round).unwrap()));
+        assert_eq!(SESSION_SCANS.get(), 2);
+        let markdown = state.render_trace(round).unwrap();
+        assert_eq!(SESSION_SCANS.get(), 3);
+        assert!(markdown.contains("FreeDiscussion-2") && markdown.contains("OtherComments-1"));
+
+        // A valid summary with an invalid payload must still fail the next disclosure.
+        fs::write(sessions.join("invalid.json"), json!({
+            "id": "invalid", "title": "Invalid", "updated_at": 3,
+            "last_provider": "claude", "reviewStage": "summary"
+        }).to_string()).unwrap();
+        assert!(state.render_trace(round).unwrap_err().contains("invalid.json"));
+    }
+
+    #[test]
     fn trace_omits_optional_text_sections_without_current_text_or_assistant_use() {
         let (_temp, app) = fixture();
         let mut state = load(&app).unwrap();

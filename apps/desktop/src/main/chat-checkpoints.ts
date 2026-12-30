@@ -62,6 +62,11 @@ export async function saveChatCheckpoint(
     throw new Error("Invalid chat checkpoint.");
   await fs.mkdir(directory, { recursive: true });
   const previous = await readManifest(directory);
+  const previousFiles = new Map<string, string>();
+  for (const { id, file } of previous?.tabs ?? []) {
+    if (!previousFiles.has(id)) previousFiles.set(id, file);
+  }
+  const descriptors = new Map<string, StoredTab>();
   const tabs: Manifest["tabs"] = [];
   const retained = new Set([
     "manifest.json",
@@ -72,13 +77,27 @@ export async function saveChatCheckpoint(
     const { messages = [], history, checkpointPatch, ...metadata } = input;
     let chunks: string[];
     let total: number;
-    const existing = previous?.tabs.find((item) => item.id === input.id);
+    const previousFile = previousFiles.get(input.id);
+    let stored: StoredTab | undefined;
+    if (previousFile !== undefined) {
+      if (!descriptors.has(previousFile))
+        descriptors.set(previousFile, await readJson(directory, previousFile));
+      stored = descriptors.get(previousFile);
+    }
     // A patch from the first message carries the whole chat, so it can be
     // saved even when the manifest has no entry for this chat yet.
-    const whole = !existing && !history && checkpointPatch?.start === 0;
+    const whole =
+      previousFile === undefined && !history && checkpointPatch?.start === 0;
     if ((history || checkpointPatch) && !whole) {
-      if (!existing) throw new Error("The unloaded chat has no saved history.");
-      const stored = (await readJson(directory, existing.file)) as StoredTab;
+      if (previousFile === undefined)
+        throw new Error("The unloaded chat has no saved history.");
+      if (
+        !stored ||
+        typeof stored !== "object" ||
+        !Array.isArray(stored.chunks) ||
+        typeof stored.total !== "number"
+      )
+        throw new Error("Invalid saved chat history.");
       chunks = stored.chunks;
       total = stored.total;
       if (checkpointPatch) {
@@ -111,16 +130,11 @@ export async function saveChatCheckpoint(
           ),
         );
     }
-    const oldEntry = previous?.tabs.find((item) => item.id === input.id);
-    const old = oldEntry
-      ? ((await readJson(directory, oldEntry.file)) as StoredTab)
-      : undefined;
-    const appends = old?.appends;
     const file = await writeObject(directory, {
       tab: metadata,
       chunks,
       total,
-      appends,
+      appends: stored?.appends,
     });
     tabs.push({ id: input.id, file });
     retained.add(file);

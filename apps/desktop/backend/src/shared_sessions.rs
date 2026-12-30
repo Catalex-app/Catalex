@@ -137,11 +137,18 @@ pub async fn list_shared_sessions(
     session_summaries(&dir).map(|entries| entries.into_iter().map(|(_, info)| info).collect())
 }
 
-fn session_summaries(dir: &Path) -> Result<Vec<(PathBuf, SharedSessionInfo)>, String> {
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SESSION_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn session_summaries(dir: &Path) -> Result<Vec<(PathBuf, SharedSessionInfo)>, String> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
 
+    #[cfg(test)]
+    SESSION_SCANS.set(SESSION_SCANS.get() + 1);
     let mut sessions = Vec::new();
     let entries =
         std::fs::read_dir(dir).map_err(|e| format!("Failed to read sessions directory: {}", e))?;
@@ -168,11 +175,14 @@ fn session_summaries(dir: &Path) -> Result<Vec<(PathBuf, SharedSessionInfo)>, St
     Ok(sessions)
 }
 
-pub(crate) fn load_review_stage_sessions(round: &Path, stage: Step) -> Result<Vec<SharedSessionFile>, String> {
-    session_summaries(&round.join("sessions"))?
-        .into_iter()
+pub(crate) fn load_review_stage_sessions(
+    sessions: &[(PathBuf, SharedSessionInfo)],
+    stage: Step,
+) -> Result<Vec<SharedSessionFile>, String> {
+    sessions
+        .iter()
         .filter(|(_, info)| info.review_stage == Some(stage))
-        .map(|(path, _)| load_shared_session_file(&path))
+        .map(|(path, _)| load_shared_session_file(path))
         .filter(|session| session.as_ref().map_or(true, |chat| !chat.messages.is_empty()))
         .collect()
 }

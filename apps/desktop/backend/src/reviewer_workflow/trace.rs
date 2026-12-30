@@ -1,5 +1,5 @@
 use super::{Speaker, Step, Workflow, guidance};
-use crate::shared_sessions::{SharedSessionFile, load_review_stage_sessions};
+use crate::shared_sessions::{SharedSessionFile, load_review_stage_sessions, session_summaries};
 use serde_json::Value;
 use std::{collections::HashMap, fmt::Write, path::Path};
 
@@ -150,7 +150,8 @@ impl Workflow {
         let mut stages = Vec::new();
         let mut models = Vec::new();
         let mut record = Vec::new();
-        let discussion_chats = load_review_stage_sessions(round, Step::FreeDiscussion)?;
+        let sessions = session_summaries(&round.join("sessions"))?;
+        let discussion_chats = load_review_stage_sessions(&sessions, Step::FreeDiscussion)?;
         let waiting = crate::agent_workspace::waiting_review_stages(round)?;
         let discussion = append_stage_chats("Free Discussion", &discussion_chats, &mut record, &mut models);
         let free_discussion = format!("Free Discussion: {}", chat_counts(discussion_chats.len(), discussion));
@@ -159,7 +160,7 @@ impl Workflow {
         let (mut accepted_count, mut offered, mut total, mut credited) = (0, 0, 0, 0);
         for stage in self.steps.iter().filter(|stage| stage.id.is_text()) {
             let guidance = guidance::stage(stage.id);
-            let chats = load_review_stage_sessions(round, stage.id)?;
+            let chats = load_review_stage_sessions(&sessions, stage.id)?;
             let has_text = stage.has_text();
             let pending = stage.id.file().is_some_and(|path| waiting.contains(path));
             let current_words = words(&stage.text);

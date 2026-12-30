@@ -83,7 +83,7 @@ const releaseUpdates = new ReleaseUpdates(
   process.arch,
   (url, init) => net.fetch(url, init),
   undefined,
-  signedMacBuild(),
+  signedMacBuild,
 );
 function environmentDirectory(value: string | undefined, fallback: string) {
   return value && path.isAbsolute(value) ? value : fallback;

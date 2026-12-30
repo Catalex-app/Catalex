@@ -249,9 +249,10 @@ describe("GitHub release update checks", () => {
 it("requires a signed client and both uploaded updater files on the selected release", async () => {
   const candidate = release("1.0.0");
   const fetcher = async () => response([candidate]);
-  const check = (signed = true) =>
+  const signed = vi.fn(async () => true);
+  const check = (current = "0.5.0") =>
     new ReleaseUpdates(
-      "0.5.0",
+      current,
       "darwin",
       "arm64",
       fetcher,
@@ -265,10 +266,17 @@ it("requires a signed client and both uploaded updater files on the selected rel
     state: "uploaded",
     size: 2,
   });
-  await expect(check(false)).resolves.toMatchObject({ mode: "manual" });
+  await expect(check("1.0.0")).resolves.toBeNull();
+  expect(signed).not.toHaveBeenCalled();
+  signed.mockRejectedValueOnce(new Error("codesign failed"));
+  await expect(check()).resolves.toMatchObject({ mode: "manual" });
+  signed.mockResolvedValueOnce(false);
+  await expect(check()).resolves.toMatchObject({ mode: "manual" });
   await expect(check()).resolves.toMatchObject({ mode: "automatic" });
+  expect(signed).toHaveBeenCalledTimes(3);
   candidate.assets[1].size = 0;
   await expect(check()).resolves.toMatchObject({ mode: "manual" });
+  expect(signed).toHaveBeenCalledTimes(3);
 });
 
 describe("installed release notes", () => {

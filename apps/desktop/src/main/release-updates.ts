@@ -30,7 +30,7 @@ export class ReleaseUpdates {
       init: RequestInit,
     ) => Promise<Response>,
     private readonly timeoutMs = 15_000,
-    private readonly signed = false,
+    private readonly signedMacBuild: () => Promise<boolean> = async () => false,
   ) {}
 
   check(force = false): Promise<UpdateCheckResult> {
@@ -109,7 +109,9 @@ export class ReleaseUpdates {
           "Downloads are currently available for Apple Silicon Macs only.",
       };
     const includeBeta = current.prerelease.length > 0;
-    const candidates: ReleaseUpdate[] = [];
+    const candidates: Array<
+      Omit<ReleaseUpdate, "mode"> & { hasUpdater: boolean }
+    > = [];
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     let url: string | null = `${API}?per_page=100`;
@@ -158,12 +160,7 @@ export class ReleaseUpdates {
           const base = macArtifact(version.version);
           if (!uploaded(`${base}.dmg`)) continue;
           candidates.push({
-            mode:
-              this.signed &&
-              uploaded(`${base}.zip`) &&
-              uploaded("latest-mac.yml")
-                ? "automatic"
-                : "manual",
+            hasUpdater: uploaded(`${base}.zip`) && uploaded("latest-mac.yml"),
             version: version.version,
             body: typeof release.body === "string" ? release.body : undefined,
             releaseUrl: `${RELEASES}tag/${encodeURIComponent(release.tag_name)}`,
@@ -192,7 +189,17 @@ export class ReleaseUpdates {
           "Could not finish checking release history. Try again later.",
         );
       candidates.sort((a, b) => rcompare(a.version, b.version));
-      return candidates[0] ?? null;
+      if (!candidates.length) return null;
+      const { hasUpdater, ...update } = candidates[0];
+      if (hasUpdater) {
+        try {
+          if (await this.signedMacBuild())
+            return { ...update, mode: "automatic" };
+        } catch {
+          // Verification failures still allow a manual download.
+        }
+      }
+      return { ...update, mode: "manual" };
     } catch (error) {
       if (controller.signal.aborted)
         throw new ReleaseCheckError(

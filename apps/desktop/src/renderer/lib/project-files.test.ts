@@ -1,3 +1,4 @@
+import { join } from "@/lib/desktop/path";
 import { readDir, readTextFile, stat } from "@/lib/desktop/fs";
 import {
   MAX_TEXT_FILE_BYTES,
@@ -215,6 +216,43 @@ it("rejects oversized live text before reading and allows the editor limit", asy
 });
 
 describe("scanProjectFolder", () => {
+  it("uses desktop paths for the entire walk without join IPCs", async () => {
+    const file = { isFile: true, isDirectory: false, isSymlink: false };
+    vi.mocked(readDir)
+      .mockResolvedValueOnce([
+        {
+          name: "chapters",
+          path: "/alias/chapters",
+          isFile: false,
+          isDirectory: true,
+          isSymlink: false,
+        },
+        { ...file, name: "main.tex", path: "/alias/main.tex" },
+      ])
+      .mockResolvedValueOnce([
+        { ...file, name: "fig.png", path: "/alias/chapters/fig.png" },
+      ]);
+    vi.mocked(stat).mockResolvedValueOnce({ ...file, size: 1234, mtime: null });
+    const result = await scanProjectFolder("/alias");
+    expect(join).not.toHaveBeenCalled();
+    expect(readDir).toHaveBeenLastCalledWith("/alias/chapters");
+    expect(result.folders).toEqual(["chapters"]);
+    expect(result.files).toEqual([
+      {
+        absolutePath: "/alias/chapters/fig.png",
+        relativePath: "chapters/fig.png",
+        type: "image",
+        fileSize: 1234,
+      },
+      {
+        absolutePath: "/alias/main.tex",
+        relativePath: "main.tex",
+        type: "tex",
+        fileSize: 0,
+      },
+    ]);
+  });
+
   it("skips internal folders but includes root comments.json", async () => {
     const entriesByPath: Record<
       string,
@@ -242,6 +280,8 @@ describe("scanProjectFolder", () => {
 
     const result = await scanProjectFolder("/project");
 
+    expect(join).toHaveBeenCalledTimes(5);
+    expect(result.files[3].absolutePath).toBe("/project/chapters/intro.tex");
     expect(result.folders).toEqual(["chapters"]);
     expect(result.files.map((file) => file.relativePath)).toEqual([
       "main.tex",

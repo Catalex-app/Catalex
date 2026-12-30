@@ -10,14 +10,14 @@ async function run() {
   const origin = process.env.TEST_ORIGIN;
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.equal(app.isPackaged, true);
-  assert.equal(signedMacBuild(), false);
+  assert.equal(await signedMacBuild(), false);
   const releases = new ReleaseUpdates(
     app.getVersion(),
     "darwin",
     "arm64",
     () => fetch(origin + "/releases"),
     15000,
-    true,
+    async () => true,
   );
   autoUpdater.netSession.webRequest.onBeforeRequest(
     { urls: ["https://github.com/Catalex-app/Catalex/releases/download/*"] },

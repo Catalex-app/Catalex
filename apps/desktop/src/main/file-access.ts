@@ -153,6 +153,7 @@ export async function filesystemCommand(
     case "readDir":
       return (await fs.readdir(file, { withFileTypes: true })).map((entry) => ({
         name: entry.name,
+        path: path.join(args.path, entry.name),
         isFile: entry.isFile(),
         isDirectory: entry.isDirectory(),
         isSymlink: entry.isSymbolicLink(),

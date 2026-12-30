@@ -259,13 +259,10 @@ fn detect_bib_tool(content: &str) -> BibTool {
     BibTool::None
 }
 
-/// Resolve a TeXLive engine binary to its full path.
-/// GUI apps on macOS lack the user's shell PATH, so we check standard
-/// TeXLive installation locations and fall back to a login-shell query.
-fn find_texlive_binary(name: &str) -> Result<PathBuf, String> {
+fn local_tex_binary(name: &str) -> Option<PathBuf> {
     // 1. Try PATH (works when launched from terminal)
     if let Ok(path) = which::which(name) {
-        return Ok(path);
+        return Some(path);
     }
 
     // 2. Check standard TeXLive locations
@@ -283,7 +280,7 @@ fn find_texlive_binary(name: &str) -> Result<PathBuf, String> {
         for path_str in &standard_paths {
             let p = PathBuf::from(path_str);
             if p.exists() {
-                return Ok(p);
+                return Some(p);
             }
         }
     }
@@ -297,31 +294,59 @@ fn find_texlive_binary(name: &str) -> Result<PathBuf, String> {
         for path_str in &standard_paths {
             let p = PathBuf::from(path_str);
             if p.exists() {
-                return Ok(p);
+                return Some(p);
             }
         }
     }
 
-    // 3. macOS: ask login shell for PATH
+    None
+}
+
+// Login profiles can reset positional arguments. Pass the fixed tool names
+// through the environment and return named, NUL-delimited paths.
+#[cfg(target_os = "macos")]
+fn shell_tex_binaries(shell: &mut std::process::Command, names: &[&str]) -> HashMap<String, PathBuf> {
+    let script = r#"for __catalex_tool in ${=CATALEX_TEX_TOOLS}; do
+        if __catalex_resolved=$(which "$__catalex_tool"); then
+            printf '\0%s=%s\0' "$__catalex_tool" "$__catalex_resolved"
+        fi
+    done"#;
+    let Ok(output) = shell
+        .env("CATALEX_TEX_TOOLS", names.join(" "))
+        .args(["-c", script, "tex-lookup"])
+        .output()
+    else {
+        return HashMap::new();
+    };
+    if !output.status.success() {
+        return HashMap::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .split('\0')
+        .skip(1)
+        .filter_map(|record| record.split_once('='))
+        .filter(|(name, _)| names.contains(name))
+        .filter_map(|(name, value)| {
+            let path = PathBuf::from(value.trim());
+            path.exists().then(|| (name.to_owned(), path))
+        })
+        .collect()
+}
+
+fn login_tex_binaries(names: &[&str]) -> HashMap<String, PathBuf> {
     #[cfg(target_os = "macos")]
+    return shell_tex_binaries(std::process::Command::new("/bin/zsh").arg("-l"), names);
+    #[cfg(not(target_os = "macos"))]
     {
-        if let Ok(output) = std::process::Command::new("/bin/zsh")
-            .args(["-l", "-c", &format!("which {name}")])
-            .output()
-        {
-            if output.status.success() {
-                let resolved = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                let p = PathBuf::from(&resolved);
-                if p.exists() {
-                    return Ok(p);
-                }
-            }
-        }
+        let _ = names;
+        HashMap::new()
     }
+}
 
-    Err(format!(
-        "{name} not found. Install TeXLive or add it to your PATH."
-    ))
+fn find_texlive_binary(name: &str) -> Result<PathBuf, String> {
+    local_tex_binary(name)
+        .or_else(|| login_tex_binaries(&[name]).remove(name))
+        .ok_or_else(|| format!("{name} not found. Install TeXLive or add it to your PATH."))
 }
 
 fn check_staging(cancelled: &CancellationToken) -> std::io::Result<()> {
@@ -964,18 +989,29 @@ fn binary_in(dir: &Path, name: &str) -> PathBuf {
     })
 }
 
+const TEX_TOOLS: [&str; 4] = ["latexmk", "pdflatex", "xelatex", "lualatex"];
+
+fn tex_tool_dirs(
+    local: impl Fn(&str) -> Option<PathBuf>,
+    login: impl FnOnce(&[&str]) -> HashMap<String, PathBuf>,
+) -> Vec<PathBuf> {
+    let paths = TEX_TOOLS.map(local);
+    let missing: Vec<_> = TEX_TOOLS.into_iter().zip(&paths)
+        .filter_map(|(name, path)| path.is_none().then_some(name))
+        .collect();
+    let mut fallback = if missing.is_empty() { HashMap::new() } else { login(&missing) };
+    TEX_TOOLS.into_iter().zip(paths)
+        .filter_map(|(name, path)| path.or_else(|| fallback.remove(name)))
+        .filter_map(|path| path.parent().map(Path::to_owned))
+        .collect()
+}
+
 fn discover_installations() -> Vec<LatexInstallation> {
     let mut dirs = Vec::new();
     if let Some(paths) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&paths));
     }
-    for name in ["latexmk", "pdflatex", "xelatex", "lualatex"] {
-        if let Ok(path) = find_texlive_binary(name) {
-            if let Some(parent) = path.parent() {
-                dirs.push(parent.to_path_buf());
-            }
-        }
-    }
+    dirs.extend(tex_tool_dirs(local_tex_binary, login_tex_binaries));
     dirs.push(PathBuf::from("/Library/TeX/texbin"));
     for root in ["/usr/local/texlive", "C:\\texlive"] {
         if let Ok(years) = std::fs::read_dir(root) {
@@ -999,18 +1035,29 @@ fn discover_installations() -> Vec<LatexInstallation> {
             }
         }
     }
+    installations_in(
+        dirs,
+        #[cfg(target_os = "macos")]
+        || std::process::Command::new("/usr/sbin/pkgutil")
+            .arg("--pkgs")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default(),
+    )
+}
+
+fn installations_in(
+    dirs: Vec<PathBuf>,
+    #[cfg(target_os = "macos")] read_receipts: impl FnOnce() -> String,
+) -> Vec<LatexInstallation> {
     #[cfg(target_os = "macos")]
-    let receipts = std::process::Command::new("/usr/sbin/pkgutil")
-        .arg("--pkgs")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
+    let receipts = std::cell::LazyCell::new(read_receipts);
     let mut seen = std::collections::HashSet::new();
     let mut installations = Vec::new();
     for dir in dirs {
         let mut paths = std::collections::BTreeMap::new();
-        for name in ["latexmk", "pdflatex", "xelatex", "lualatex"] {
+        for name in TEX_TOOLS {
             let path = binary_in(&dir, name);
             if path.is_file() {
                 paths.insert(name.to_string(), path.to_string_lossy().into_owned());
@@ -1754,6 +1801,79 @@ pub async fn cleanup_all_builds(state: &LatexCompilerState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn missing_tex_tools_share_one_shell_and_skip_receipts() {
+        let empty = tempfile::tempdir().unwrap();
+        let mut calls = 0;
+        let dirs = tex_tool_dirs(|_| None, |names| {
+            calls += 1;
+            assert_eq!(names, TEX_TOOLS);
+            let mut shell = std::process::Command::new("/bin/zsh");
+            shell.arg("-f").env("PATH", empty.path());
+            shell_tex_binaries(&mut shell, names)
+        });
+        assert_eq!(calls, 1);
+        assert!(installations_in(dirs, || panic!("unexpected pkgutil")).is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn tex_lookup_survives_login_profile_changes() {
+        let profile = tempfile::tempdir().unwrap();
+        let tool = profile.path().join("latexmk");
+        std::os::unix::fs::symlink("/bin/sh", &tool).unwrap();
+        std::fs::write(
+            profile.path().join(".zprofile"),
+            r#"set --
+readonly tool=other
+PATH="$ZDOTDIR"
+print login >> "$ZDOTDIR/logins"
+"#,
+        ).unwrap();
+        let mut shell = std::process::Command::new("/bin/zsh");
+        shell.arg("-l").env("ZDOTDIR", profile.path());
+        let found = shell_tex_binaries(&mut shell, &["pdflatex", "latexmk", "xelatex"]);
+        assert_eq!(found, HashMap::from([("latexmk".to_owned(), tool)]));
+        assert_eq!(std::fs::read_to_string(profile.path().join("logins")).unwrap(), "login\n");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shell_only_tex_tools_keep_precedence_and_share_receipts_per_scan() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let full = temp.path().join("TeX Live/2025/bin");
+        let basic = temp.path().join("2024basic/bin");
+        for (dir, tool) in [(&full, "pdflatex"), (&basic, "lualatex"), (&basic, "pdflatex")] {
+            std::fs::create_dir_all(dir).unwrap();
+            let file = dir.join(tool);
+            std::fs::write(&file, "#!/bin/sh\necho 'TeX Live'\n").unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let dirs = tex_tool_dirs(
+            |name| (name == "pdflatex").then(|| full.join(name)),
+            |names| {
+                assert_eq!(names, ["latexmk", "xelatex", "lualatex"]);
+                let mut shell = std::process::Command::new("/bin/zsh");
+                shell.arg("-f").env("PATH", &basic);
+                shell_tex_binaries(&mut shell, names)
+            },
+        );
+        assert_eq!(dirs, [full, basic]);
+        let mut calls = 0;
+        for expected in 1..=2 {
+            let installs = installations_in(dirs.clone(), || {
+                calls += 1;
+                "org.tug.mactex.texlive2025\norg.tug.mactex.basic2024".into()
+            });
+            assert_eq!(calls, expected);
+            assert_eq!(installs.len(), 2);
+            assert_eq!(installs[0].name, "MacTeX");
+            assert_eq!(installs[1].name, "BasicTeX");
+        }
+    }
 
     #[test]
     fn compilation_folder_preserves_project_paths() {
