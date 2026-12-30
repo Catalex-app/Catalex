@@ -32,6 +32,14 @@ vi.mock("@/lib/markdown-theme", async (importOriginal) => ({
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
+async function pressEnter(element: Element) {
+  await act(async () => {
+    element.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+  });
+}
+
 describe("EditorFontSizeDropdown", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -43,14 +51,6 @@ describe("EditorFontSizeDropdown", () => {
     act(() => {
       root.render(
         <EditorFontSizeDropdown value={value} onValueChange={onValueChange} />,
-      );
-    });
-  }
-
-  async function pressEnter(element: Element) {
-    await act(async () => {
-      element.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
       );
     });
   }
@@ -433,6 +433,156 @@ describe("SettingsWindow", () => {
       );
       expect(storage.textContent).toContain("42 B");
       expect(total.textContent).not.toContain("Unavailable");
+    } finally {
+      host.mockReset();
+    }
+  });
+
+  it("updates a saved history budget without scanning storage again", async () => {
+    const host = vi.mocked(invoke);
+    const mb = 1024 ** 2;
+    host.mockImplementation(async (command) =>
+      command === "desktop:storage:list"
+        ? {
+            projects: [
+              {
+                id: "paper",
+                name: "Paper",
+                paths: ["/paper"],
+                historyBytes: 150 * mb,
+                historyLimitBytes: 250 * mb,
+                totalBytes: 150 * mb,
+                cacheBytes: 0,
+                agentBytes: 0,
+                otherBytes: 0,
+              },
+            ],
+            totalBytes: 150 * mb,
+          }
+        : undefined,
+    );
+    try {
+      await act(async () => clickButton("Storage"));
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[aria-label="Storage details for Paper"]',
+          )!
+          .click(),
+      );
+      const trigger = container.querySelector(
+        '[aria-label="History budget for Paper"]',
+      )!;
+      expect(trigger.textContent).toContain("250.0 MB");
+      await pressEnter(trigger);
+      await pressEnter(
+        Array.from(document.querySelectorAll('[role="option"]')).find(
+          (item) => item.textContent === "100.0 MB",
+        )!,
+      );
+      expect(host).toHaveBeenCalledWith("desktop:storage:limit", {
+        projectId: "paper",
+        bytes: 100 * mb,
+      });
+      expect(trigger.textContent).toContain("100.0 MB");
+      expect(container.textContent).toContain("50.0 MB over budget");
+      expect(container.textContent).toContain("History budget saved");
+      expect(
+        host.mock.calls.filter(
+          ([command]) => command === "desktop:storage:list",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      host.mockReset();
+    }
+  });
+
+  it("merges saved budgets into an in-flight refresh without losing other projects' updates", async () => {
+    const host = vi.mocked(invoke);
+    const mb = 1024 ** 2;
+    const project = (name: string) => ({
+      id: name,
+      name,
+      paths: [`/${name}`],
+      sourceAvailable: true,
+      historyBytes: mb,
+      historyLimitBytes: 250 * mb,
+      totalBytes: mb,
+      cacheBytes: 0,
+      agentBytes: 0,
+      otherBytes: 0,
+    });
+    const paper = project("Paper");
+    const draft = project("Draft");
+    let finish!: (value: unknown) => void;
+    const delayed = new Promise((resolve) => {
+      finish = resolve;
+    });
+    let requests = 0;
+    host.mockImplementation(async (command) => {
+      if (command !== "desktop:storage:list") return;
+      if (++requests === 2) return delayed;
+      return { projects: [paper, draft], totalBytes: 2 * mb };
+    });
+    const budget = (name: string) =>
+      container.querySelector(`[aria-label="History budget for ${name}"]`);
+    async function expand(name: string) {
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>(
+            `[aria-label="Storage details for ${name}"]`,
+          )!
+          .click(),
+      );
+    }
+    async function save(name: string, value: string) {
+      await expand(name);
+      await pressEnter(budget(name)!);
+      await pressEnter(
+        Array.from(document.querySelectorAll('[role="option"]')).find(
+          (item) => item.textContent === value,
+        )!,
+      );
+      expect(budget(name)?.textContent).toContain(value);
+    }
+    try {
+      await act(async () => clickButton("Storage"));
+      const refresh = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Refresh storage"]',
+      )!;
+      await act(async () => refresh.click());
+      await save("Paper", "500.0 MB");
+      await save("Draft", "100.0 MB");
+      await save("Paper", "100.0 MB");
+      expect(requests).toBe(2);
+      expect(refresh.disabled).toBe(true);
+      await act(async () =>
+        finish({
+          projects: [
+            paper,
+            {
+              ...draft,
+              isOpen: true,
+              totalBytes: 99 * mb,
+              historyBytes: 99 * mb,
+            },
+          ],
+          totalBytes: 100 * mb,
+        }),
+      );
+      expect(refresh.disabled).toBe(false);
+      expect(budget("Paper")?.textContent).toContain("100.0 MB");
+      const row = container.querySelector(
+        '[data-testid="stored-project-Draft"]',
+      )!;
+      expect(row.textContent).toContain("Open");
+      expect(row.textContent).toContain("99.0 MB");
+      await expand("Draft");
+      expect(budget("Draft")?.textContent).toContain("100.0 MB");
+      expect(requests).toBe(2);
+      await act(async () => refresh.click());
+      expect(budget("Draft")?.textContent).toContain("250.0 MB");
+      expect(requests).toBe(3);
     } finally {
       host.mockReset();
     }
@@ -891,12 +1041,6 @@ describe("SettingsWindow", () => {
       const select = container.querySelector<HTMLElement>(
         '[aria-label="Sort by"]',
       )!;
-      const pressEnter = (element: Element) =>
-        act(async () => {
-          element.dispatchEvent(
-            new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-          );
-        });
       await pressEnter(select);
       const option = Array.from(
         document.querySelectorAll('[role="option"]'),

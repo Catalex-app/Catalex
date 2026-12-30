@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { ManagedStorage } from "./managed-storage";
+import { createLimiter, ManagedStorage, size } from "./managed-storage";
 import { ProjectOwnership } from "./project-ownership";
 
 const id = "11111111-1111-4111-8111-111111111111";
@@ -54,6 +54,7 @@ beforeEach(async () => {
   );
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -261,8 +262,23 @@ describe("managed project storage", () => {
       path.join(data, "projects", orphanId, "project.json"),
       JSON.stringify({ currentPath: path.join(root, "missing") }),
     );
-    await write(path.join(root, "profile/Cache/resource"), "cached resource");
-    await write(path.join(root, "profile/Code Cache/code"), "cached code");
+    await write(path.join(data, "projects/stray"), "shared data");
+    await write(path.join(cache, "projects/stray/notes"), "shared cache");
+    await write(
+      path.join(root, "profile/Cache/items/resource"),
+      "cached resource",
+    );
+    await write(path.join(root, "profile/Code Cache/js/code"), "cached code");
+    for (const folder of [
+      entry,
+      path.join(entry, "history.git/objects"),
+      path.join(cache, "projects", id),
+      path.join(data, "projects"),
+      path.join(root, "profile/Cache/items"),
+      path.join(root, "profile"),
+    ])
+      await fs.symlink(source, path.join(folder, "outside"), "junction");
+    const read = vi.spyOn(fs, "readdir");
     const inventory = await storage.list();
     expect(inventory.projects).toHaveLength(2);
     expect(
@@ -275,6 +291,29 @@ describe("managed project storage", () => {
       Buffer.byteLength("saved sessionagent draft"),
     );
     expect(project.cacheBytes).toBe(Buffer.byteLength("cached preview"));
+    expect(project.otherBytes).toBe(
+      (await fs.stat(path.join(entry, "project.json"))).size,
+    );
+    expect(project.totalBytes).toBe(
+      project.historyBytes +
+        project.agentBytes +
+        project.otherBytes +
+        project.cacheBytes,
+    );
+    expect(inventory.sharedBytes).toBe(
+      (await fs.stat(path.join(data, "project-registry.json"))).size +
+        Buffer.byteLength("shared datashared cache"),
+    );
+    for (const folder of [
+      entry,
+      path.join(entry, "history.git"),
+      path.join(entry, "sessions"),
+      path.join(entry, "agent-workspaces"),
+      path.join(cache, "projects", id),
+      path.join(root, "profile/Cache"),
+      path.join(root, "profile/Code Cache"),
+    ])
+      expect(read.mock.calls.filter(([dir]) => dir === folder)).toHaveLength(1);
     expect(inventory.browserCacheBytes).toBe(
       Buffer.byteLength("cached resourcecached code"),
     );
@@ -285,6 +324,396 @@ describe("managed project storage", () => {
         inventory.profileBytes +
         inventory.browserCacheBytes,
     );
+  });
+
+  it("sizes only the first matching project for a canonical path and role", async () => {
+    const alias = path.join(root, "alias");
+    await fs.symlink(source, alias, "junction");
+    const duplicate = "33333333-3333-4333-8333-333333333333";
+    await write(
+      path.join(data, "project-registry.json"),
+      JSON.stringify({
+        version: 1,
+        projects: [
+          { id, paths: [source] },
+          { id: duplicate, paths: [alias] },
+          { id: orphanId, paths: [source] },
+        ],
+      }),
+    );
+    const review = path.join(data, "projects", orphanId);
+    await write(
+      path.join(review, "project.json"),
+      JSON.stringify({ role: "reviewer" }),
+    );
+    await write(
+      path.join(data, "projects", duplicate, "large"),
+      "x".repeat(1024),
+    );
+    const projects = (await storage.list()).projects;
+    const read = vi.spyOn(fs, "readdir");
+    for (const [projectId, role] of [
+      [id, "author"],
+      [orphanId, "reviewer"],
+    ] as const) {
+      read.mockClear();
+      expect(await storage.projectSummary(alias, role)).toEqual({
+        id: projectId,
+        role,
+        totalBytes: projects.find((p) => p.id === projectId)!.totalBytes,
+      });
+      for (const [dir] of read.mock.calls) {
+        expect(
+          [data, cache].some(
+            (base) =>
+              dir === path.join(base, "projects") ||
+              String(dir).startsWith(path.join(base, "projects", projectId)),
+          ),
+        ).toBe(true);
+      }
+    }
+    expect(await storage.projectSummary(path.join(root, "absent"))).toBeNull();
+    await expect(storage.projectSummary("relative")).rejects.toThrow(
+      "Invalid project path",
+    );
+    await expect(storage.projectSummary(source, "editor")).rejects.toThrow(
+      "Unknown project role",
+    );
+  });
+
+  it("reserves every path of a duplicate for subsequent summaries", async () => {
+    const second = path.join(root, "second");
+    const third = "33333333-3333-4333-8333-333333333333";
+    await write(
+      path.join(data, "project-registry.json"),
+      JSON.stringify({
+        version: 1,
+        projects: [
+          { id, paths: [source] },
+          { id: orphanId, paths: [source, second] },
+          { id: third, paths: [second] },
+        ],
+      }),
+    );
+    for (const key of [orphanId, third])
+      await write(path.join(data, "projects", key, "notes"), "duplicate");
+    const { projects } = await storage.list([second]);
+    for (const key of [orphanId, third])
+      expect(projects.find((project) => project.id === key)).toMatchObject({
+        duplicate: true,
+        isRecent: false,
+      });
+    expect(await storage.projectSummary(second)).toBeNull();
+  });
+
+  it("manages storage without sizing projects or Chromium caches", async () => {
+    const other = path.join(data, "projects", orphanId);
+    await write(path.join(other, "history.git/object"), "unrelated");
+    const list = vi.spyOn(storage, "list");
+    const read = vi.spyOn(fs, "readdir");
+    const stat = vi.spyOn(fs, "lstat");
+    expect(await storage.revealPath(id)).toBe(entry);
+    await storage.setHistoryLimit(id, 100 * 1024 ** 2);
+    await storage.clear(id, "agent");
+    expect(
+      stat.mock.calls.some(([file]) => String(file).startsWith(other)),
+    ).toBe(false);
+    await storage.cleanupUnusedCaches();
+    expect(list).not.toHaveBeenCalled();
+    for (const [dir] of read.mock.calls) {
+      expect([
+        path.join(data, "projects"),
+        path.join(cache, "projects"),
+        path.join(cache, "projects", id),
+      ]).toContain(dir);
+    }
+    expect(
+      stat.mock.calls.some(([file]) =>
+        String(file).includes(path.join("history.git", "objects")),
+      ),
+    ).toBe(false);
+  });
+
+  it("bounds concurrent file stats across nested directories and skips vanished files", async () => {
+    const files = Array.from({ length: 96 }, (_, index) =>
+      path.join(entry, "sessions", String(index % 8), String(index)),
+    );
+    await Promise.all(files.map((file) => write(file, "x")));
+    const lstat = fs.lstat;
+    let active = 0;
+    let peak = 0;
+    vi.spyOn(fs, "lstat").mockImplementation(async (file, options) => {
+      if (file === files[0])
+        throw Object.assign(new Error("removed"), { code: "ENOENT" });
+      peak = Math.max(peak, ++active);
+      try {
+        return await lstat(file, options);
+      } finally {
+        active--;
+      }
+    });
+    const [project] = (await storage.list()).projects;
+    expect(project.agentBytes).toBe(
+      Buffer.byteLength("saved sessionagent draft") + files.length - 1,
+    );
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(32);
+  });
+
+  it("skips a directory swapped for a symlink after its parent was read", async () => {
+    const parent = path.join(entry, "sessions");
+    const child = path.join(parent, "swapped");
+    await fs.mkdir(child);
+    const readdir = fs.readdir;
+    const read = vi
+      .spyOn(fs, "readdir")
+      .mockImplementation(async (dir, options) => {
+        const entries = await readdir(dir, options);
+        if (dir === parent) {
+          await fs.rmdir(child);
+          await fs.symlink(source, child, "junction");
+        }
+        return entries;
+      });
+    const [project] = (await storage.list()).projects;
+    expect(project.agentBytes).toBe(
+      Buffer.byteLength("saved sessionagent draft"),
+    );
+    expect(read.mock.calls.some(([dir]) => dir === child)).toBe(false);
+  });
+
+  it("bounds both active and outstanding work on branching and flat trees", async () => {
+    const tree = path.join(root, "branching");
+    const flat = path.join(root, "flat");
+    const files = Array.from({ length: 256 }, (_, i) => String(i));
+    await Promise.all(
+      files.map(async (name, i) => {
+        // Four branches per level, three levels deep, four files per leaf.
+        const parts = i.toString(4).padStart(4, "0").split("");
+        await write(path.join(tree, ...parts), "abc");
+        await write(path.join(flat, name), "abc");
+      }),
+    );
+    for (const [dir, slots] of [
+      [tree, 8],
+      [flat, 32],
+    ] as const) {
+      const limit = createLimiter(slots);
+      let outstanding = 0;
+      let active = 0;
+      let peakOutstanding = 0;
+      let peakActive = 0;
+      const bytes = await size(dir, undefined, async (operation) => {
+        peakOutstanding = Math.max(peakOutstanding, ++outstanding);
+        try {
+          return await limit(async () => {
+            peakActive = Math.max(peakActive, ++active);
+            try {
+              return await operation();
+            } finally {
+              active--;
+            }
+          });
+        } finally {
+          outstanding--;
+        }
+      });
+      expect(bytes).toBe(files.length * 3);
+      expect(peakActive).toBe(slots);
+      expect(peakOutstanding).toBe(32);
+      expect([active, outstanding]).toEqual([0, 0]);
+    }
+  });
+
+  it("settles outstanding work on the first sizing error and releases the limiter", async () => {
+    const dir = path.join(root, "unreadable");
+    await Promise.all(
+      Array.from({ length: 64 }, (_, i) =>
+        write(path.join(dir, String(i)), "x"),
+      ),
+    );
+    const limit = createLimiter(4);
+    let started = 0;
+    let settled = 0;
+    await expect(
+      size(dir, undefined, (operation) =>
+        limit(async () => {
+          const call = ++started;
+          try {
+            if (call === 2) throw new Error("denied");
+            if (call === 3) throw new Error("later failure");
+            return await operation();
+          } finally {
+            settled++;
+          }
+        }),
+      ),
+    ).rejects.toThrow("denied");
+    expect(started).toBeLessThan(65);
+    expect(settled).toBe(started);
+    expect(await size(dir, undefined, limit)).toBe(64);
+  });
+
+  it("shares only in-flight inventories with the same recent paths", async () => {
+    const read = vi.spyOn(fs, "readdir");
+    const [a, b, c] = await Promise.all([
+      storage.list([root, source]),
+      storage.list([source, root, source]),
+      storage.list([]),
+    ]);
+    expect(a).toBe(b);
+    expect(a.projects[0].isRecent).toBe(true);
+    expect(c.projects[0].isRecent).toBe(false);
+    expect(read.mock.calls.filter(([dir]) => dir === entry)).toHaveLength(2);
+    expect(await storage.list([])).not.toBe(c);
+  });
+
+  function pauseProfileScan() {
+    let resume!: () => void;
+    let reached!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const release = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const readdir = fs.readdir;
+    vi.spyOn(fs, "readdir").mockImplementation(async (dir, options) => {
+      if (dir === storage.profilePath) {
+        reached();
+        await release;
+      }
+      return readdir(dir, options);
+    });
+    return { paused, resume };
+  }
+
+  it("reports current ownership when another window opens during a shared scan", async () => {
+    const { paused, resume } = pauseProfileScan();
+    const first = storage.list();
+    await paused;
+    const lease = await ownership.acquire(source, "other-window");
+    const second = storage.list();
+    resume();
+    expect(await second).toBe(await first);
+    expect((await second).projects[0].isOpen).toBe(true);
+    ownership.release(lease, "other-window");
+  });
+
+  it("shares a fresh scan after a project closes with native history changes", async () => {
+    ownership = new ProjectOwnership(() => storage.invalidatePendingLists());
+    storage = new ManagedStorage(data, cache, storage.profilePath, ownership);
+    const lease = await ownership.acquire(source, "writer");
+    const { paused, resume } = pauseProfileScan();
+    const before = storage.list();
+    await paused;
+    const bytes = 100 * 1024 ** 2;
+    try {
+      await write(
+        path.join(entry, "history.git/objects/blob"),
+        "x".repeat(8192),
+      );
+      await write(
+        path.join(entry, "history-settings.json"),
+        JSON.stringify({ storageLimitBytes: bytes }),
+      );
+      ownership.release(lease, "writer");
+    } finally {
+      resume();
+    }
+    const [old, fresh, shared] = await Promise.all([
+      before,
+      storage.list(),
+      storage.list(),
+    ]);
+    expect(old.projects[0].historyBytes).toBe(
+      Buffer.byteLength("saved history"),
+    );
+    expect(fresh).toBe(shared);
+    expect(fresh.projects[0]).toMatchObject({
+      isOpen: false,
+      historyBytes: 8192,
+      historyLimitBytes: bytes,
+    });
+  });
+
+  it("discards a pending inventory even when a cache removal only partially succeeds", async () => {
+    const folder = path.join(cache, "projects", id);
+    const partial = path.join(folder, "partial");
+    await write(partial, "gone");
+    const rm = fs.rm;
+    vi.spyOn(fs, "rm").mockImplementation(async (file, options) => {
+      if (file !== folder) return rm(file, options);
+      await rm(partial);
+      throw Object.assign(new Error("denied"), { code: "EACCES" });
+    });
+    const { paused, resume } = pauseProfileScan();
+    const before = storage.list();
+    await paused;
+    try {
+      await expect(storage.clear(id, "cache")).rejects.toMatchObject({
+        code: "EACCES",
+      });
+    } finally {
+      resume();
+    }
+    const after = storage.list();
+    expect((await before).projects[0].cacheBytes).toBe(
+      Buffer.byteLength("cached previewgone"),
+    );
+    expect((await after).projects[0].cacheBytes).toBe(
+      Buffer.byteLength("cached preview"),
+    );
+  });
+
+  it("invalidates on a schedule-only cleanup but shares scans when it is not due", async () => {
+    const { paused, resume } = pauseProfileScan();
+    const before = storage.list();
+    await paused;
+    const now = Date.now();
+    try {
+      expect(await storage.cleanupUnusedCaches(now)).toEqual([]);
+      const due = storage.list();
+      expect(await storage.cleanupUnusedCaches(now + 1)).toEqual([]);
+      const skipped = storage.list();
+      resume();
+      const fresh = await due;
+      expect(fresh).not.toBe(await before);
+      expect(await skipped).toBe(fresh);
+      expect(fresh.sharedBytes).toBe(
+        (await fs.stat(path.join(data, "project-registry.json"))).size +
+          (await fs.stat(path.join(data, "cache-cleanup.json"))).size,
+      );
+    } finally {
+      resume();
+    }
+  });
+
+  it.each([
+    "clear",
+    "limit",
+    "cleanup",
+  ])("does not reuse a pending inventory after %s", async (action) => {
+    const now = Date.now();
+    await ageCache(now, 31);
+    const { paused, resume } = pauseProfileScan();
+    const before = storage.list();
+    await paused;
+    try {
+      if (action === "clear") await storage.clear(id, "cache");
+      else if (action === "limit")
+        await storage.setHistoryLimit(id, 100 * 1024 ** 2);
+      else expect(await storage.cleanupUnusedCaches(now)).toEqual([id]);
+    } finally {
+      resume();
+    }
+    const after = storage.list();
+    const [old, fresh] = await Promise.all([before, after]);
+    expect(old.projects[0].cacheBytes).toBeGreaterThan(0);
+    expect(old.projects[0].historyLimitBytes).toBe(250 * 1024 ** 2);
+    if (action === "limit")
+      expect(fresh.projects[0].historyLimitBytes).toBe(100 * 1024 ** 2);
+    else expect(fresh.projects[0].cacheBytes).toBe(0);
   });
 
   it("matches recent projects through canonical paths without treating open state as activity", async () => {
@@ -483,6 +912,15 @@ describe("automatic project cache cleanup", () => {
     expect(
       await fs.readFile(path.join(entry, "sessions/chat.json"), "utf8"),
     ).toBe("saved session");
+  });
+
+  it("retains caches containing only empty files", async () => {
+    const now = Date.now();
+    const pdf = path.join(cache, "projects", id, "latex-build/main.pdf");
+    await fs.truncate(pdf);
+    await ageCache(now, 31);
+    expect(await storage.cleanupUnusedCaches(now)).toEqual([]);
+    expect((await fs.stat(pdf)).size).toBe(0);
   });
 
   it("keeps recently used cache and the exact 30-day boundary", async () => {

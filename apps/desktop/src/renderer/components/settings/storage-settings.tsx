@@ -98,6 +98,22 @@ const ACTIONS: Record<
   },
 };
 
+function withSavedBudgets(
+  inventory: StorageInventory,
+  budgets: ReadonlyMap<string, number>,
+): StorageInventory {
+  if (!budgets.size) return inventory;
+  return {
+    ...inventory,
+    projects: inventory.projects.map((project) => {
+      const bytes = budgets.get(project.id);
+      return bytes === undefined
+        ? project
+        : { ...project, historyLimitBytes: bytes };
+    }),
+  };
+}
+
 export function StorageSettings({
   requestedProject,
   onRequestedProjectHandled,
@@ -172,21 +188,28 @@ export function StorageSettings({
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
+  // Only saves acknowledged during the latest refresh can supersede its budgets.
+  const savedBudgets = useRef<Map<string, number> | null>(null);
   const refresh = useCallback(async () => {
     const request = ++generation.current;
+    const budgets = new Map<string, number>();
+    savedBudgets.current = budgets;
     setLoading(true);
     try {
       const result = await invoke<StorageInventory>("desktop:storage:list", {
         recentPaths: recentProjects.map((project) => project.path),
       });
       if (request === generation.current) {
-        setInventory(result);
+        setInventory(withSavedBudgets(result, budgets));
         setError(null);
       }
     } catch (cause) {
       if (request === generation.current) setError(String(cause));
     } finally {
-      if (request === generation.current) setLoading(false);
+      if (request === generation.current) {
+        savedBudgets.current = null;
+        setLoading(false);
+      }
     }
   }, [recentProjects]);
   const refreshIfAvailable = useEffectEvent(() => {
@@ -198,6 +221,7 @@ export function StorageSettings({
     const stop = listen("project-ownership-changed", refreshIfAvailable);
     return () => {
       generation.current++;
+      savedBudgets.current = null;
       window.removeEventListener("focus", refreshIfAvailable);
       void stop.then((unlisten) => unlisten());
     };
@@ -205,7 +229,9 @@ export function StorageSettings({
 
   async function action(
     command: string,
-    args: Record<string, unknown>,
+    args:
+      | { projectId: string; bytes: number }
+      | { projectId?: string; action: StorageAction | "browser" },
     message: string,
   ) {
     setBusy(true);
@@ -215,7 +241,13 @@ export function StorageSettings({
       await invoke(command, args);
       setConfirmation(null);
       setNotice(message);
-      await refresh();
+      if ("bytes" in args) {
+        savedBudgets.current?.set(args.projectId, args.bytes);
+        const saved = new Map([[args.projectId, args.bytes]]);
+        setInventory((current) => current && withSavedBudgets(current, saved));
+      } else {
+        await refresh();
+      }
     } catch (cause) {
       setError(String(cause));
     } finally {

@@ -138,6 +138,7 @@ const windowBackgrounds = new WeakMap<
 >();
 let applicationMenu: ReturnType<typeof installApplicationMenu> | undefined;
 const projectOwnership = new ProjectOwnership(() => {
+  managedStorage?.invalidatePendingLists();
   for (const win of windows.values())
     send(win, "project-ownership-changed", null);
 });
@@ -1004,9 +1005,17 @@ async function hostCommand(
       return { result: null };
     }
     case "desktop:storage:clear-browser-cache":
-      await session.defaultSession.clearCache();
-      await session.defaultSession.clearCodeCaches({});
+      try {
+        await session.defaultSession.clearCache();
+        await session.defaultSession.clearCodeCaches({});
+      } finally {
+        managedStorage.invalidatePendingLists();
+      }
       return { result: null };
+    case "desktop:storage:project":
+      return {
+        result: await managedStorage.projectSummary(args.path, args.role),
+      };
     case "desktop:storage:list":
       return { result: await managedStorage.list(args.recentPaths ?? []) };
     case "desktop:storage:clear":

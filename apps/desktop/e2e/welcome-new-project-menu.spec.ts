@@ -849,29 +849,20 @@ test("configures a project: name, role, folder and stored data", async ({
     const requests: unknown[] = [];
     Object.assign(window, { __configureRequests: requests });
     internals.invoke = async (command, args, options) => {
-      if (command === "desktop:storage:list") {
+      if (command === "desktop:storage:project") {
         requests.push({ command, args });
-        // Both roles of the folder are stored; only the Author one has data here.
-        const stored = (id: string, role: string, totalBytes: number) => ({
-          id,
-          role,
-          name: "iclr-2027",
-          paths: ["/private/tmp/papers/iclr-2027"],
-          sourceAvailable: true,
-          isOpen: false,
-          isRecent: true,
-          totalBytes,
-        });
-        return {
-          projects: [
-            stored("11111111-1111-4111-8111-111111111111", "reviewer", 2048),
-            stored(
-              "22222222-2222-4222-8222-222222222222",
-              "author",
-              5 * 1024 ** 2,
-            ),
-          ],
-        };
+        const { role } = args as { role: string };
+        return role === "reviewer"
+          ? {
+              id: "11111111-1111-4111-8111-111111111111",
+              role,
+              totalBytes: 2048,
+            }
+          : {
+              id: "22222222-2222-4222-8222-222222222222",
+              role,
+              totalBytes: 5 * 1024 ** 2,
+            };
       }
       if (
         command === "open_settings_window" ||
@@ -944,8 +935,8 @@ test("configures a project: name, role, folder and stored data", async ({
     ),
   ).toEqual([
     {
-      command: "desktop:storage:list",
-      args: { recentPaths: ["/tmp/papers/iclr-2027"] },
+      command: "desktop:storage:project",
+      args: { path: "/tmp/papers/iclr-2027", role: "author" },
     },
     {
       command: "open_settings_window",
@@ -1138,7 +1129,7 @@ test("marks a project whose folder is gone and locates it from Configure Project
         // The second try, after "Save Anyway", is forced and goes through.
         return { status: record.force === true ? "moved" : "mismatch" };
       }
-      if (command === "desktop:storage:list") return { projects: [] };
+      if (command === "desktop:storage:project") return null;
       return original(command, args, options);
     };
     const { useProjectStore } = await import(

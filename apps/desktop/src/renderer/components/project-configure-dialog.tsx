@@ -17,7 +17,7 @@ import { invoke } from "@/lib/desktop/core";
 import { open } from "@/lib/desktop/dialog";
 import { relocateProject } from "@/lib/project-relocation";
 import { folderName, useProjectStore } from "@/stores/project-store";
-import type { StorageInventory } from "../../main/managed-storage";
+import type { StoredProject } from "../../main/managed-storage";
 import { projectRole, type ProjectRole } from "../../project-role";
 
 type StoredData =
@@ -62,16 +62,12 @@ export function ProjectConfigureDialog({
     setMismatch(false);
     setStored({ state: "loading" });
     let cancelled = false;
-    // Listing with only this folder marks its stored projects as recent, which
-    // matches through the canonical path even when the folder is a symlink.
-    invoke<StorageInventory>("desktop:storage:list", {
-      recentPaths: [project.path],
-    })
-      .then((inventory) => {
+    invoke<Pick<StoredProject, "id" | "role" | "totalBytes"> | null>(
+      "desktop:storage:project",
+      { path: project.path, role },
+    )
+      .then((match) => {
         if (cancelled) return;
-        const match = inventory.projects.find(
-          (item) => item.isRecent && item.role === projectRole(project.role),
-        );
         setStored(
           match
             ? { state: "found", id: match.id, bytes: match.totalBytes }
@@ -79,13 +75,12 @@ export function ProjectConfigureDialog({
         );
       })
       .catch(() => {
-        // A failed listing is not the same as an empty one.
         if (!cancelled) setStored({ state: "unavailable" });
       });
     return () => {
       cancelled = true;
     };
-  }, [project]);
+  }, [project, role]);
 
   const folderMissing = !!project?.missing && folder === project.path;
 

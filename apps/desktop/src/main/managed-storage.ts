@@ -67,24 +67,103 @@ async function readJson(file: string): Promise<StorageMetadata | null> {
     throw new Error(`Invalid storage metadata: ${file}`);
   return parsed as StorageMetadata;
 }
-async function size(file: string, excluded: string[] = []): Promise<number> {
-  if (excluded.includes(file)) return 0;
-  const info = await stat(file);
-  if (!info || info.isSymbolicLink()) return 0;
-  if (info.isFile()) return info.size;
-  if (!info.isDirectory()) return 0;
-  let entries: string[];
-  try {
-    entries = await fs.readdir(file);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
-    throw error;
-  }
-  // Bound filesystem concurrency by walking each directory sequentially.
+type Limiter = <T>(operation: () => Promise<T>) => Promise<T>;
+
+// A slot covers one path. Directories never wait for children while holding it.
+export function createLimiter(limit: number): Limiter {
+  let waiting: Array<() => void> = [];
+  let head = 0;
+  return async (operation) => {
+    if (limit > 0) limit--;
+    else await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+      return await operation();
+    } finally {
+      if (head === waiting.length) limit++;
+      else {
+        const next = waiting[head++];
+        if (head * 2 >= waiting.length) {
+          waiting = waiting.slice(head);
+          head = 0;
+        }
+        next();
+      }
+    }
+  };
+}
+
+const SCAN_CONCURRENCY = 32;
+export async function size(
+  root: string,
+  excluded?: ReadonlySet<string>,
+  limit = createLimiter(SCAN_CONCURRENCY),
+): Promise<number> {
+  if (excluded?.has(root)) return 0;
+  const pendingDirs = [root];
+  const pendingFiles: string[] = [];
   let total = 0;
-  for (const entry of entries)
-    total += await size(path.join(file, entry), excluded);
+  let failure: { error: unknown } | undefined;
+
+  async function worker() {
+    try {
+      // Keep pulling files as slots free up, even if another stat is slow.
+      while (!failure && pendingFiles.length) {
+        const file = pendingFiles.pop()!;
+        const info = await limit(() => stat(file));
+        if (info?.isFile()) total += info.size;
+        // A filesystem may report an unknown dirent type.
+        else if (info?.isDirectory()) pendingDirs.push(file);
+      }
+
+      if (failure || !pendingDirs.length) return;
+      const directory = pendingDirs.pop()!;
+      const entries = await limit(async () => {
+        // A directory from a parent listing may have become a symlink in the queue.
+        const info = await stat(directory);
+        if (directory === root && info?.isFile()) total += info.size;
+        if (!info?.isDirectory() || info.isSymbolicLink()) return [];
+        return fs.readdir(directory, { withFileTypes: true });
+      });
+      for (const entry of entries) {
+        if (
+          entry.isSymbolicLink() ||
+          entry.isFIFO() ||
+          entry.isSocket() ||
+          entry.isCharacterDevice() ||
+          entry.isBlockDevice()
+        )
+          continue;
+        const full = path.join(directory, entry.name);
+        if (excluded?.has(full)) continue;
+        if (entry.isDirectory()) pendingDirs.push(full);
+        else pendingFiles.push(full);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+        failure ??= { error };
+    }
+  }
+
+  // Keep only paths on the stacks. Drain files first, including large flat
+  // Chromium caches, without scheduling a promise for every descendant.
+  while (pendingFiles.length || pendingDirs.length) {
+    const count = Math.min(
+      SCAN_CONCURRENCY,
+      pendingFiles.length + pendingDirs.length,
+    );
+    await Promise.all(Array.from({ length: count }, worker));
+    if (failure) throw failure.error;
+  }
   return total;
+}
+
+interface RegisteredProject {
+  paths: string[];
+  role: ProjectRole;
+}
+
+function canonicalPath(source: string) {
+  return fs.realpath(source).catch(() => path.resolve(source));
 }
 
 // Agent worktrees share this repository's objects. Category cleanup must not
@@ -122,23 +201,28 @@ async function hasPrivateAgentStorage(historyPath: string): Promise<boolean> {
   return false;
 }
 
-async function newestModification(file: string): Promise<number> {
-  const info = await stat(file);
-  if (!info || info.isSymbolicLink()) return 0;
-  let newest = info.mtimeMs;
-  if (info.isDirectory()) {
-    for (const child of await fs.readdir(file))
-      newest = Math.max(
-        newest,
-        await newestModification(path.join(file, child)),
-      );
+// Preserve zero-byte caches without a separate size walk.
+async function newestModification(root: string): Promise<number | null> {
+  let newest = 0;
+  let hasBytes = false;
+  async function visit(file: string) {
+    const info = await stat(file);
+    if (!info || info.isSymbolicLink()) return;
+    newest = Math.max(newest, info.mtimeMs);
+    if (info.isFile() && info.size > 0) hasBytes = true;
+    if (info.isDirectory()) {
+      for (const child of await fs.readdir(file))
+        await visit(path.join(file, child));
+    }
   }
-  return newest;
+  await visit(root);
+  return hasBytes ? newest : null;
 }
 
 /** App-owned storage only. Never derives a deletion target from a source path. */
 export class ManagedStorage {
   private cleaningCache = false;
+  private inFlightLists = new Map<string, Promise<StorageInventory>>();
   constructor(
     readonly dataPath: string,
     readonly cachePath: string,
@@ -161,22 +245,7 @@ export class ManagedStorage {
     return path.join(root, "projects", id);
   }
 
-  async list(recentPaths: string[] = []): Promise<StorageInventory> {
-    if (
-      !Array.isArray(recentPaths) ||
-      !recentPaths.every(
-        (item) => typeof item === "string" && path.isAbsolute(item),
-      )
-    )
-      throw new Error("Invalid recent project paths.");
-    const recent = new Set(
-      await Promise.all(
-        recentPaths.map((source) =>
-          fs.realpath(source).catch(() => path.resolve(source)),
-        ),
-      ),
-    );
-
+  private async readRegistryEntries() {
     const registry = await readJson(
       path.join(this.dataPath, "project-registry.json"),
     );
@@ -185,7 +254,7 @@ export class ManagedStorage {
       (registry.version !== 1 || !Array.isArray(registry.projects))
     )
       throw new Error("Unsupported project storage registry.");
-    const entries = new Map<string, { paths: string[]; role: ProjectRole }>();
+    const entries = new Map<string, RegisteredProject>();
     for (const entry of registry?.projects ?? []) {
       if (
         !PROJECT_ID.test(entry.id) ||
@@ -215,26 +284,102 @@ export class ManagedStorage {
           entries.set(entry.name, { paths: [], role: "author" });
       }
     }
-    const projects: StoredProject[] = [];
+    return entries;
+  }
+
+  private async readProjectMetadata(id: string, registered: RegisteredProject) {
+    const dataPath = await this.projectDirectory(this.dataPath, id);
+    const cachePath = await this.projectDirectory(this.cachePath, id);
+    const hasCache = !!(await stat(cachePath));
+    if (!hasCache && !(await stat(dataPath))) return null;
+    const metadata = await readJson(path.join(dataPath, "project.json"));
+    // A build without roles drops them from the registry. The project's own
+    // metadata keeps its role, so it decides; an unknown role still fails.
+    const role =
+      metadata?.role === undefined
+        ? registered.role
+        : projectRole(metadata.role);
+    const paths = [...registered.paths];
+    if (
+      typeof metadata?.currentPath === "string" &&
+      path.isAbsolute(metadata.currentPath) &&
+      !paths.includes(metadata.currentPath)
+    )
+      paths.unshift(metadata.currentPath);
+    return { id, role, paths, dataPath, cachePath, hasCache };
+  }
+
+  private async *registeredProjects() {
     const claimed = new Set<string>();
-    for (const [id, registered] of entries) {
-      const dataPath = await this.projectDirectory(this.dataPath, id);
-      const cachePath = await this.projectDirectory(this.cachePath, id);
-      if (!(await stat(dataPath)) && !(await stat(cachePath))) continue;
-      const metadata = await readJson(path.join(dataPath, "project.json"));
-      // A build without roles drops them from the registry. The project's own
-      // metadata keeps its role, so it decides; an unknown role still fails.
-      const role =
-        metadata?.role === undefined
-          ? registered.role
-          : projectRole(metadata.role);
-      const paths = [...registered.paths];
+    for (const [id, registered] of await this.readRegistryEntries()) {
+      const project = await this.readProjectMetadata(id, registered);
+      if (!project) continue;
+      const resolvedPaths = await Promise.all(project.paths.map(canonicalPath));
+      // Even duplicates reserve all their paths for later entries of this role.
+      const claims = resolvedPaths.map((source) => `${project.role}:${source}`);
+      const duplicate = claims.some((claim) => claimed.has(claim));
+      for (const claim of claims) claimed.add(claim);
+      yield { ...project, resolvedPaths, duplicate };
+    }
+  }
+
+  async projectSummary(
+    projectPath: string,
+    role?: unknown,
+  ): Promise<Pick<StoredProject, "id" | "role" | "totalBytes"> | null> {
+    if (typeof projectPath !== "string" || !path.isAbsolute(projectPath))
+      throw new Error("Invalid project path.");
+    const targetRole = projectRole(role);
+    const target = await canonicalPath(projectPath);
+    for await (const project of this.registeredProjects()) {
       if (
-        typeof metadata?.currentPath === "string" &&
-        path.isAbsolute(metadata.currentPath) &&
-        !paths.includes(metadata.currentPath)
+        project.duplicate ||
+        project.role !== targetRole ||
+        !project.resolvedPaths.includes(target)
       )
-        paths.unshift(metadata.currentPath);
+        continue;
+      const limit = createLimiter(SCAN_CONCURRENCY);
+      const [data, cache] = await Promise.all([
+        size(project.dataPath, undefined, limit),
+        size(project.cachePath, undefined, limit),
+      ]);
+      return { id: project.id, role: project.role, totalBytes: data + cache };
+    }
+    return null;
+  }
+
+  invalidatePendingLists() {
+    this.inFlightLists.clear();
+  }
+
+  async list(recentPaths: string[] = []): Promise<StorageInventory> {
+    if (
+      !Array.isArray(recentPaths) ||
+      !recentPaths.every(
+        (item) => typeof item === "string" && path.isAbsolute(item),
+      )
+    )
+      throw new Error("Invalid recent project paths.");
+    const paths = [...new Set(recentPaths)].sort();
+    const key = JSON.stringify(paths);
+    const pending = this.inFlightLists.get(key);
+    if (pending) return pending;
+    const scan = this.scan(paths).finally(() => {
+      if (this.inFlightLists.get(key) === scan) this.inFlightLists.delete(key);
+    });
+    this.inFlightLists.set(key, scan);
+    return scan;
+  }
+
+  private async scan(recentPaths: string[]): Promise<StorageInventory> {
+    const recent = new Set(await Promise.all(recentPaths.map(canonicalPath)));
+    const limit = createLimiter(SCAN_CONCURRENCY);
+    const projects: (Omit<StoredProject, "isOpen"> & {
+      resolvedPaths: string[];
+    })[] = [];
+    for await (const project of this.registeredProjects()) {
+      const { id, dataPath, cachePath, role, paths, resolvedPaths, duplicate } =
+        project;
       let sourceAvailable = false;
       for (const source of paths) {
         try {
@@ -243,25 +388,27 @@ export class ManagedStorage {
           /* Retained project may be offline. */
         }
       }
-      const historyBytes = await size(path.join(dataPath, "history.git"));
-      const agentBytes =
-        (await size(path.join(dataPath, "sessions"))) +
-        (await size(path.join(dataPath, "agent-workspaces")));
-      const dataBytes = await size(dataPath);
-      const cacheBytes = await size(cachePath);
+      const history = path.join(dataPath, "history.git");
+      const sessions = path.join(dataPath, "sessions");
+      const workspaces = path.join(dataPath, "agent-workspaces");
+      const [
+        historyBytes,
+        sessionsBytes,
+        workspaceBytes,
+        otherBytes,
+        cacheBytes,
+      ] = await Promise.all([
+        size(history, undefined, limit),
+        size(sessions, undefined, limit),
+        size(workspaces, undefined, limit),
+        size(dataPath, new Set([history, sessions, workspaces]), limit),
+        size(cachePath, undefined, limit),
+      ]);
+      const agentBytes = sessionsBytes + workspaceBytes;
+      const dataBytes = historyBytes + agentBytes + otherBytes;
       const settings = await readJson(
         path.join(dataPath, "history-settings.json"),
       );
-      const resolvedPaths = await Promise.all(
-        paths.map((source) =>
-          fs.realpath(source).catch(() => path.resolve(source)),
-        ),
-      );
-      // The first project registered for a folder and role is the one that
-      // opens. Later ones remain listed so their data can be removed.
-      const claims = resolvedPaths.map((source) => `${role}:${source}`);
-      const duplicate = claims.some((claim) => claimed.has(claim));
-      for (const claim of claims) claimed.add(claim);
       projects.push({
         id,
         role,
@@ -273,16 +420,10 @@ export class ManagedStorage {
         sourceAvailable,
         isRecent:
           !duplicate && resolvedPaths.some((source) => recent.has(source)),
-        isOpen: this.ownership.hasOpenPaths(
-          await Promise.all(
-            paths.map((source) =>
-              fs.realpath(source).catch(() => path.resolve(source)),
-            ),
-          ),
-        ),
+        resolvedPaths,
         historyBytes,
         agentBytes,
-        otherBytes: Math.max(0, dataBytes - historyBytes - agentBytes),
+        otherBytes,
         cacheBytes,
         totalBytes: dataBytes + cacheBytes,
         historyLimitBytes: Number.isSafeInteger(settings?.storageLimitBytes)
@@ -295,24 +436,35 @@ export class ManagedStorage {
     projects.sort(
       (a, b) => b.totalBytes - a.totalBytes || a.name.localeCompare(b.name),
     );
+    const browserCache = path.join(this.profilePath, "Cache");
+    const codeCache = path.join(this.profilePath, "Code Cache");
+    const managed = new Set([this.dataPath, this.cachePath]);
+    const [sharedData, sharedCache, profileBytes, browserBytes, codeBytes] =
+      await Promise.all([
+        size(this.dataPath, new Set(projects.map((p) => p.dataPath)), limit),
+        size(this.cachePath, new Set(projects.map((p) => p.cachePath)), limit),
+        size(
+          this.profilePath,
+          new Set([...managed, browserCache, codeCache]),
+          limit,
+        ),
+        size(browserCache, managed, limit),
+        size(codeCache, managed, limit),
+      ]);
+    const browserCacheBytes = browserBytes + codeBytes;
+    const sharedBytes = sharedData + sharedCache;
     const managedBytes =
-      (await size(this.dataPath)) + (await size(this.cachePath));
-    const profileBytes = await size(this.profilePath, [
-      this.dataPath,
-      this.cachePath,
-    ]);
-    const browserCacheBytes =
-      (await size(path.join(this.profilePath, "Cache"))) +
-      (await size(path.join(this.profilePath, "Code Cache")));
+      sharedBytes +
+      projects.reduce((sum, project) => sum + project.totalBytes, 0);
     return {
-      projects,
-      totalBytes: managedBytes + profileBytes,
-      sharedBytes: Math.max(
-        0,
-        managedBytes -
-          projects.reduce((sum, project) => sum + project.totalBytes, 0),
-      ),
-      profileBytes: Math.max(0, profileBytes - browserCacheBytes),
+      // Sample ownership after all I/O, even for callers of an invalidated scan.
+      projects: projects.map(({ resolvedPaths, ...project }) => ({
+        ...project,
+        isOpen: this.ownership.hasOpenPaths(resolvedPaths),
+      })),
+      totalBytes: managedBytes + profileBytes + browserCacheBytes,
+      sharedBytes,
+      profileBytes,
       browserCacheBytes,
       dataPath: this.dataPath,
       cachePath: this.cachePath,
@@ -333,14 +485,15 @@ export class ManagedStorage {
       )
         return [];
       const removed: string[] = [];
-      for (const project of (await this.list()).projects) {
-        if (
-          project.isOpen ||
-          project.cacheBytes === 0 ||
-          project.paths.length === 0
-        )
-          continue;
+      for (const [id, registered] of await this.readRegistryEntries()) {
+        const project = await this.readProjectMetadata(id, registered);
+        if (!project?.hasCache || project.paths.length === 0) continue;
+        const resolvedPaths = await Promise.all(
+          project.paths.map(canonicalPath),
+        );
+        if (this.ownership.hasOpenPaths(resolvedPaths)) continue;
         try {
+          if (!(await fs.readdir(project.cachePath)).length) continue;
           await this.ownership.withStorageMaintenance(
             project.paths,
             async () => {
@@ -356,14 +509,21 @@ export class ManagedStorage {
               // Unknown age is retained; newer cache writes also postpone cleanup.
               const metadata = await stat(path.join(data, "project.json"));
               if (!metadata?.isFile() || metadata.isSymbolicLink()) return;
-              const lastUsed = Math.max(
-                metadata.mtimeMs,
-                await newestModification(cache),
-              );
               // Round up sub-millisecond filesystem timestamps at the age boundary.
-              if (now - Math.ceil(lastUsed) <= CACHE_MAX_IDLE_MS) return;
-              await fs.rm(cache, { recursive: true, force: true });
-              removed.push(project.id);
+              if (now - Math.ceil(metadata.mtimeMs) <= CACHE_MAX_IDLE_MS)
+                return;
+              const newest = await newestModification(cache);
+              if (
+                newest === null ||
+                now - Math.ceil(newest) <= CACHE_MAX_IDLE_MS
+              )
+                return;
+              try {
+                await fs.rm(cache, { recursive: true, force: true });
+                removed.push(project.id);
+              } finally {
+                this.invalidatePendingLists();
+              }
             },
           );
         } catch (error) {
@@ -375,13 +535,17 @@ export class ManagedStorage {
       await fs.mkdir(this.dataPath, { recursive: true });
       const temp = `${schedulePath}.${randomUUID()}.tmp`;
       try {
-        await fs.writeFile(
-          temp,
-          JSON.stringify({ version: 1, lastCleanupAt: now }),
-        );
-        await fs.rename(temp, schedulePath);
+        try {
+          await fs.writeFile(
+            temp,
+            JSON.stringify({ version: 1, lastCleanupAt: now }),
+          );
+          await fs.rename(temp, schedulePath);
+        } finally {
+          await fs.rm(temp, { force: true });
+        }
       } finally {
-        await fs.rm(temp, { force: true });
+        this.invalidatePendingLists();
       }
       return removed;
     } finally {
@@ -392,9 +556,9 @@ export class ManagedStorage {
   private async find(id: string) {
     if (!PROJECT_ID.test(id))
       throw new Error("Invalid stored project identifier.");
-    const entry = (await this.list()).projects.find(
-      (project) => project.id === id,
-    );
+    const registered = (await this.readRegistryEntries()).get(id);
+    const entry =
+      registered && (await this.readProjectMetadata(id, registered));
     if (!entry)
       throw new Error(
         "This project no longer has stored data. Refresh Storage.",
@@ -442,11 +606,15 @@ export class ManagedStorage {
                   path.join(data, "agent-workspaces"),
                 ]
               : [data, cache];
-      if (action === "agent" || action === "all")
-        await clearRecovery?.(entry.paths, entry.role);
-      for (const target of targets) {
-        // rm unlinks a symlink itself; no recursive traversal outside our roots.
-        await fs.rm(target, { recursive: true, force: true });
+      try {
+        if (action === "agent" || action === "all")
+          await clearRecovery?.(entry.paths, entry.role);
+        for (const target of targets) {
+          // rm unlinks a symlink itself without traversing outside our roots.
+          await fs.rm(target, { recursive: true, force: true });
+        }
+      } finally {
+        this.invalidatePendingLists();
       }
       // Keep the registry identity: opening the same path reconnects to the
       // retained categories, or creates fresh storage after explicit removal.
@@ -471,6 +639,7 @@ export class ManagedStorage {
           JSON.stringify({ version: 1, storageLimitBytes: bytes }),
         );
         await fs.rename(temp, path.join(data, "history-settings.json"));
+        this.invalidatePendingLists();
       } finally {
         await fs.rm(temp, { force: true });
       }
