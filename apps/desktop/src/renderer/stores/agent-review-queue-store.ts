@@ -78,6 +78,19 @@ function previewDecisions(entry: ReviewQueueEntry) {
   );
 }
 
+function proposalBaseline(
+  preview: AgentWorkspacePreview,
+  change: AgentWorkspacePreview["changes"][number],
+) {
+  const text = Object.prototype.hasOwnProperty.call(
+    preview.mergedContents,
+    change.id,
+  )
+    ? preview.mergedContents[change.id]
+    : change.newContent;
+  return text == null ? text : normalizeDocumentText(text);
+}
+
 function reviewChanges(
   preview: AgentWorkspacePreview,
   editedContents?: Record<string, string>,
@@ -105,13 +118,7 @@ function reviewChanges(
         : change.oldContent,
       newContent: change.binary
         ? null
-        : (editedContents?.[change.id] ??
-          (Object.prototype.hasOwnProperty.call(
-            preview.mergedContents,
-            change.id,
-          )
-            ? preview.mergedContents[change.id]
-            : change.newContent)),
+        : (editedContents?.[change.id] ?? proposalBaseline(preview, change)),
     }));
 }
 
@@ -616,15 +623,15 @@ export const useAgentReviewQueueStore = create<{
       captureEdits: () => {
         const doc = useDocumentStore.getState();
         retryPendingWorkspaceWrite(reviewQueueKey);
-        if (!doc.agentWorkspaceSessionId && !writeFailed) return;
+        // Activation loads the raw candidate read-only before installing the proposal.
+        const sessionId = doc.isAgentWorkspaceReadOnly
+          ? null
+          : doc.agentWorkspaceSessionId;
+        if (!sessionId && !writeFailed) return;
         const entries = get().entries;
         let next: ReviewQueueEntry[] | undefined;
         for (const [index, entry] of entries.entries()) {
-          if (
-            entry.session.sessionId !== doc.agentWorkspaceSessionId ||
-            !entry.preview
-          )
-            continue;
+          if (entry.session.sessionId !== sessionId || !entry.preview) continue;
           let editedContents: Record<string, string> | undefined;
           for (const change of entry.preview.changes) {
             if (change.binary || change.kind === "deleted") continue;
@@ -632,21 +639,24 @@ export const useAgentReviewQueueStore = create<{
               (file) =>
                 file.relativePath === (change.newFilePath ?? change.filePath),
             )?.content;
-            if (
-              content === undefined ||
-              content === entry.editedContents?.[change.id] ||
-              content ===
-                normalizeDocumentText(
-                  entry.preview.mergedContents[change.id] ?? "",
-                )
-            )
-              continue;
+            if (content === undefined) continue;
+            const saved = entry.editedContents?.[change.id];
+            if (saved !== undefined && content === saved) continue;
+            const baseline = proposalBaseline(entry.preview, change) ?? "";
+            const edit = content === baseline ? undefined : content;
+            if (edit === saved) continue;
             editedContents ??= { ...entry.editedContents };
-            editedContents[change.id] = content;
+            if (edit === undefined) delete editedContents[change.id];
+            else editedContents[change.id] = edit;
           }
           if (editedContents) {
             next ??= entries.slice();
-            next[index] = { ...entry, editedContents };
+            next[index] = {
+              ...entry,
+              editedContents: Object.keys(editedContents).length
+                ? editedContents
+                : undefined,
+            };
           }
         }
         // Even a no-op persisted setter serializes the entire queue.

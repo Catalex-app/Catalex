@@ -71,12 +71,28 @@ async function revokeLease(url: string): Promise<void> {
   }
 }
 
+// Worker IDs restart at 1. Keep numeric IDs unique across replacement workers.
+let nextDocumentId = 1;
+// A crash can retire the worker before shutdown has a chance to await its leases.
+const retiredLeaseWork = new Set<Promise<unknown>>();
+
 function createClient(): MupdfClient {
   const worker = new Worker(new URL("./mupdf-worker.ts", import.meta.url), {
     type: "module",
   });
 
   const pending = new Map<number, PendingRequest>();
+  const ownedDocIds = new Map<number, number>();
+  const leaseWork = new Set<Promise<unknown>>();
+  function trackLease<T>(work: Promise<T>) {
+    leaseWork.add(work);
+    return work.finally(() => {
+      leaseWork.delete(work);
+      retiredLeaseWork.delete(work);
+    });
+  }
+  const releaseLease = (url: string) => trackLease(revokeLease(url));
+
   // The worker closes streams synchronously. Keep ownership until its reply
   // so termination can revoke even a lease mid-open or mid-close.
   const pendingLeases = new Map<number, string>();
@@ -129,7 +145,9 @@ function createClient(): MupdfClient {
     pendingLeases.clear();
     leaseByDocId.clear();
     closingLeases.clear();
-    for (const url of leases) void revokeLease(url);
+    ownedDocIds.clear();
+    for (const url of leases) void releaseLease(url);
+    for (const work of leaseWork) retiredLeaseWork.add(work);
     if (instance === client) {
       instance = null;
       clientRevision++;
@@ -199,6 +217,15 @@ function createClient(): MupdfClient {
         new DOMException("Superseded PDF render", "AbortError"),
       );
 
+    if (method !== "openDocument" && method !== "resetDocuments") {
+      const docId = args[0] as number;
+      const workerId = ownedDocIds.get(docId);
+      if (workerId === undefined)
+        return Promise.reject(new Error("Unknown MuPDF document"));
+      if (method === "closeDocument") ownedDocIds.delete(docId);
+      args[0] = workerId;
+    }
+
     return new Promise((resolve, reject) => {
       const id = nextId++;
       if (opening) pendingLeases.set(id, opening);
@@ -230,17 +257,26 @@ function createClient(): MupdfClient {
           clearTimeout(timer);
           signal?.removeEventListener("abort", abort);
           // Update ownership in the worker message handler, before any awaiter runs.
+          if (method === "openDocument") {
+            const docId = nextDocumentId++;
+            ownedDocIds.set(docId, value);
+            value = docId;
+          }
           if (opening && pendingLeases.delete(id))
             leaseByDocId.set(value, opening);
-          if (closing) for (const url of closing) closingLeases.delete(url);
-          resolve(value);
+          if (closing?.length) {
+            // Hand ownership directly to tracked DELETEs before a crash can
+            // retire the client between this reply and the caller resuming.
+            for (const url of closing) closingLeases.delete(url);
+            resolve(Promise.all(closing.map(releaseLease)).then(() => value));
+          } else resolve(value);
         },
         reject: (error: Error) => {
           clearTimeout(timer);
           signal?.removeEventListener("abort", abort);
           // A reset takes over cancelled work. Worker failure sweeps all leases.
           if (!failed && opening && pendingLeases.delete(id))
-            void revokeLease(opening);
+            void releaseLease(opening);
           // A failed close can leave the worker reading from the stream.
           if (!failed && closing?.length && error.name !== "AbortError")
             failWorker(error);
@@ -295,11 +331,31 @@ function createClient(): MupdfClient {
     return request(method, args);
   }
 
+  async function openFile(buffer: PdfFileSource, magic: string) {
+    const epoch = resetEpoch;
+    const response = await fetch(`${buffer.url}/lease`, { method: "POST" });
+    if (!response.ok)
+      throw new Error(`PDF lease request failed (${response.status})`);
+    const lease = await response.text();
+    if (!/^[a-f0-9-]+$/.test(lease)) throw new Error("Invalid PDF lease");
+    const leaseUrl = pdfPrefix + lease;
+    if (failedError || epoch !== resetEpoch) {
+      await revokeLease(leaseUrl);
+      throw (
+        failedError ?? new DOMException("Superseded PDF work", "AbortError")
+      );
+    }
+    return request("openDocument", [{ ...buffer, leaseUrl }, magic], {
+      opening: leaseUrl,
+    });
+  }
+
   const client: MupdfClient = {
     async openDocument(buffer, magic = "application/pdf") {
+      if (failedError) throw failedError;
+      if (instance !== client) throw new Error("MuPDF worker is shutting down");
       // A pop-out can receive an ArrayBuffer from its opener's realm.
       if (!("kind" in buffer)) return call("openDocument", buffer, magic);
-      if (failedError) throw failedError;
       if (!Number.isSafeInteger(buffer.byteLength) || buffer.byteLength < 5)
         throw new Error("Invalid PDF size");
       if (
@@ -308,22 +364,7 @@ function createClient(): MupdfClient {
       )
         throw new Error("Invalid PDF source");
 
-      const epoch = resetEpoch;
-      const response = await fetch(`${buffer.url}/lease`, { method: "POST" });
-      if (!response.ok)
-        throw new Error(`PDF lease request failed (${response.status})`);
-      const lease = await response.text();
-      if (!/^[a-f0-9-]+$/.test(lease)) throw new Error("Invalid PDF lease");
-      const leaseUrl = pdfPrefix + lease;
-      if (failedError || epoch !== resetEpoch) {
-        void revokeLease(leaseUrl);
-        throw (
-          failedError ?? new DOMException("Superseded PDF work", "AbortError")
-        );
-      }
-      return request("openDocument", [{ ...buffer, leaseUrl }, magic], {
-        opening: leaseUrl,
-      });
+      return trackLease(openFile(buffer, magic));
     },
     async closeDocument(docId) {
       const url = leaseByDocId.get(docId);
@@ -331,7 +372,6 @@ function createClient(): MupdfClient {
       leaseByDocId.delete(docId);
       closingLeases.add(url);
       await request("closeDocument", [docId], { closing: [url] });
-      await revokeLease(url);
     },
     countPages: (docId) => call("countPages", docId),
     getPageSize: (docId, pageIndex) => call("getPageSize", docId, pageIndex),
@@ -349,6 +389,10 @@ function createClient(): MupdfClient {
       call("renderThumbnail", docId, pageIndex, targetWidth),
     async resetDocuments() {
       resetEpoch++;
+      if (instance === client && ownedDocIds.size > 0) clientRevision++;
+      ownedDocIds.clear();
+      // Snapshot only previous work. A new PDF can open behind this reset.
+      const acquisitions = [...leaseWork];
       const unsent: string[] = [];
       for (const url of leaseByDocId.values()) closingLeases.add(url);
       for (const [id, url] of pendingLeases) {
@@ -365,9 +409,17 @@ function createClient(): MupdfClient {
       queue.length = 0;
       // Only the currently executing job can still be in the worker. Its reply
       // releases the slot; reset runs before any requests for the new PDF.
-      const unsentDeletes = unsent.map(revokeLease);
-      await request("resetDocuments", [], { closing });
-      await Promise.all([...unsentDeletes, ...closing.map(revokeLease)]);
+      const unsentDeletes = unsent.map(releaseLease);
+      try {
+        await request("resetDocuments", [], { closing });
+      } finally {
+        // A worker failure can also start revocations while reset is pending.
+        await Promise.allSettled([
+          ...acquisitions,
+          ...unsentDeletes,
+          ...(failed ? leaseWork : []),
+        ]);
+      }
     },
     destroy: () => {
       failWorker(new Error("MuPDF worker was destroyed"));
@@ -396,7 +448,6 @@ export function getMupdfClient(): MupdfClient {
 export function resetMupdfClient(): void {
   if (instance) {
     instance.destroy();
-    instance = null;
   } else {
     clientRevision++;
   }
@@ -405,13 +456,19 @@ export function resetMupdfClient(): void {
 /** Release document leases, then the worker's WASM memory on project close. */
 export async function closeMupdfClient(): Promise<void> {
   const client = instance;
-  if (!client) return;
+  if (!client) {
+    await Promise.allSettled(retiredLeaseWork);
+    return;
+  }
   // A new project can open while the old worker finishes releasing its files.
   instance = null;
   clientRevision++;
-  try {
-    await client.resetDocuments();
-  } finally {
+  const reset = client.resetDocuments().finally(() => {
+    retiredLeaseWork.delete(reset);
     client.destroy();
-  }
+  });
+  retiredLeaseWork.add(reset);
+  // Snapshot the work now. Later clients have their own shutdown.
+  await Promise.allSettled(retiredLeaseWork);
+  await reset; // Preserve this client's reset error, if any.
 }

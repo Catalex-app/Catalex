@@ -283,6 +283,27 @@ export function parseDocumentOutlineWithPositions(
     : parseLatexOutline(content);
 }
 
+// Only reparse on an explicit click during the debounce window.
+export function liveHeadingOffset(
+  items: OutlineItem[],
+  line: number,
+  content: string,
+  format: DocumentOutlineFormat,
+) {
+  const target = items.find((item) => item.line === line);
+  if (!target) return;
+  const matches = (item: OutlineItem) =>
+    item.title === target.title && item.level === target.level;
+  const previous = items.filter(matches);
+  const live = parseDocumentOutlineWithPositions(content, format);
+  const current = live.items.filter(matches);
+  if (previous.length !== current.length) return;
+  const heading = current[previous.indexOf(target)];
+  return (
+    heading && live.positions.find((item) => item.line === heading.line)?.offset
+  );
+}
+
 export function indexOutlinePositions(content: string, outline: OutlineItem[]) {
   const starts = buildLineStarts(content);
   return outline.map((item) => ({

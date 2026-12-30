@@ -201,6 +201,14 @@ let validateSeq = 0;
 let disableGeneration = 0;
 let browseSeq = 0;
 let configSeq = 0;
+let syncSeq = 0;
+
+function invalidateZoteroWork() {
+  disableGeneration++;
+  // An invalidated Undo no longer owns the busy flag in its finally block.
+  if (useZoteroStore.getState().isSyncing)
+    useZoteroStore.setState({ isSyncing: false });
+}
 
 export const useZoteroStore = create<ZoteroState>((set, get) => {
   const pendingTools = new Map<
@@ -272,6 +280,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
     const { projectRoot, projectRole } = useDocumentStore.getState();
     const expected = getWorkspaceMutationSnapshot();
     const generation = disableGeneration;
+    const seq = ++syncSeq;
     set({ isSyncing: true, error: null });
     try {
       if (!projectRoot) throw new Error("Open a project first.");
@@ -286,7 +295,10 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
             !projectConfig.enabled)
         )
           throw new Error("Enable Zotero for this project first.");
-        if (activeProjectRoot && activeProjectRoot !== projectRoot)
+        if (
+          generation !== disableGeneration ||
+          (activeProjectRoot && activeProjectRoot !== projectRoot)
+        )
           throw new Error("The Zotero project changed. Try again.");
       };
       checkProject();
@@ -460,6 +472,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
           );
         return current;
       };
+      if (generation !== disableGeneration) return null;
       // Even a metadata-only warning can authorize citation insertion.
       verifiedTarget();
       const verifyWorkspace = (revision: ZoteroProjectConfig) => {
@@ -493,7 +506,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
         return verifiedTarget();
       };
       const undo = async () => {
-        if (get().isSyncing) return false;
+        if (generation !== disableGeneration || get().isSyncing) return false;
         set({ isSyncing: true });
         try {
           const current = verifyUndo();
@@ -553,15 +566,16 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
           log.warn("Could not undo Zotero sync", { error: String(error) });
           return false;
         } finally {
-          set({ isSyncing: false });
+          if (generation === disableGeneration) set({ isSyncing: false });
         }
       };
       return { ...outcome, undo: changed ? undo : null };
     } catch (error) {
-      set({ error: errorMessage(error, "Zotero sync failed.") });
+      if (seq === syncSeq)
+        set({ error: errorMessage(error, "Zotero sync failed.") });
       return null;
     } finally {
-      set({ isSyncing: false });
+      if (seq === syncSeq) set({ isSyncing: false });
     }
   }
 
@@ -580,6 +594,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
 
     detachProject: () => {
       configSeq++;
+      syncSeq++;
       statusSeq++;
       browseSeq++;
       disableGeneration++;
@@ -591,6 +606,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
         tags: [],
         isLoadingStatus: false,
         isLoadingBrowse: false,
+        isSyncing: false,
         error: null,
       });
     },
@@ -742,7 +758,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
     },
 
     updateConnectorSettings: async (patch) => {
-      if (patch.extensionEnabled === false) disableGeneration++;
+      if (patch.extensionEnabled === false) invalidateZoteroWork();
       const seq = ++statusSeq;
       const wasConnected = Boolean(get().status?.connected);
       set({ isLoadingStatus: false, error: null });
@@ -781,7 +797,7 @@ export const useZoteroStore = create<ZoteroState>((set, get) => {
       const projectRoot =
         get().activeProjectRoot ?? useDocumentStore.getState().projectRoot;
       if (!projectRoot) return;
-      if (!enabled) disableGeneration++;
+      if (!enabled) invalidateZoteroWork();
       set({ error: null });
       try {
         const updated = await setZoteroProjectConfig(projectRoot, { enabled });
@@ -935,7 +951,7 @@ export function handleZoteroConfigChanged(payload: unknown) {
     data?.enabled === false &&
     (isGlobalChange || data.projectRoot === state.activeProjectRoot)
   )
-    disableGeneration++;
+    invalidateZoteroWork();
   if (isGlobalChange) {
     const wasConnected = Boolean(
       state.status?.extensionEnabled && state.status.connected,
@@ -1010,7 +1026,7 @@ if (typeof window !== "undefined" && !getPanelWindowSession()) {
       (previous.projectConfig?.enabled &&
         state.projectConfig?.enabled === false)
     )
-      disableGeneration++;
+      invalidateZoteroWork();
     if (switched) configSeq++;
     if (!switched && !toggled) return;
     statusSeq++;

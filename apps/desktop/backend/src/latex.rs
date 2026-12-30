@@ -306,8 +306,8 @@ fn local_tex_binary(name: &str) -> Option<PathBuf> {
 // through the environment and return named, NUL-delimited paths.
 #[cfg(target_os = "macos")]
 fn shell_tex_binaries(shell: &mut std::process::Command, names: &[&str]) -> HashMap<String, PathBuf> {
-    let script = r#"for __catalex_tool in ${=CATALEX_TEX_TOOLS}; do
-        if __catalex_resolved=$(which "$__catalex_tool"); then
+    let script = r#"for __catalex_tool in ${(s: :)CATALEX_TEX_TOOLS}; do
+        if __catalex_resolved=$(builtin whence -p "$__catalex_tool"); then
             printf '\0%s=%s\0' "$__catalex_tool" "$__catalex_resolved"
         fi
     done"#;
@@ -1828,6 +1828,8 @@ mod tests {
             profile.path().join(".zprofile"),
             r#"set --
 readonly tool=other
+IFS=:
+alias latexmk=false
 PATH="$ZDOTDIR"
 print login >> "$ZDOTDIR/logins"
 "#,

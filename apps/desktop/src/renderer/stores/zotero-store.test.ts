@@ -142,6 +142,44 @@ function resetStores() {
 describe("useZoteroStore", () => {
   beforeEach(resetStores);
 
+  it.each([
+    true,
+    false,
+  ])("allows a new sync after detach and ignores the previous result (failed: %s)", async (failed) => {
+    const old = deferred();
+    const fresh = deferred();
+    vi.mocked(invoke).mockImplementation(async (command, args: any) => {
+      if (command !== "zotero_prepare_bib_merge") return DEFAULT_CONFIG;
+      if (args.projectRoot === "/proj") {
+        await old.promise;
+        if (failed) throw new Error("old failure");
+        return { mergedBibtex: "old" };
+      }
+      await fresh.promise;
+      throw new Error("new failure");
+    });
+    const store = useZoteroStore;
+    const first = store.getState().syncScopeToBib();
+    expect(store.getState().isSyncing).toBe(true);
+    store.getState().detachProject();
+    expect(store.getState().isSyncing).toBe(false);
+    useDocumentStore.setState({ projectRoot: "/new" });
+    store.setState({
+      activeProjectRoot: "/new",
+      projectConfig: DEFAULT_CONFIG,
+    });
+    const second = store.getState().syncScopeToBib();
+    old.resolve();
+    expect(await first).toBeNull();
+    expect(store.getState()).toMatchObject({ isSyncing: true, error: null });
+    fresh.resolve();
+    await second;
+    expect(store.getState()).toMatchObject({
+      isSyncing: false,
+      error: "new failure",
+    });
+  });
+
   it("detaches on close and ignores late settings, enable and scope writes on focus", async () => {
     const gate = deferred();
     vi.mocked(invoke).mockImplementation(async () => {
@@ -614,6 +652,9 @@ describe("useZoteroStore", () => {
   it.each([
     "unchanged",
     "restore",
+    "failed follow-up",
+    "detach during undo",
+    "disable during undo",
     "edited",
     "busy",
     "read-only",
@@ -753,7 +794,39 @@ describe("useZoteroStore", () => {
         useDocumentStore.setState({ refreshFiles });
       }
     }
-    if (scenario !== "restore") {
+    if (scenario === "failed follow-up") {
+      vi.mocked(invoke).mockRejectedValueOnce(new Error("Preparation failed"));
+      expect(await useZoteroStore.getState().syncScopeToBib()).toBeNull();
+      expect(useZoteroStore.getState().error).toContain("Preparation failed");
+      expect(writes).toEqual([previous, merged]);
+    }
+    if (
+      scenario === "detach during undo" ||
+      scenario === "disable during undo"
+    ) {
+      const gate = deferred();
+      vi.mocked(invoke).mockImplementationOnce(async () => {
+        await gate.promise;
+        return useZoteroStore.getState().projectConfig;
+      });
+      const undo = outcome!.undo!();
+      expect(useZoteroStore.getState().isSyncing).toBe(true);
+      const detached = scenario === "detach during undo";
+      if (detached) {
+        useZoteroStore.getState().detachProject();
+        useZoteroStore.setState({ activeProjectRoot: "/new", isSyncing: true });
+      } else {
+        useZoteroStore.setState({
+          projectConfig: { ...config, enabled: false },
+        });
+      }
+      gate.resolve();
+      expect(await undo).toBe(false);
+      expect(useZoteroStore.getState().isSyncing).toBe(detached);
+      expect(writes).toEqual([previous, merged]);
+      return;
+    }
+    if (scenario !== "restore" && scenario !== "failed follow-up") {
       expect(await outcome?.undo?.()).toBe(false);
       expect(content()).toBe(scenario === "edited" ? "newer" : merged);
       expect(checkpoints).toHaveLength(2);
@@ -876,7 +949,9 @@ describe("useZoteroStore", () => {
     });
     try {
       expect(await useZoteroStore.getState().syncScopeToBib()).toBeNull();
-      expect(useZoteroStore.getState().error).toBeTruthy();
+      if (scenario === "reopened")
+        expect(useZoteroStore.getState().error).toBeNull();
+      else expect(useZoteroStore.getState().error).toBeTruthy();
       expect(createFileOnDisk).not.toHaveBeenCalled();
       expect(invoke).not.toHaveBeenCalledWith(
         "save_file_if_unchanged",

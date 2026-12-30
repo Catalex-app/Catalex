@@ -5,9 +5,8 @@ import {
 } from "./use-image-zoom";
 import { ImagePanelHeader } from "./image-panel-header";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { type ProjectFile } from "@/stores/document-store";
+import { type ProjectFile, projectImageSource } from "@/stores/document-store";
 import { LOCAL_ZOOM_SHORTCUTS_ATTR } from "@/lib/app-zoom";
-import { getAssetUrl } from "@/lib/project-files";
 import { Button } from "@/components/ui/button";
 
 interface ImagePreviewProps {
@@ -25,7 +24,7 @@ export function ImagePreview({
 }: ImagePreviewProps) {
   const [imageError, setImageError] = useState(false);
   const [imageRetry, setImageRetry] = useState(0);
-  const imageSourceKey = `${file.id}:${imageRetry}`;
+  const imageSourceKey = `${file.id}:${file.imageRevision ?? 0}:${imageRetry}`;
   const containerRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const {
@@ -90,8 +89,7 @@ export function ImagePreview({
     return () => el.removeEventListener("keydown", handleKeyDown);
   }, [scale, onScaleChange]);
 
-  // Use dataUrl if available (in-memory), otherwise fall back to asset URL (large images)
-  const imageSrc = file.dataUrl || getAssetUrl(file.absolutePath);
+  const imageSrc = projectImageSource(file);
   const base64Offset = file.dataUrl?.indexOf(";base64,") ?? -1;
   const fileSize =
     file.dataUrl && base64Offset >= 0

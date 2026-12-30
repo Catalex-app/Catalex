@@ -101,7 +101,10 @@ import {
 } from "@/lib/markdown-theme";
 import { useVisibleDocumentSource } from "@/lib/document-outline";
 import { getAssetUrl } from "@/lib/project-files";
-import { useDocumentStore } from "@/stores/document-store";
+import {
+  useDocumentStore,
+  useProjectImageSource,
+} from "@/stores/document-store";
 import { useSettingsStore } from "@/stores/settings-store";
 import { Button } from "@/components/ui/button";
 import { DialogResizeTransition } from "@/components/ui/dialog-resize-transition";
@@ -678,8 +681,9 @@ export function MarkdownPreview({
     markdownSource,
     standalone ? "standalone" : `file:${activeFileId}`,
     previewVisible || isExportingPdf,
-    isExportingPdf,
+    isExportingPdf || !!syncNavigationRequest,
   );
+  const sourceCurrent = renderedSource === (markdownSource ?? "");
   const search = usePreviewSearch(searchScope, activeFileId, {
     frameDocument,
     available: !editorVisible,
@@ -1069,10 +1073,10 @@ export function MarkdownPreview({
       const source = state.files.find(
         (file) => file.id === activeFileId,
       )?.content;
-      if (source === undefined) return;
+      if (source !== renderedSource) return;
       state.requestJumpToPosition(Math.min(position, source.length), true);
     },
-    [activeFileId],
+    [activeFileId, renderedSource],
   );
 
   const navigatePreviewToEditor = useCallback(() => {
@@ -1235,7 +1239,12 @@ export function MarkdownPreview({
   }, [frameDocument, jumpFromPreview]);
 
   useEffect(() => {
-    if (!frameDocument || !syncNavigationRequest) return;
+    if (
+      !frameDocument?.getElementById("write") ||
+      !syncNavigationRequest ||
+      !sourceCurrent
+    )
+      return;
     if (lastHandledSyncNavigationIdRef.current === syncNavigationRequest.id)
       return;
     lastHandledSyncNavigationIdRef.current = syncNavigationRequest.id;
@@ -1250,6 +1259,7 @@ export function MarkdownPreview({
     navigateEditorToPreview,
     navigatePreviewToEditor,
     onSyncNavigationHandled,
+    sourceCurrent,
     syncNavigationRequest,
   ]);
 
@@ -1467,9 +1477,20 @@ export function MarkdownPreview({
                   </a>
                 );
               },
-              img({ node: _node, src, alt, ...props }) {
+              img: function MarkdownImage({ node: _node, src, alt, ...props }) {
+                const resolved =
+                  activeFile &&
+                  resolveMarkdownProjectFile(src, activeFile, linkFiles);
+                const image = useProjectImageSource(
+                  resolved?.file.relativePath.replace(/\\/g, "/"),
+                  resolved?.suffix,
+                );
                 return (
-                  <img src={resolveSource(src)} alt={alt ?? ""} {...props} />
+                  <img
+                    src={image ?? resolveSource(src)}
+                    alt={alt ?? ""}
+                    {...props}
+                  />
                 );
               },
             }}

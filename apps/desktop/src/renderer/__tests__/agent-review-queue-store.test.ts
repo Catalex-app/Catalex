@@ -98,6 +98,7 @@ beforeEach(() => {
   useDocumentStore.setState({
     projectRoot: "/project",
     projectRole: "author",
+    isAgentWorkspaceReadOnly: false,
     agentWorkspaceRoot: null,
     agentWorkspaceSessionId: null,
     sourceViewSnapshot: null,
@@ -140,6 +141,71 @@ describe("agent draft queue", () => {
     expect(useAgentReviewQueueStore.getState().entries).toMatchObject([
       { session: { sessionId: "a" }, phase: "queued" },
     ]);
+  });
+
+  it.each([
+    true,
+    false,
+  ])("clears an undone edit through a failed checkpoint (merged: %s)", async (merged) => {
+    const queue = useAgentReviewQueueStore;
+    const proposal = preview("a");
+    if (merged) proposal.mergedContents["a-change"] = "A\r\n";
+    else {
+      proposal.mergedContents = {};
+      proposal.changes[0].newContent = "A\r\n";
+    }
+    queue.setState({
+      entries: [
+        {
+          session: session("a"),
+          preview: proposal,
+          phase: "review",
+          conflicts: [],
+        },
+      ],
+    });
+    const file = {
+      id: "main.tex",
+      name: "main.tex",
+      relativePath: "main.tex",
+      absolutePath: "/a/candidate/main.tex",
+      type: "tex" as const,
+      isDirty: true,
+    };
+    const capture = queue.getState().captureEdits;
+    useDocumentStore.setState({
+      agentWorkspaceSessionId: "a",
+      files: [{ ...file, content: "" }],
+    });
+    capture();
+    const baseline = vi.fn(() => "A\r\n");
+    Object.defineProperty(
+      merged ? proposal.mergedContents : proposal.changes[0],
+      merged ? "a-change" : "newContent",
+      { get: baseline },
+    );
+    capture();
+    expect(baseline).not.toHaveBeenCalled();
+    await queue.persist.rehydrate();
+    expect(queue.getState().entries[0].editedContents).toEqual({
+      "a-change": "",
+    });
+    useDocumentStore.setState({
+      files: [{ ...file, content: "A\n" }],
+      isAgentWorkspaceReadOnly: true,
+    });
+    capture();
+    expect(queue.getState().entries[0].editedContents).toEqual({
+      "a-change": "",
+    });
+    useDocumentStore.setState({ isAgentWorkspaceReadOnly: false });
+    vi.mocked(localStorage.setItem).mockImplementationOnce(() => {
+      throw new Error("quota");
+    });
+    expect(capture).toThrow("quota");
+    capture();
+    await queue.persist.rehydrate();
+    expect(queue.getState().entries[0].editedContents).toBeUndefined();
   });
 
   it("serializes a review checkpoint only when a draft edit changes", async () => {

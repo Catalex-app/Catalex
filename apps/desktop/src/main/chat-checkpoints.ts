@@ -93,9 +93,14 @@ export async function saveChatCheckpoint(
         throw new Error("The unloaded chat has no saved history.");
       if (
         !stored ||
-        typeof stored !== "object" ||
+        stored.tab?.id !== input.id ||
+        !Number.isSafeInteger(stored.total) ||
+        stored.total < 0 ||
         !Array.isArray(stored.chunks) ||
-        typeof stored.total !== "number"
+        stored.chunks.length !== Math.ceil(stored.total / PAGE_SIZE) ||
+        !stored.chunks.every(
+          (file) => typeof file === "string" && safeFile(file),
+        )
       )
         throw new Error("Invalid saved chat history.");
       chunks = stored.chunks;

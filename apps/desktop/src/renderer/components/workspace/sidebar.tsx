@@ -121,6 +121,7 @@ import {
 import { isMarkdownFile, isMarkdownPath } from "@/lib/markdown";
 import {
   useDocumentOutline,
+  liveHeadingOffset,
   findCurrentOutlineLine,
 } from "@/lib/document-outline";
 import { useSidebarExtensions } from "@/lib/extensions/sidebar-sections";
@@ -789,19 +790,16 @@ function ActiveSidebarOutline({
         .getState()
         .files.find((file) => file.id === activeFileId)?.content;
       if (liveContent === undefined) return;
-      let position =
-        outlinePositionIndex.find((item) => item.line === line)?.offset ?? 0;
-      if (liveContent !== outlineSource || position > liveContent.length) {
-        position = 0;
-        for (let current = 1; current < line; current++) {
-          const end = liveContent.indexOf("\n", position);
-          if (end === -1) {
-            position = liveContent.length;
-            break;
-          }
-          position = end + 1;
-        }
-      }
+      const position =
+        liveContent === outlineSource
+          ? outlinePositionIndex.find((item) => item.line === line)?.offset
+          : liveHeadingOffset(
+              toc,
+              line,
+              liveContent,
+              activeOutlineIsMarkdown ? "markdown" : "latex",
+            );
+      if (position === undefined) return;
       if (onOutlineNavigate) onOutlineNavigate(position);
       else requestJumpToPosition(position);
     },
@@ -809,6 +807,8 @@ function ActiveSidebarOutline({
       activeFileId,
       outlinePositionIndex,
       outlineSource,
+      toc,
+      activeOutlineIsMarkdown,
       requestJumpToPosition,
       onOutlineNavigate,
     ],

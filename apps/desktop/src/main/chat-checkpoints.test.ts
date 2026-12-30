@@ -138,9 +138,16 @@ it.each([
   '""',
   '{"chunks":[]}',
   '{"total":1}',
-])("preserves recovery data when a first-message patch finds an invalid descriptor (%s)", async (invalid) => {
+  '{"tab":{"id":"two"},"total":0,"chunks":[]}',
+  '{"tab":{"id":"one"},"total":-1,"chunks":[]}',
+  '{"tab":{"id":"one"},"total":0.5,"chunks":["abc.json"]}',
+  '{"tab":{"id":"one"},"total":101,"chunks":[]}',
+  '{"tab":{"id":"one"},"total":1,"chunks":["../abc.json"]}',
+  '{"tab":{"id":"one"},"total":1,"chunks":[["abc.json"]]}',
+])("preserves recovery data when a patch finds an invalid descriptor (%s)", async (invalid) => {
   const dir = await directory();
-  const messages = [{ text: "saved" }];
+  const start = JSON.parse(invalid)?.total === 101 ? 100 : 0;
+  const messages = Array.from({ length: start + 1 }, (_, index) => ({ index }));
   await saveChatCheckpoint(dir, {
     version: 1,
     tabs: [{ id: "one", messages }],
@@ -148,7 +155,9 @@ it.each([
   const manifest = path.join(dir, "manifest.json");
   const before = await fs.readFile(manifest, "utf8");
   const descriptor = path.join(dir, JSON.parse(before).tabs[0].file);
-  const [chunk] = JSON.parse(await fs.readFile(descriptor, "utf8")).chunks;
+  const chunks: string[] = JSON.parse(
+    await fs.readFile(descriptor, "utf8"),
+  ).chunks;
   await fs.writeFile(descriptor, invalid);
   await expect(
     saveChatCheckpoint(dir, {
@@ -157,15 +166,18 @@ it.each([
         {
           id: "one",
           messages: [{ text: "new" }],
-          checkpointPatch: { start: 0, total: 1 },
+          checkpointPatch: { start, total: start + 1 },
         },
       ],
     }),
   ).rejects.toThrow("Invalid saved chat history");
   expect(await fs.readFile(manifest, "utf8")).toBe(before);
-  expect(JSON.parse(await fs.readFile(path.join(dir, chunk), "utf8"))).toEqual(
-    messages,
+  const saved = await Promise.all(
+    chunks.map(async (chunk) =>
+      JSON.parse(await fs.readFile(path.join(dir, chunk), "utf8")),
+    ),
   );
+  expect(saved.flat()).toEqual(messages);
 });
 
 it("reads bounded windows and preserves untouched chunks in incremental saves", async () => {

@@ -32,8 +32,10 @@ import rehypeKatex from "rehype-katex";
 import { PlusIcon, CopyIcon, CheckIcon, ChevronRightIcon } from "lucide-react";
 import "katex/dist/katex.min.css";
 
-import { useDocumentStore } from "@/stores/document-store";
-import { getAssetUrl } from "@/lib/project-files";
+import {
+  useDocumentStore,
+  useProjectImageSource,
+} from "@/stores/document-store";
 import { normalizeChatMath } from "./normalize-chat-math";
 import { ChatImagePreview } from "./chat-image-preview";
 
@@ -407,17 +409,10 @@ function remoteComponents(open: (url: string) => void): Components {
 
 function RelativeChatImage({ src, alt }: { src: string; alt: string }) {
   const path = useMemo(() => normalizeMarkdownImagePath(src), [src]);
-  const absolutePath = useDocumentStore(
-    (state) =>
-      state.files.find(
-        (file) =>
-          file.type === "image" &&
-          file.relativePath.replace(/\\/g, "/") === path,
-      )?.absolutePath,
-  );
+  const image = useProjectImageSource(path);
   return (
     <ChatImagePreview
-      src={absolutePath ? getAssetUrl(absolutePath) : src}
+      src={image ?? src}
       alt={alt}
       thumbnailClassName="my-2 max-h-80"
     />

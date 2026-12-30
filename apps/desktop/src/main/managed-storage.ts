@@ -111,7 +111,6 @@ export async function size(
         const file = pendingFiles.pop()!;
         const info = await limit(() => stat(file));
         if (info?.isFile()) total += info.size;
-        // A filesystem may report an unknown dirent type.
         else if (info?.isDirectory()) pendingDirs.push(file);
       }
 
@@ -122,21 +121,11 @@ export async function size(
         const info = await stat(directory);
         if (directory === root && info?.isFile()) total += info.size;
         if (!info?.isDirectory() || info.isSymbolicLink()) return [];
-        return fs.readdir(directory, { withFileTypes: true });
+        return fs.readdir(directory);
       });
-      for (const entry of entries) {
-        if (
-          entry.isSymbolicLink() ||
-          entry.isFIFO() ||
-          entry.isSocket() ||
-          entry.isCharacterDevice() ||
-          entry.isBlockDevice()
-        )
-          continue;
-        const full = path.join(directory, entry.name);
-        if (excluded?.has(full)) continue;
-        if (entry.isDirectory()) pendingDirs.push(full);
-        else pendingFiles.push(full);
+      for (const name of entries) {
+        const full = path.join(directory, name);
+        if (!excluded?.has(full)) pendingFiles.push(full);
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT")
@@ -222,7 +211,6 @@ async function newestModification(root: string): Promise<number | null> {
 /** App-owned storage only. Never derives a deletion target from a source path. */
 export class ManagedStorage {
   private cleaningCache = false;
-  private inFlightLists = new Map<string, Promise<StorageInventory>>();
   constructor(
     readonly dataPath: string,
     readonly cachePath: string,
@@ -348,10 +336,6 @@ export class ManagedStorage {
     return null;
   }
 
-  invalidatePendingLists() {
-    this.inFlightLists.clear();
-  }
-
   async list(recentPaths: string[] = []): Promise<StorageInventory> {
     if (
       !Array.isArray(recentPaths) ||
@@ -360,15 +344,7 @@ export class ManagedStorage {
       )
     )
       throw new Error("Invalid recent project paths.");
-    const paths = [...new Set(recentPaths)].sort();
-    const key = JSON.stringify(paths);
-    const pending = this.inFlightLists.get(key);
-    if (pending) return pending;
-    const scan = this.scan(paths).finally(() => {
-      if (this.inFlightLists.get(key) === scan) this.inFlightLists.delete(key);
-    });
-    this.inFlightLists.set(key, scan);
-    return scan;
+    return this.scan([...new Set(recentPaths)]);
   }
 
   private async scan(recentPaths: string[]): Promise<StorageInventory> {
@@ -457,7 +433,7 @@ export class ManagedStorage {
       sharedBytes +
       projects.reduce((sum, project) => sum + project.totalBytes, 0);
     return {
-      // Sample ownership after all I/O, even for callers of an invalidated scan.
+      // Sample ownership after all I/O in case a project opened during the scan.
       projects: projects.map(({ resolvedPaths, ...project }) => ({
         ...project,
         isOpen: this.ownership.hasOpenPaths(resolvedPaths),
@@ -518,12 +494,8 @@ export class ManagedStorage {
                 now - Math.ceil(newest) <= CACHE_MAX_IDLE_MS
               )
                 return;
-              try {
-                await fs.rm(cache, { recursive: true, force: true });
-                removed.push(project.id);
-              } finally {
-                this.invalidatePendingLists();
-              }
+              await fs.rm(cache, { recursive: true, force: true });
+              removed.push(project.id);
             },
           );
         } catch (error) {
@@ -535,17 +507,13 @@ export class ManagedStorage {
       await fs.mkdir(this.dataPath, { recursive: true });
       const temp = `${schedulePath}.${randomUUID()}.tmp`;
       try {
-        try {
-          await fs.writeFile(
-            temp,
-            JSON.stringify({ version: 1, lastCleanupAt: now }),
-          );
-          await fs.rename(temp, schedulePath);
-        } finally {
-          await fs.rm(temp, { force: true });
-        }
+        await fs.writeFile(
+          temp,
+          JSON.stringify({ version: 1, lastCleanupAt: now }),
+        );
+        await fs.rename(temp, schedulePath);
       } finally {
-        this.invalidatePendingLists();
+        await fs.rm(temp, { force: true });
       }
       return removed;
     } finally {
@@ -606,15 +574,11 @@ export class ManagedStorage {
                   path.join(data, "agent-workspaces"),
                 ]
               : [data, cache];
-      try {
-        if (action === "agent" || action === "all")
-          await clearRecovery?.(entry.paths, entry.role);
-        for (const target of targets) {
-          // rm unlinks a symlink itself without traversing outside our roots.
-          await fs.rm(target, { recursive: true, force: true });
-        }
-      } finally {
-        this.invalidatePendingLists();
+      if (action === "agent" || action === "all")
+        await clearRecovery?.(entry.paths, entry.role);
+      for (const target of targets) {
+        // rm unlinks a symlink itself without traversing outside our roots.
+        await fs.rm(target, { recursive: true, force: true });
       }
       // Keep the registry identity: opening the same path reconnects to the
       // retained categories, or creates fresh storage after explicit removal.
@@ -639,7 +603,6 @@ export class ManagedStorage {
           JSON.stringify({ version: 1, storageLimitBytes: bytes }),
         );
         await fs.rename(temp, path.join(data, "history-settings.json"));
-        this.invalidatePendingLists();
       } finally {
         await fs.rm(temp, { force: true });
       }

@@ -15,6 +15,7 @@ import type { PromptDiagnosticSnapshot } from "@/lib/prompt-library";
 import type { CompileDiagnostic } from "@/lib/latex-compiler";
 import { texIncludeClosure } from "@/lib/latex-includes";
 import { create } from "zustand";
+import { useMemo } from "react";
 import { useSettingsStore } from "@/stores/settings-store";
 import { toast } from "sonner";
 import { reconcileFile } from "@/lib/external-file-changes";
@@ -26,6 +27,7 @@ import {
   getFileType,
   readTexFileContent,
   readImageAsDataUrl,
+  getAssetUrl,
   createFileOnDisk,
   copyFileToProject,
   deleteFileFromDisk,
@@ -69,6 +71,7 @@ export interface ProjectFile {
   type: ProjectFileType;
   content?: string;
   dataUrl?: string;
+  imageRevision?: number;
   /** Binary files without an image/PDF preview must not enter the text editor. */
   isBinary?: boolean;
   isDirty: boolean;
@@ -1319,6 +1322,37 @@ async function finishCommentSave(projectRoot: string | null) {
 let activeProjectLease: string | null = null;
 let openingProject = false;
 
+// Text edits replace the files array but leave the image in its original slot.
+export function useProjectImageSource(path?: string, suffix = "") {
+  const select = useMemo(() => {
+    let index = -1;
+    let image: ProjectFile | undefined;
+    return ({ files }: DocumentState) => {
+      if (!path) return;
+      if (image && files[index] === image) return image;
+      index = files.findIndex(
+        (file) =>
+          file.type === "image" &&
+          file.relativePath.replace(/\\/g, "/") === path,
+      );
+      image = files[index];
+      return image;
+    };
+  }, [path]);
+  const image = useDocumentStore(select);
+  return image && projectImageSource(image, suffix);
+}
+
+export function projectImageSource(
+  image: Pick<ProjectFile, "absolutePath" | "dataUrl" | "imageRevision">,
+  suffix = "",
+) {
+  if (image.dataUrl) return image.dataUrl + (suffix.match(/#.*/)?.[0] ?? "");
+  const url = getAssetUrl(image.absolutePath);
+  if (!image.imageRevision) return url + suffix;
+  return `${url}?v=${image.imageRevision}${suffix.replace(/^\?/, "&")}`;
+}
+
 export const useDocumentStore = create<DocumentState>()((set, get) => ({
   projectRoot: null,
   projectRole: "author",
@@ -2509,7 +2543,7 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
       if (fileSize > 0) updatedSizes.set(relativePath, fileSize);
     }
     const images = new Map<string, string>();
-    const pdfTimes = new Map<string, number>();
+    const diskTimes = new Map<string, number>();
     // Wait for our own writes before reading their notifications.
     await Promise.allSettled([...pendingFileSaves.values()]);
     await Promise.all(
@@ -2537,15 +2571,19 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
                 file.relativePath,
                 await readTexFileContent(file.absolutePath),
               );
-            } else if (file.type === "image" && file.dataUrl) {
-              images.set(
-                file.relativePath,
-                await readImageAsDataUrl(file.absolutePath),
-              );
-            } else if (file.type === "pdf") {
+            } else if (file.type === "image" || file.type === "pdf") {
               const info = await stat(file.absolutePath);
-              pdfTimes.set(file.relativePath, info.mtime?.getTime() ?? 0);
-            } else if (!file.isBinary && file.type !== "image") {
+              if (file.type === "image")
+                updatedSizes.set(file.relativePath, info.size);
+              if (file.type === "image" && info.size <= LARGE_FILE_THRESHOLD) {
+                images.set(
+                  file.relativePath,
+                  await readImageAsDataUrl(file.absolutePath),
+                );
+              } else {
+                diskTimes.set(file.relativePath, info.mtime?.getTime() ?? 0);
+              }
+            } else if (!file.isBinary) {
               const { size } = await stat(file.absolutePath);
               updatedSizes.set(file.relativePath, size);
               if (
@@ -2634,7 +2672,23 @@ export const useDocumentStore = create<DocumentState>()((set, get) => ({
             ];
           return [reconcileFile(file, disk)];
         }
-        const diskModifiedAt = pdfTimes.get(file.relativePath);
+        const diskModifiedAt = diskTimes.get(file.relativePath);
+        if (
+          file.type === "image" &&
+          diskModifiedAt !== undefined &&
+          (selected?.has(path) ||
+            diskModifiedAt !== file.diskModifiedAt ||
+            file.dataUrl)
+        ) {
+          return [
+            {
+              ...file,
+              dataUrl: undefined,
+              diskModifiedAt,
+              imageRevision: (file.imageRevision ?? 0) + 1,
+            },
+          ];
+        }
         if (
           diskModifiedAt !== undefined &&
           diskModifiedAt !== file.diskModifiedAt

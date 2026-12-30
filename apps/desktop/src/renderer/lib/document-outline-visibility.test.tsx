@@ -3,6 +3,12 @@ import { act, Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { WorkspaceLayout } from "@/components/workspace/workspace-layout";
+import { ImagePreview } from "@/components/workspace/editor/image-preview";
+import { MarkdownPreview } from "@/components/workspace/preview/markdown-preview";
+import { MarkdownRenderer } from "@/components/agent-chat/markdown-renderer";
+import * as reading from "@/components/workspace/reading-position";
+import { exists, stat, readFile } from "@/lib/desktop/fs";
+import { LARGE_FILE_THRESHOLD } from "./project-files";
 import * as csv from "./csv";
 import { Sidebar } from "@/components/workspace/sidebar";
 import { useDocumentStore } from "@/stores/document-store";
@@ -108,6 +114,192 @@ test("preview freezes hidden edits and only delays edits to the same visible doc
   expect(vi.getTimerCount()).toBe(0);
 });
 
+async function replaceImage(path: string, size: number) {
+  vi.mocked(exists).mockResolvedValue(true);
+  vi.mocked(stat).mockResolvedValue({
+    size,
+    mtime: new Date(1),
+    isFile: true,
+    isDirectory: false,
+    isSymlink: false,
+  });
+  await act(async () =>
+    useDocumentStore.getState().refreshExternalFiles([path]),
+  );
+}
+
+test("ImagePreview refreshes large replacements while a historical preview keeps its own image", async () => {
+  const before = useDocumentStore.getState();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const original = {
+    id: "plot.png",
+    name: "plot.png",
+    relativePath: "plot.png",
+    absolutePath: "/p/plot.png",
+    type: "image" as const,
+    fileSize: 32 * 1024,
+    dataUrl: `data:image/png;base64,${btoa("x".repeat(32 * 1024))}`,
+    isDirty: false,
+  };
+  function Previews() {
+    const current = useDocumentStore((state) => state.files[0]);
+    return (
+      <>
+        <ImagePreview file={current} scale={1} />
+        <ImagePreview file={original} scale={1} />
+      </>
+    );
+  }
+  try {
+    useDocumentStore.setState({
+      projectRoot: "/p",
+      files: [original],
+      activeFileId: original.id,
+      openFileIds: [original.id],
+    });
+    act(() => root.render(<Previews />));
+    let previous = host.querySelector("img")!;
+    expect(previous.getAttribute("src")).toBe(original.dataUrl);
+    expect(host.querySelector("header")!.textContent).toContain("32 KB");
+    for (const mb of [2, 3]) {
+      const size = mb * 1024 ** 2;
+      await replaceImage(original.id, size);
+      expect(useDocumentStore.getState().files[0].fileSize).toBe(size);
+      const [current, historical] = host.querySelectorAll("img");
+      expect(current).not.toBe(previous);
+      expect(current.src).toContain("plot.png?v=");
+      expect(current.src).not.toBe(previous.src);
+      expect(host.querySelector("header")!.textContent).toContain(`${mb} MB`);
+      expect(historical.getAttribute("src")).toBe(original.dataUrl);
+      previous = current;
+    }
+  } finally {
+    act(() => root.unmount());
+    useDocumentStore.setState(before, true);
+  }
+});
+
+test("Markdown and chat refresh replaced images and navigate only against current preview text", async () => {
+  const before = useDocumentStore.getState();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const content = "![plot](plot.png)\n\nTarget";
+  const file = {
+    id: "paper.md",
+    name: "paper.md",
+    relativePath: "paper.md",
+    absolutePath: "/p/paper.md",
+    type: "other" as const,
+    content,
+    isDirty: false,
+  };
+  const image = {
+    id: "plot.png",
+    name: "plot.png",
+    relativePath: "plot.png",
+    absolutePath: "/p/plot.png",
+    type: "image" as const,
+    dataUrl: "data:image/png;base64,AA==",
+    isDirty: false,
+  };
+  // jsdom loads a blank iframe instead of parsing srcDoc.
+  host.addEventListener(
+    "load",
+    (event) => {
+      if (event.target instanceof HTMLIFrameElement)
+        event.target.contentDocument!.body.innerHTML =
+          '<main id="write"></main>';
+    },
+    true,
+  );
+  const other = { ...file, id: "other.md", relativePath: "other.md" };
+  const jump = vi.fn();
+  const handled = vi.fn();
+  const locate = vi.spyOn(reading, "sourceElementForPosition");
+  const render = (navigate = false) =>
+    act(async () =>
+      root.render(
+        <>
+          <MarkdownPreview
+            editorVisible
+            syncNavigationRequest={
+              navigate ? { id: 1, direction: "to-preview" } : null
+            }
+            onSyncNavigationHandled={handled}
+          />
+          <MarkdownRenderer content={content} />
+        </>,
+      ),
+    );
+  try {
+    useDocumentStore.setState({
+      activeFileId: file.id,
+      files: [file, image, other],
+      projectRoot: "/p",
+      requestJumpToPosition: jump,
+    });
+    await render();
+    const frame = host.querySelector("iframe")!.contentDocument!;
+    const images = () => [
+      host.querySelector("img")!,
+      frame.querySelector("img")!,
+    ];
+    const sources = () => images().map((item) => item.getAttribute("src"));
+    expect(sources()).toEqual([image.dataUrl, image.dataUrl]);
+    vi.mocked(readFile).mockResolvedValue(new Uint8Array([1]));
+    await replaceImage(image.id, 1);
+    expect(sources()).toEqual(Array(2).fill("data:image/png;base64,AQ=="));
+    await replaceImage(image.id, LARGE_FILE_THRESHOLD + 1);
+    const large = sources();
+    expect(large[0]).toContain("plot.png?v=");
+    expect(large[1]).toBe(large[0]);
+    await replaceImage(image.id, LARGE_FILE_THRESHOLD + 1);
+    expect(sources()[0]).not.toBe(large[0]);
+    expect(sources()[1]).toBe(sources()[0]);
+    const nodes = images();
+    const urls = sources();
+    const current = useDocumentStore.getState().files;
+    act(() =>
+      useDocumentStore.setState({
+        files: [file, current[1], { ...other, content: "edited" }],
+      }),
+    );
+    images().forEach((node, i) => expect(node).toBe(nodes[i]));
+    expect(sources()).toEqual(urls);
+    const next = `Inserted\n\nmore text\n\n${content}`;
+    const cursorPosition = next.indexOf("Target");
+    act(() =>
+      useDocumentStore.setState({
+        files: [{ ...file, content: next }, current[1], other],
+        cursorPosition,
+        selectionRange: null,
+      }),
+    );
+    const target = frame.querySelector("p:last-child")!;
+    act(() => {
+      target.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    expect(jump).not.toHaveBeenCalled();
+    await render(true);
+    expect(locate).toHaveBeenCalledWith(frame, cursorPosition);
+    expect(locate.mock.results[0].value.dataset.markdownSourceStart).toBe(
+      String(cursorPosition),
+    );
+    expect(handled).toHaveBeenCalledExactlyOnceWith(1);
+    act(() => {
+      frame
+        .querySelector("p:last-child")!
+        .dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    expect(jump).toHaveBeenCalledWith(cursorPosition, true);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    useDocumentStore.setState(before, true);
+  }
+});
+
 test("Raw editing leaves the CSV grid untouched and reveals the latest rows at the same scroll position", async () => {
   const before = useDocumentStore.getState();
   const host = document.createElement("div");
@@ -200,13 +392,18 @@ test("Raw editing leaves the CSV grid untouched and reveals the latest rows at t
   }
 });
 
-test("stale outline clicks use live line starts and collapse keeps rows mounted", () => {
+test.each([
+  "md",
+  "tex",
+])("stale %s outline clicks follow live headings and collapse keeps rows mounted", (ext) => {
   const before = useDocumentStore.getState();
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   const navigate = vi.fn();
-  const id = "paper.md";
+  const id = `paper.${ext}`;
+  const heading = (title: string) =>
+    ext === "md" ? `## ${title}` : `\\section{${title}}`;
   const edit = (content: string) =>
     act(() =>
       useDocumentStore.setState({
@@ -216,8 +413,8 @@ test("stale outline clicks use live line starts and collapse keeps rows mounted"
             id,
             name: id,
             relativePath: id,
-            absolutePath: "/paper.md",
-            type: "other",
+            absolutePath: `/${id}`,
+            type: ext === "md" ? "other" : "tex",
             isDirty: true,
             content,
           },
@@ -226,7 +423,7 @@ test("stale outline clicks use live line starts and collapse keeps rows mounted"
     );
   const onRender = vi.fn();
   try {
-    edit("# Start\n\n## Target");
+    edit(`${heading("Target")}\n\n${heading("Target")}`);
     act(() =>
       root.render(
         <Profiler id="sidebar" onRender={onRender}>
@@ -240,12 +437,21 @@ test("stale outline clicks use live line starts and collapse keeps rows mounted"
     const target = host.querySelector<HTMLButtonElement>(
       '[data-outline-line="3"]',
     )!;
-    edit("# Longer start\n\n## Target");
+    const first = host.querySelector<HTMLButtonElement>(
+      '[data-outline-line="1"]',
+    )!;
+    edit(`${heading("Renamed")}\n\n${heading("Target")}`);
+    act(() => first.click());
+    edit(Array(3).fill(heading("Target")).join("\n\n"));
     act(() => target.click());
-    expect(navigate).toHaveBeenLastCalledWith("# Longer start\n\n".length);
+    expect(navigate).not.toHaveBeenCalled();
+    const prefix = `${heading("Target")}\n\ninserted\ntext\n\n`;
+    edit(prefix + heading("Target"));
+    act(() => target.click());
+    expect(navigate).toHaveBeenLastCalledWith(prefix.length);
     edit("# X");
     act(() => target.click());
-    expect(navigate).toHaveBeenLastCalledWith(3);
+    expect(navigate).toHaveBeenCalledOnce();
     const toggle = host.querySelector<HTMLButtonElement>(
       '[data-sidebar-section="outline"] [data-sidebar-toggle]',
     )!;
@@ -257,8 +463,8 @@ test("stale outline clicks use live line starts and collapse keeps rows mounted"
     expect(document.activeElement).toBe(toggle);
     expect(host.textContent).not.toContain("No sections found");
     onRender.mockClear();
-    edit("# X\n\n## Added while closed\nbody");
-    edit("# X\n\n## Added while closed\nbody edit");
+    edit(heading("Added while closed"));
+    edit(`${heading("Added while closed")}\nbody edit`);
     expect(onRender).not.toHaveBeenCalled();
     act(() => toggle.click());
     expect(host.textContent).toContain("Added while closed");
