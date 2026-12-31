@@ -11,6 +11,8 @@ use tokio::sync::{oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 
 pub const MAX_RENDER_PAGES: usize = 3;
+pub(crate) const MAX_READ_PAGES: usize = 5;
+const MAX_PAGE_TEXT_BYTES: usize = 80_000;
 pub(crate) const RENDER_TARGET_WIDTH: u32 = 900;
 const MAX_RENDER_IMAGE_DATA_URL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RENDER_TOTAL_DATA_URL_BYTES: usize = 20 * 1024 * 1024;
@@ -130,7 +132,7 @@ struct VerificationRenderRequestEvent {
     project_path: String,
     root_id: String,
     pages: Vec<u32>,
-    target_width: u32,
+    target_width: Option<u32>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -150,6 +152,14 @@ pub struct VerificationRenderReply {
     pub message: Option<String>,
     pub page_count: Option<u32>,
     pub pages: Option<Vec<VerificationRenderedPage>>,
+    #[serde(default)]
+    pub text_pages: Option<Vec<VerificationTextPage>>,
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct VerificationTextPage {
+    pub page: u32,
+    pub text: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -223,25 +233,26 @@ fn require_empty_arguments(arguments: &Value, tool: &str) -> Result<(), Verifica
     Ok(())
 }
 
-pub(crate) fn parse_render_page_arguments(
+fn parse_page_arguments(
+    tool: &str,
     arguments: &Value,
 ) -> Result<Vec<u32>, VerificationError> {
     let Some(object) = arguments.as_object() else {
         return Err(VerificationError {
             code: "invalid_arguments",
-            message: "render_page expects an object with a pages array".to_string(),
+            message: format!("{tool} expects an object with a pages array"),
         });
     };
     if object.keys().any(|key| key != "pages") {
         return Err(VerificationError {
             code: "invalid_arguments",
-            message: "render_page only accepts the pages field".to_string(),
+            message: format!("{tool} only accepts the pages field"),
         });
     }
     let Some(raw_pages) = object.get("pages").and_then(Value::as_array) else {
         return Err(VerificationError {
             code: "invalid_arguments",
-            message: "render_page requires a pages array".to_string(),
+            message: format!("{tool} requires a pages array"),
         });
     };
     if raw_pages.is_empty() {
@@ -250,10 +261,11 @@ pub(crate) fn parse_render_page_arguments(
             message: "Request at least one PDF page".to_string(),
         });
     }
-    if raw_pages.len() > MAX_RENDER_PAGES {
+    let limit = if tool == "read_page" { MAX_READ_PAGES } else { MAX_RENDER_PAGES };
+    if raw_pages.len() > limit {
         return Err(VerificationError {
             code: "too_many_pages",
-            message: format!("A single render request is limited to {MAX_RENDER_PAGES} pages"),
+            message: format!("{tool} is limited to {limit} pages per request"),
         });
     }
 
@@ -378,8 +390,37 @@ fn normalized_render_error_code(code: Option<&str>) -> &'static str {
         Some("invalid_page") => "invalid_page",
         Some("render_failed") => "render_failed",
         Some("image_too_large") => "image_too_large",
+        Some("page_too_large") => "page_too_large",
         _ => "render_failed",
     }
+}
+
+fn text_reply_to_result(
+    requested_pages: &[u32],
+    reply: VerificationRenderReply,
+) -> Result<VerificationToolResult, VerificationError> {
+    let pages = reply.text_pages.unwrap_or_default();
+    if pages.len() != requested_pages.len()
+        || pages.iter().zip(requested_pages).any(|(page, expected)| {
+            page.page != *expected || reply.page_count.is_none_or(|count| page.page > count)
+        })
+    {
+        return Err(VerificationError {
+            code: "invalid_render_response",
+            message: "The PDF reader returned unexpected pages".into(),
+        });
+    }
+    if let Some(page) = pages.iter().find(|page| page.text.len() > MAX_PAGE_TEXT_BYTES) {
+        return Err(VerificationError {
+            code: "page_too_large",
+            message: format!("Extracted text for page {} exceeds the tool limit", page.page),
+        });
+    }
+    Ok(success(json!({
+        "status": "success",
+        "pageCount": reply.page_count,
+        "pages": pages
+    })))
 }
 
 pub(crate) fn render_reply_to_result(
@@ -492,7 +533,7 @@ async fn compile(
         &window.id, project_path, &request_id, cancelled.child_token(),
     ) {
         Ok(operation) => operation,
-        Err(error) => return failure("compile_failed", &error),
+        Err(error) => return compile_target_failure("compile_failed", &error, Some(context)),
     };
     let backend = compiler_backend_name(context.backend);
     let engine = if context.auto_engine { "auto" } else { tex_engine_name(context.engine) };
@@ -532,49 +573,41 @@ async fn compile(
     // cancelled turn releases the renderer queue without publishing its result.
     let duration_ms = started_at.elapsed().as_millis() as u64;
 
-    let diagnostics = compile_result
-        .as_ref()
-        .map(|result| result.diagnostics.clone())
-        .unwrap_or_else(|error| error.diagnostics.clone());
-    let (success_value, payload, event_error, pdf) = match compile_result {
-        Ok(result) => {
-            let payload = json!({
-                "status": "success",
-                "rootFile": context.target_path,
-                "rootFolder": context.root_folder,
-                "chosenByUser": chosen_by_user(context),
-                "backend": backend,
-                "engine": engine,
-                "actualEngine": result.actual_engine,
-                "durationMs": duration_ms,
-                "pdfBytes": result.pdf_size,
-                "diagnostics": result.diagnostics
-            });
-            (true, payload, None, Some(result.pdf))
-        },
-        Err(error) => {
-            let actual_engine = error.actual_engine;
-            let error = bounded_text(&error.message);
-            (
-                false,
-                json!({
-                    "status": "error",
-                    "rootFile": context.target_path,
-                    "rootFolder": context.root_folder,
-                    "chosenByUser": chosen_by_user(context),
-                    "backend": backend,
-                    "engine": engine,
-                    "actualEngine": actual_engine,
-                    "durationMs": duration_ms,
-                    "diagnostics": if diagnostics.is_empty() {
-                        json!([{ "severity": "error", "message": error }])
-                    } else { json!(diagnostics) }
-                }),
-                Some(error),
-                None,
-            )
-        }
+    // A forced TeX run can publish an inspectable PDF even when the build failed.
+    let (actual_engine, mut diagnostics, event_error, pdf, page_count, pdf_size) = match compile_result {
+        Ok(result) => (
+            result.actual_engine, result.diagnostics, result.compile_error,
+            Some(result.pdf), result.page_count, Some(result.pdf_size),
+        ),
+        Err(error) => (
+            error.actual_engine, error.diagnostics, Some(error.message), None, None, None,
+        ),
     };
+    let event_error = event_error.map(|message| bounded_text(&message));
+    if let Some(message) = &event_error {
+        if !diagnostics.iter().any(|item| item.severity == "error") {
+            diagnostics.insert(0, crate::latex::CompileDiagnostic {
+                severity: "error", message: message.clone(), file: None, line: None, end_line: None,
+            });
+        }
+    }
+    let success_value = event_error.is_none();
+    let mut payload = json!({
+        "status": if success_value { "success" } else { "error" },
+        "rootFile": context.target_path,
+        "rootFolder": context.root_folder,
+        "chosenByUser": chosen_by_user(context),
+        "backend": backend,
+        "engine": engine,
+        "actualEngine": actual_engine,
+        "durationMs": duration_ms,
+        "pdfAvailable": pdf.is_some(),
+        "pageCount": page_count,
+        "diagnostics": diagnostics
+    });
+    if let Some(size) = pdf_size {
+        payload["pdfBytes"] = json!(size);
+    }
 
     let state = window.service.verification
         .clone();
@@ -585,7 +618,7 @@ async fn compile(
         }
     }
 
-    if !cancelled.is_cancelled() && !compilation_cancelled {
+    if success_value && !cancelled.is_cancelled() && !compilation_cancelled {
         if let Some(pdf) = pdf {
             state.save_pdf(VerificationPdf {
                 window_id: window.id.clone(),
@@ -637,6 +670,8 @@ async fn diagnostics(window: &WindowContext, canonical_project: &str) -> Verific
     let Some(last_compile) = last_compile else {
         return success(json!({
             "status": "not_compiled",
+            "pdfAvailable": false,
+            "pageCount": null,
             "diagnostics": [],
             "message": concat!("No ", env!("APP_BRAND_NAME"), " verification compile has run for this project yet")
         }));
@@ -644,6 +679,8 @@ async fn diagnostics(window: &WindowContext, canonical_project: &str) -> Verific
 
     success(json!({
         "status": "success",
+        "pdfAvailable": last_compile["pdfAvailable"],
+        "pageCount": last_compile["pageCount"],
         "compileStatus": last_compile.get("status").cloned().unwrap_or(Value::Null),
         "rootFile": last_compile.get("rootFile").cloned().unwrap_or(Value::Null),
         "backend": last_compile.get("backend").cloned().unwrap_or(Value::Null),
@@ -682,6 +719,8 @@ async fn workspace_state(
             "status": compile.get("status").cloned().unwrap_or(Value::Null),
             "rootFile": compile.get("rootFile").cloned().unwrap_or(Value::Null),
             "durationMs": compile.get("durationMs").cloned().unwrap_or(Value::Null),
+            "pdfAvailable": compile["pdfAvailable"],
+            "pageCount": compile["pageCount"],
             "pdfBytes": compile.get("pdfBytes").cloned().unwrap_or(Value::Null),
             "diagnosticCount": compile
                 .get("diagnostics")
@@ -695,9 +734,11 @@ async fn workspace_state(
         "projectPath": project_path,
         "root": context.map(workspace_root),
         "lastCompile": last_compile_summary,
-        "capabilities": ["compile", "diagnostics", "render_page", "workspace_state"],
+        "capabilities": ["compile", "diagnostics", "render_page", "read_page", "workspace_state"],
         "limits": {
             "maxRenderPages": MAX_RENDER_PAGES,
+            "maxReadPages": MAX_READ_PAGES,
+            "maxPageTextBytes": MAX_PAGE_TEXT_BYTES,
             "maxConcurrentCompilations": crate::latex::MAX_CONCURRENT_COMPILATIONS,
             "maxPendingRenderRequests": MAX_PENDING_RENDER_REQUESTS,
             "renderTargetWidth": RENDER_TARGET_WIDTH,
@@ -720,6 +761,8 @@ fn compile_target_failure(
         .map(chosen_by_user)
         .unwrap_or_else(|| json!({"rootFile": false, "rootFolder": false}));
     result.payload["actualEngine"] = Value::Null;
+    result.payload["pdfAvailable"] = json!(false);
+    result.payload["pageCount"] = Value::Null;
     if let Some(context) = context {
         result.payload["backend"] = json!(compiler_backend_name(context.backend));
         result.payload["engine"] = json!(if context.auto_engine {
@@ -731,12 +774,13 @@ fn compile_target_failure(
     result
 }
 
-async fn render_pages(
+async fn inspect_pages(
     window: &WindowContext,
     project_path: &str,
     tab_id: &str,
     context: &VerificationContext,
     pages: Vec<u32>,
+    target_width: Option<u32>,
     cancelled: &CancellationToken,
 ) -> VerificationToolResult {
     let state = &window.service.verification;
@@ -769,7 +813,7 @@ async fn render_pages(
             project_path: project_path.to_string(),
             root_id: context.root_id.clone(),
             pages: pages.clone(),
-            target_width: RENDER_TARGET_WIDTH,
+            target_width,
         },
     ) {
         state.render_waiters.lock().await.remove(&render_request_id);
@@ -835,7 +879,12 @@ async fn render_pages(
         };
     }
 
-    match render_reply_to_result(&pages, reply) {
+    let result = if target_width.is_some() {
+        render_reply_to_result(&pages, reply)
+    } else {
+        text_reply_to_result(&pages, reply)
+    };
+    match result {
         Ok(result) => result,
         Err(error) => VerificationToolResult {
             success: false,
@@ -861,7 +910,7 @@ pub async fn execute_tool(
     }
     // An unresolved selection describes a compile error. Diagnostics can still
     // report the last build, and rendering handles it as a missing target.
-    let context = if matches!(tool, "diagnostics" | "render_page") {
+    let context = if matches!(tool, "diagnostics" | "render_page" | "read_page") {
         context.filter(|context| !context.has_unresolved_selection())
     } else {
         context
@@ -906,8 +955,8 @@ pub async fn execute_tool(
             }
             workspace_state(window, project_path, &canonical_project, context).await
         }
-        "render_page" => {
-            let pages = match parse_render_page_arguments(arguments) {
+        "render_page" | "read_page" => {
+            let pages = match parse_page_arguments(tool, arguments) {
                 Ok(pages) => pages,
                 Err(error) => return failure(error.code, error.message),
             };
@@ -922,7 +971,8 @@ pub async fn execute_tool(
                     images: Vec::new(),
                 };
             };
-            render_pages(window, project_path, tab_id, context, pages, cancelled).await
+            let target_width = (tool == "render_page").then_some(RENDER_TARGET_WIDTH);
+            inspect_pages(window, project_path, tab_id, context, pages, target_width, cancelled).await
         }
         _ => failure(
             "unknown_tool",
@@ -949,9 +999,9 @@ fn run_build_tool(call: ToolCall) -> ToolFuture {
     })
 }
 
-fn render_page_input() -> Value {
+fn page_input(limit: usize) -> Value {
     json!({
-            "type":"object", "properties":{"pages":{"type":"array","items":{"type":"integer","minimum":1},"minItems":1,"maxItems":MAX_RENDER_PAGES,"uniqueItems":true}},
+            "type":"object", "properties":{"pages":{"type":"array","items":{"type":"integer","minimum":1},"minItems":1,"maxItems":limit,"uniqueItems":true}},
             "required":["pages"],"additionalProperties":false
         })
 }
@@ -960,29 +1010,36 @@ fn render_page_input() -> Value {
 pub(crate) const TOOLS: &[ToolDef] = &[
     ToolDef {
         name: "compile",
-        description: "Compile this draft's LaTeX main file with the app's compiler settings. Returns the status, diagnostics, the main file and root folder that were used and whether the user chose them, the configured engine, and actualEngine (the engine that ran, or null if none ran).",
+        description: "Compile the draft with app settings. Returns status, diagnostics, pdfAvailable and pageCount.",
         input: no_input,
         waits_on_app: false,
         run: run_build_tool,
     },
     ToolDef {
         name: "diagnostics",
-        description: "Read the diagnostics and actualEngine of this draft's latest compile.",
+        description: "Read the latest compile diagnostics and engine.",
         input: no_input,
         waits_on_app: false,
         run: run_build_tool,
     },
     ToolDef {
         name: "workspace_state",
-        description: "Read this draft's LaTeX main file and root folder (relative to projectPath; an empty folder is projectPath), whether the user chose them, the compiler settings, and the latest compile status.",
+        description: "Read the draft root, compiler settings and last compile status.",
         input: no_input,
         waits_on_app: false,
         run: run_build_tool,
     },
     ToolDef {
         name: "render_page",
-        description: "Render one to three pages of this draft's latest compiled PDF as PNG images. Compile first if the document changed.",
-        input: render_page_input,
+        description: "Render compiled draft pages as PNG images.",
+        input: || page_input(MAX_RENDER_PAGES),
+        waits_on_app: false,
+        run: run_build_tool,
+    },
+    ToolDef {
+        name: "read_page",
+        description: "Read selectable text from compiled draft pages in request order.",
+        input: || page_input(MAX_READ_PAGES),
         waits_on_app: false,
         run: run_build_tool,
     },
@@ -1094,6 +1151,8 @@ mod tests {
             ).await;
             assert!(!compile.success);
             assert_eq!(compile.payload["code"], code);
+            assert_eq!(compile.payload["pdfAvailable"], false);
+            assert_eq!(compile.payload.get("pageCount"), Some(&Value::Null));
             assert_eq!(compile.payload["rootFile"], file);
             assert_eq!(compile.payload["rootFolder"], context.root_folder);
             assert_eq!(compile.payload["chosenByUser"], json!({"rootFile": chosen, "rootFolder": true}));
@@ -1124,6 +1183,103 @@ mod tests {
         assert_eq!(render.payload["code"], "missing_pdf");
     }
 
+    // Exercise the real publication and MCP paths without requiring a local TeX installation.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn compile_distinguishes_errors_warnings_and_missing_output() -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new()?;
+        let window = test_window(dir.path());
+        let project = dir.path().join("project");
+        fs::create_dir(&project)?;
+        let project = project.to_string_lossy();
+        let compiler = dir.path().join("latexmk");
+        fs::write(dir.path().join("pdflatex"), "")?;
+        let mut context = VerificationContext {
+            root_id: "main.tex".into(), target_path: "main.tex".into(), root_folder: String::new(),
+            backend: crate::latex::CompilerBackend::Latexmk, engine: crate::latex::TexEngine::Latex,
+            auto_engine: false, installation: Some(dir.path().to_string_lossy().into_owned()),
+            main_file_chosen: false,
+        };
+        let cancelled = CancellationToken::new();
+        let mut saved = 0;
+        for (name, exit, log, pdf, clean) in [
+            ("warning", 0, "LaTeX Font Warning: test", true, true),
+            ("warning_exit", 12, "LaTeX Font Warning: test", true, false),
+            ("error", 0, "! Missing $ inserted.", true, false),
+            ("forced", 12, "! Misplaced alignment tab character &.", true, false),
+            ("silent", 12, "", true, false),
+            ("missing", 12, "", false, false),
+        ] {
+            context.target_path = format!("{name}.tex");
+            context.root_id = context.target_path.clone();
+            fs::write(Path::new(&*project).join(&context.target_path), "source")?;
+            let output = if pdf {
+                format!("echo PDF > {name}.pdf\necho 'Output written on {name}.pdf (2 pages).' >> {name}.log")
+            } else { String::new() };
+            fs::write(&compiler, format!("#!/bin/sh\necho '{log}' > {name}.log\n{output}\nexit {exit}\n"))?;
+            fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755))?;
+            let result = compile(&window, &project, "tab", &context, &project, &cancelled).await;
+            let status = if clean { "success" } else { "error" };
+            assert_eq!(result.success, clean, "{name}: {:?}", result.payload);
+            assert_eq!(result.payload["status"], status);
+            assert_eq!(result.payload["diagnostics"][0]["severity"], if clean { "warning" } else { "error" });
+            let diagnostics = diagnostics(&window, &project).await.payload;
+            let state = workspace_state(&window, &project, &project, Some(&context)).await.payload;
+            assert_eq!(diagnostics["compileStatus"], status);
+            assert_eq!(state["lastCompile"]["status"], status);
+            assert!(state["capabilities"].as_array().is_some_and(|c| c.contains(&json!("read_page"))));
+            for payload in [&result.payload, &diagnostics, &state["lastCompile"]] {
+                assert_eq!(payload["pdfAvailable"], pdf, "{name}: {payload}");
+                assert_eq!(payload.get("pageCount"), Some(&json!(pdf.then_some(2))));
+            }
+            if pdf {
+                assert_eq!(result.payload["pdfBytes"], 4);
+            }
+            saved += usize::from(clean);
+            assert_eq!(window.service.verification.compile_pdfs.lock().await.len(), saved);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires installed latexmk and pdfLaTeX"]
+    async fn compile_reports_partial_pdf_errors_and_warning_only_success() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::new()?;
+        let window = test_window(dir.path());
+        let project = dir.path().join("project");
+        fs::create_dir(&project)?;
+        let project = project.to_string_lossy();
+        for (name, body, clean) in [
+            ("broken", "Hello & world", false),
+            ("warning", r"\PackageWarning{example}{Harmless}Hello", true),
+        ] {
+            let file = format!("{name}.tex");
+            fs::write(Path::new(&*project).join(&file),
+                format!(r"\documentclass{{article}}\begin{{document}}{body}\newpage Second\end{{document}}"))?;
+            let context = VerificationContext {
+                root_id: file.clone(), target_path: file, root_folder: String::new(),
+                backend: crate::latex::CompilerBackend::Latexmk, engine: crate::latex::TexEngine::Latex,
+                auto_engine: false, installation: None, main_file_chosen: false,
+            };
+            let result = compile(&window, &project, "tab", &context, &project, &CancellationToken::new()).await;
+            assert_eq!(result.success, clean, "{:?}", result.payload);
+            assert_eq!(result.payload["pdfAvailable"], true);
+            assert_eq!(result.payload["pageCount"], 2);
+            assert_eq!(result.payload["status"], if clean { "success" } else { "error" });
+            assert_eq!(result.payload["diagnostics"][0]["severity"], if clean { "warning" } else { "error" });
+            assert!(crate::latex::latest_window_pdf(&window.service.latex, &window.id, &project).await.is_some());
+            assert_eq!(window.service.verification.compile_pdfs.lock().await.len(), usize::from(clean));
+            if !clean {
+                let preview = crate::latex::compile_latex(
+                    window.clone(), &window.service.latex, context.compile_inputs(&project), 1, None, None,
+                ).await;
+                assert!(preview.is_ok_and(|bytes| bytes.starts_with(b"%PDF-")));
+            }
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "requires installed latexmk, pdfLaTeX, XeLaTeX and LuaLaTeX"]
     async fn compile_reports_actual_engine_and_preserves_it_in_diagnostics() {
@@ -1147,6 +1303,8 @@ mod tests {
             let result = compile(&window, project, "tab", &context, project, &cancelled).await;
             assert_eq!(result.success, succeeds, "{name}: {:?}", result.payload);
             assert_eq!(result.payload["actualEngine"], json!(expected), "{name}");
+            assert_eq!(result.payload["pdfAvailable"], succeeds, "{name}");
+            assert_eq!(result.payload.get("pageCount"), Some(&json!(succeeds.then_some(1))), "{name}");
             assert_eq!(result.payload["engine"], if auto { "auto" } else { tex_engine_name(engine) });
             let saved = diagnostics(&window, project).await.payload;
             assert_eq!(saved["actualEngine"], json!(expected), "{name}");
@@ -1195,35 +1353,76 @@ mod tests {
     }
 
     #[test]
-    fn validates_bounded_one_based_render_page_requests() {
-        assert_eq!(
-            parse_render_page_arguments(&json!({ "pages": [1, 3] })).unwrap(),
-            vec![1, 3]
+    fn validates_unique_one_based_pages_and_tool_limits() {
+        for (tool, limit) in [("render_page", 3), ("read_page", 5)] {
+            let pages: Vec<u32> = (1..=limit).rev().collect();
+            assert_eq!(parse_page_arguments(tool, &json!({"pages":pages})), Ok(pages));
+            for (input, code) in [
+                (json!({}), "invalid_arguments"),
+                (json!({"pages":[]}), "invalid_arguments"),
+                (json!({"pages":[1],"file":"a.pdf"}), "invalid_arguments"),
+                (json!({"pages":[1,1]}), "duplicate_page"),
+                (json!({"pages":[0]}), "invalid_page"),
+                (json!({"pages":[-1]}), "invalid_page"),
+                (json!({"pages":[1.5]}), "invalid_page"),
+                (json!({"pages":[4294967296_u64]}), "invalid_page"),
+                (json!({"pages":(1..=limit+1).collect::<Vec<_>>()}), "too_many_pages"),
+            ] {
+                assert_eq!(parse_page_arguments(tool, &input).err().map(|e| e.code), Some(code));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn read_page_uses_the_existing_snapshot_reply_channel() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::new()?;
+        let window = test_window(dir.path());
+        let project = dir.path().to_string_lossy();
+        fs::write(dir.path().join("main.tex"), "source")?;
+        let context: VerificationContext = serde_json::from_value(json!({
+            "rootId":"main.tex", "targetPath":"main.tex", "backend":"tectonic", "engine":"xelatex"
+        }))?;
+        let cancelled = CancellationToken::new();
+        let input = json!({"pages":[2,1]});
+        let request = execute_tool(&window, &project, "tab", Some(&context), "read_page", &input, &cancelled);
+        let pages = json!([{"page":2,"text":"Second"},{"page":1,"text":"First"}]);
+        let reply = serde_json::from_value(json!({
+            "status":"success", "pageCount":2, "textPages":pages
+        }))?;
+        // Poll the request first so its waiter is registered before the reply.
+        let (result, resolved) = tokio::join!(
+            biased;
+            request,
+            resolve_verification_render_request(&window.service.verification, "verification-render-1".into(), reply)
         );
-        assert_eq!(
-            parse_render_page_arguments(&json!({ "pages": [] }))
-                .unwrap_err()
-                .code,
-            "invalid_arguments"
-        );
-        assert_eq!(
-            parse_render_page_arguments(&json!({ "pages": [1, 2, 3, 4] }))
-                .unwrap_err()
-                .code,
-            "too_many_pages"
-        );
-        assert_eq!(
-            parse_render_page_arguments(&json!({ "pages": [1, 1] }))
-                .unwrap_err()
-                .code,
-            "duplicate_page"
-        );
-        assert_eq!(
-            parse_render_page_arguments(&json!({ "pages": [0] }))
-                .unwrap_err()
-                .code,
-            "invalid_page"
-        );
+        resolved?;
+        assert!(result.success && result.images.is_empty());
+        assert_eq!(result.payload["pages"], pages);
+        assert!(window.service.verification.render_waiters.lock().await.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn read_page_checks_order_count_and_utf8_bytes() -> Result<(), serde_json::Error> {
+        let reply = |pages: Value| serde_json::from_value(json!({
+            "status":"success", "pageCount":3, "textPages":pages
+        }));
+        let text = "é".repeat(40_000);
+        let pages = json!([{"page":3,"text":text},{"page":1,"text":""}]);
+        let result = text_reply_to_result(&[3,1], reply(pages.clone())?);
+        assert!(result.is_ok_and(|r| r.success && r.images.is_empty()
+            && r.payload == json!({"status":"success","pageCount":3,"pages":pages})));
+        for invalid in [
+            Value::Null,
+            json!([{"page":3,"text":""}]),
+            json!([{"page":1,"text":""},{"page":3,"text":""}]),
+        ] {
+            assert_eq!(text_reply_to_result(&[3,1], reply(invalid)?).err().map(|e| e.code),
+                Some("invalid_render_response"));
+        }
+        let oversized = reply(json!([{"page":1,"text":text + "x"}]))?;
+        assert_eq!(text_reply_to_result(&[1], oversized).err().map(|e| e.code), Some("page_too_large"));
+        Ok(())
     }
 
     #[test]
@@ -1260,10 +1459,11 @@ mod tests {
                 code: None,
                 message: None,
                 page_count: Some(5),
+                text_pages: None,
                 pages: Some(vec![VerificationRenderedPage {
                     page: 2,
-                    width: 1_800,
-                    height: 2_546,
+                    width: 900,
+                    height: 1_273,
                     image_data_url: image_data_url.clone(),
                 }]),
             },

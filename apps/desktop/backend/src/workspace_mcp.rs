@@ -239,6 +239,7 @@ impl WorkspaceCapabilities {
                         | "diagnostics"
                         | "workspace_state"
                         | "render_page"
+                        | "read_page"
                         | "read_pdf"
                         | "view_pdf"
                         | "ask_user"
@@ -829,7 +830,7 @@ pub(crate) mod tests {
         let names = WorkspaceCapabilities::baseline(ProjectRole::Author).tool_names;
         assert_eq!(
             names,
-            ["compile", "diagnostics", "workspace_state", "render_page", "read_pdf", "view_pdf", "ask_user", "list_comments", "edit_comment", "resolve_comment", "delete_comment", "create_comment"]
+            ["compile", "diagnostics", "workspace_state", "render_page", "read_page", "read_pdf", "view_pdf", "ask_user", "list_comments", "edit_comment", "resolve_comment", "delete_comment", "create_comment"]
         );
         let catalog = serde_json::to_string(&tool_catalog()).unwrap();
         // Sent with every turn. Rules for using a tool go in the session text
@@ -885,9 +886,12 @@ pub(crate) mod tests {
             let reply = rpc(&connection, "tools/call", json!({"name":name})).await;
             assert_eq!(reply["result"]["isError"], false);
         }
-        let denied = rpc(&connection, "tools/call", json!({"name":"compile"})).await;
-        assert_eq!(denied["result"]["isError"], true);
-        assert!(denied["result"]["content"][0]["text"].as_str().unwrap().contains("unknown_tool"));
+        for name in ["compile", "read_page"] {
+            let denied = rpc(&connection, "tools/call", json!({"name":name})).await;
+            assert_eq!(denied["result"]["isError"], true);
+            assert!(denied["result"]["content"][0]["text"]
+                .as_str().is_some_and(|text| text.contains("unknown_tool")));
+        }
     }
 
     #[tokio::test]
@@ -1202,7 +1206,7 @@ pub(crate) mod tests {
         );
         let listed = rpc(&connection, "tools/list", json!({})).await;
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 13);
         let status_tool = tools.iter().find(|tool| tool["name"] == "resolve_comment").unwrap();
         assert_eq!(status_tool["inputSchema"]["properties"]["resolved"]["type"], "boolean");
         assert_eq!(status_tool["inputSchema"]["properties"]["resolved"]["default"], true);
@@ -1216,6 +1220,7 @@ pub(crate) mod tests {
                 "diagnostics",
                 "workspace_state",
                 "render_page",
+                "read_page",
                 "read_pdf",
                 "view_pdf",
                 "ask_user",
@@ -1229,6 +1234,10 @@ pub(crate) mod tests {
         assert_eq!(
             tools[3]["inputSchema"]["properties"]["pages"]["maxItems"],
             MAX_RENDER_PAGES
+        );
+        assert_eq!(
+            tools[4]["inputSchema"]["properties"]["pages"]["maxItems"],
+            crate::verification::MAX_READ_PAGES
         );
         let ask_user = tools
             .iter()
@@ -1360,8 +1369,8 @@ pub(crate) mod tests {
         let second = connection
             .begin_turn("/draft-b".into(), Some(context.clone()))
             .unwrap();
-        for tool in ["workspace_state", "diagnostics", "compile", "render_page"] {
-            let arguments = if tool == "render_page" {
+        for tool in ["workspace_state", "diagnostics", "compile", "render_page", "read_page"] {
+            let arguments = if matches!(tool, "render_page" | "read_page") {
                 json!({"pages":[1]})
             } else {
                 json!({})
@@ -1509,7 +1518,7 @@ pub(crate) mod tests {
             .flatten()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(off_names.len(), 12);
+        assert_eq!(off_names.len(), 13);
         assert!(!off_names.contains(&"zotero_search"));
         let denied = rpc_json(&connection, "tools/call", json!({"name": "zotero_search"})).await?;
         assert_eq!(denied["result"]["isError"], true);
@@ -1525,7 +1534,7 @@ pub(crate) mod tests {
             .flatten()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(on_names.len(), 15);
+        assert_eq!(on_names.len(), 16);
         for name in ["zotero_browse", "zotero_search", "zotero_get_item"] {
             assert!(on_names.contains(&name), "missing {name}");
             let reply = rpc_json(&connection, "tools/call", json!({"name": name})).await?;

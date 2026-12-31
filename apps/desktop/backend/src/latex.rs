@@ -72,7 +72,50 @@ pub struct CompiledLatex {
     pub actual_engine: Option<&'static str>,
     pub pdf: PublishedPdf,
     pub pdf_size: u64,
+    pub page_count: Option<u32>,
+    pub compile_error: Option<String>,
     pub diagnostics: Vec<CompileDiagnostic>,
+}
+
+fn log_page_count(log: &str) -> Option<u32> {
+    // TeX wraps long file names and even the page count across log lines.
+    let (_, output) = log.rsplit_once("Output written on ")?;
+    let summary: String = output.lines().take(5).collect();
+    summary.rsplit('(').find_map(|suffix| {
+        let (count, _) = suffix.split_once(" page")?;
+        count.trim().parse().ok().filter(|n| *n > 0)
+    })
+}
+
+// Best effort for missing logs. Only trust an uncompressed root Pages
+// dictionary, never an outline count or a subtree's count.
+fn pdf_page_count(path: &Path, size: u64) -> Option<u32> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = size.min(1024 * 1024);
+    file.seek(SeekFrom::Start(size - length)).ok()?;
+    let mut tail = vec![0; length as usize];
+    file.read_exact(&mut tail).ok()?;
+    let text = String::from_utf8_lossy(&tail);
+    text.split("<<").skip(1).find_map(|object| {
+        let (dict, _) = object.split_once(">>")?;
+        let (_, kind) = dict.split_once("/Type")?;
+        if !kind.trim_start().starts_with("/Pages") || dict.contains("/Parent") {
+            return None;
+        }
+        let (_, count) = dict.split_once("/Count")?;
+        let digits: String = count.trim_start().chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok().filter(|n| *n > 0)
+    })
+}
+
+fn compile_error(result: Result<(), String>, diagnostics: &[CompileDiagnostic]) -> Option<String> {
+    if let Some(error) = diagnostics.iter().find(|item| item.severity == "error") {
+        return Some(error.message.clone());
+    }
+    result.err().map(|message| {
+        if message.trim().is_empty() { "Compilation failed".into() } else { message }
+    })
 }
 
 /// Keep the publication alive even if a newer build replaces it during a read.
@@ -1351,7 +1394,7 @@ pub(crate) async fn compile_latex_published(
     }
 
     let actual_engine;
-    let compile_result = if matches!(backend, CompilerBackend::Latexmk) {
+    let mut compile_result = if matches!(backend, CompilerBackend::Latexmk) {
         let work_dir_clone = work_dir.clone();
         let main_file_clone = main_file.clone();
         let cancelled = operation.token.clone();
@@ -1472,6 +1515,7 @@ pub(crate) async fn compile_latex_published(
                 retry_result.is_ok(),
                 pdf_path_clone.exists()
             );
+            compile_result = retry_result;
         }
     }
 
@@ -1481,7 +1525,7 @@ pub(crate) async fn compile_latex_published(
         let snapshot_work_dir = work_dir.clone();
         let snapshot_name = main_file_name.clone();
         let snapshot_cache = storage.cache_dir.clone();
-        let (pdf, pdf_size) = tokio::task::spawn_blocking(move || {
+        let (pdf, pdf_size, page_count, log_content) = tokio::task::spawn_blocking(move || {
             let output = tempfile::Builder::new().prefix("latex-published-").tempdir_in(snapshot_cache)?;
             let mut budget = u64::MAX;
             for extension in ["pdf", "synctex", "synctex.gz"] {
@@ -1499,7 +1543,9 @@ pub(crate) async fn compile_latex_published(
             if let Some(destination) = snapshot_path {
                 pdf.snapshot(Path::new(&destination))?;
             }
-            Ok::<_, std::io::Error>((pdf, size))
+            let log_content = std::fs::read_to_string(&log_path).unwrap_or_default();
+            let page_count = log_page_count(&log_content).or_else(|| pdf_page_count(&pdf.pdf_path, size));
+            Ok::<_, std::io::Error>((pdf, size, page_count, log_content))
         })
             .await
             .map_err(|e| failure(format!("PDF publication task panicked: {e}")))?
@@ -1511,7 +1557,6 @@ pub(crate) async fn compile_latex_published(
             backend_label,
             pdf_size / 1024
         );
-        let log_content = std::fs::read_to_string(&log_path).unwrap_or_default();
         let mut diagnostics = extract_compile_diagnostics(&log_content);
         for diagnostic in &mut diagnostics {
             if let Some(file) = &mut diagnostic.file {
@@ -1531,6 +1576,8 @@ pub(crate) async fn compile_latex_published(
             actual_engine,
             pdf,
             pdf_size,
+            page_count,
+            compile_error: compile_error(compile_result, &diagnostics),
             diagnostics,
         })
     } else {
@@ -1801,6 +1848,33 @@ pub async fn cleanup_all_builds(state: &LatexCompilerState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_counts_use_the_last_tex_summary_or_root_pdf_tree() -> std::io::Result<()> {
+        assert_eq!(log_page_count("Output written on main.pdf (1 page, 99 bytes)."), Some(1));
+        assert_eq!(log_page_count("Output written on a.pdf (2 pages).\nOutput written on main.xdv (1\n3 pages, 99 bytes)."), Some(13));
+        assert_eq!(log_page_count("Output written on my paper.pdf (2 pages)."), Some(2));
+        assert_eq!(log_page_count("No pages of output."), None);
+        assert_eq!(log_page_count("Output written on main.pdf (0 pages)."), None);
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("draft.pdf");
+        let other = b"<</Type/Outlines/Count 50>><</Type/Pages/Parent 2 0 R/Count 4>>";
+        std::fs::write(&path, other)?;
+        assert_eq!(pdf_page_count(&path, path.metadata()?.len()), None);
+        std::fs::write(&path, [other.as_slice(), b"<< /Count 12/Kids[1 0 R] /Type /Pages >>"].concat())?;
+        assert_eq!(pdf_page_count(&path, path.metadata()?.len()), Some(12));
+        Ok(())
+    }
+
+    #[test]
+    fn compile_failure_depends_on_exit_and_error_severity() {
+        let warnings = extract_compile_diagnostics("LaTeX Font Warning: unavailable\nOverfull \\hbox (1.0pt too wide)");
+        assert!(!warnings.is_empty());
+        assert_eq!(compile_error(Ok(()), &warnings), None);
+        assert_eq!(compile_error(Err("exit 12".into()), &warnings).as_deref(), Some("exit 12"));
+        let errors = extract_compile_diagnostics("! Missing $ inserted.");
+        assert!(compile_error(Ok(()), &errors).is_some());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

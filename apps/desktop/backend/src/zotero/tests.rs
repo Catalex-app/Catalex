@@ -2043,7 +2043,8 @@ async fn workspace_mcp_zotero_tools_execute_scope_details_and_dynamic_toggle() -
         .flatten()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(off_names.len(), 12);
+    assert_eq!(off_names.len(), crate::workspace_mcp::baseline_tools().count());
+    assert!(off_names.contains(&"read_page"));
     assert!(!off_names.contains(&"zotero_search"));
     let denied = crate::workspace_mcp::tests::rpc_json(
         &mcp,
@@ -2105,7 +2106,7 @@ async fn workspace_mcp_zotero_tools_execute_scope_details_and_dynamic_toggle() -
         .flatten()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(on_names.len(), 15);
+    assert_eq!(on_names.len(), off_names.len() + 3);
     for tool_name in ["zotero_browse", "zotero_search", "zotero_get_item"] {
         assert!(on_names.contains(&tool_name), "missing {tool_name}");
     }
@@ -2338,7 +2339,7 @@ async fn workspace_mcp_zotero_tools_execute_scope_details_and_dynamic_toggle() -
         listed_off_again["result"]["tools"]
             .as_array()
             .map(|a| a.len()),
-        Some(12)
+        Some(off_names.len())
     );
     let blocked_again = crate::workspace_mcp::tests::rpc_json(
         &mcp,

@@ -276,6 +276,7 @@ async fn view(call: crate::workspace_mcp::ToolCall) -> Result<VerificationToolRe
             message: None,
             page_count: reply.page_count.map(|count| count as u32),
             pages: reply.rendered_pages,
+            text_pages: None,
         },
     )
     .map_err(|error| format!("{}: {}", error.code, error.message))?;

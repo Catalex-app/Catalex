@@ -147,11 +147,12 @@ export function PdfPreviewHarness() {
           const result = args?.result as
             | {
                 status: "success";
-                pages: Array<{ imageDataUrl: string }>;
+                pages: Array<{ width: number; imageDataUrl: string }>;
               }
             | { status: "error" }
             | undefined;
-          if (result?.status === "success" && result.pages[0]) {
+          // The width comes from the PNG header, independent of the display scale.
+          if (result?.status === "success" && result.pages[0]?.width === 900) {
             setRenderedPageDataUrl(result.pages[0].imageDataUrl);
             setRenderPhase("succeeded");
           } else {

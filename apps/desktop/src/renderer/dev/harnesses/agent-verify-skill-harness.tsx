@@ -42,7 +42,7 @@ const SCENARIOS: Record<ScenarioId, Scenario> = {
     steps: [
       {
         label: "Edit source",
-        detail: "Applied a targeted change to sections/results.tex.",
+        detail: "Adjusted the results table in sections/results.tex.",
         status: "info",
       },
       {
@@ -52,7 +52,7 @@ const SCENARIOS: Record<ScenarioId, Scenario> = {
         tool: "mcp__catalex__compile",
       },
       {
-        label: "Render representative pages",
+        label: "Check the table layout",
         detail: "Rendered pages 1 and 3 from the current compiled PDF.",
         status: "success",
         tool: "mcp__catalex__render_page",
@@ -180,7 +180,7 @@ const BUILT_IN_SKILL: SlashCommand = {
   namespace: null,
   file_path: "catalex://built-in-skills/catalex-verify-latex/SKILL.md",
   content: "# Verify LaTeX in Catalex",
-  description: "Compile, repair, and visually inspect LaTeX changes.",
+  description: "Compile, repair, and check text or layout as needed.",
   allowed_tools: [],
   has_bash_commands: false,
   has_file_references: false,

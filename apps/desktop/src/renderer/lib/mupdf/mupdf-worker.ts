@@ -310,8 +310,9 @@ methods.renderThumbnail = (
   try {
     const bounds = page.getBounds();
     const pageWidth = bounds[2] - bounds[0];
-    const retinaScale = 2;
-    const scale = (targetWidth * retinaScale) / pageWidth;
+    if (!Number.isFinite(pageWidth) || pageWidth <= 0)
+      throw new Error("Invalid PDF page width");
+    const scale = targetWidth / pageWidth;
     const matrix = mupdf.Matrix.scale(scale, scale);
     const pixmap = page.toPixmap(
       matrix,

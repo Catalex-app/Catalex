@@ -3273,7 +3273,10 @@ done
             "Retry exhausted",
             "Visual problem",
             "mcp__catalex__compile",
+            "mcp__catalex__read_page",
             "mcp__catalex__render_page",
+            "pdfAvailable",
+            "pageCount",
             "Never manipulate CodeMirror",
             "Never claim a successful compile",
         ] {
@@ -3324,8 +3327,8 @@ done
         assert_eq!(config["catalex"]["url"], settings.url);
         assert_eq!(config["catalex"]["http_headers"]["Authorization"], "Bearer scope");
         assert_eq!(config["catalex"]["required"], true);
-        assert_eq!(config["catalex"]["tools"].as_object().unwrap().len(), 12);
-        for tool in ["compile", "diagnostics", "render_page", "read_pdf", "view_pdf", "workspace_state", "create_comment", "list_comments", "edit_comment", "resolve_comment", "delete_comment", "ask_user"] {
+        assert_eq!(config["catalex"]["tools"].as_object().map(|tools| tools.len()), Some(13));
+        for tool in ["compile", "diagnostics", "render_page", "read_page", "read_pdf", "view_pdf", "workspace_state", "create_comment", "list_comments", "edit_comment", "resolve_comment", "delete_comment", "ask_user"] {
             assert_eq!(config["catalex"]["tools"][tool]["approval_mode"], "approve");
         }
         assert!(config["catalex"].get("default_tools_approval_mode").is_none());

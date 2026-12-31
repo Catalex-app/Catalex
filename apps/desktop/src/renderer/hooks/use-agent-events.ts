@@ -3,6 +3,7 @@ import { useSettingsStore } from "@/stores/settings-store";
 import { useAntigravitySetupStore } from "@/stores/antigravity-setup-store";
 import {
   MAX_PDF_IMAGE_DATA_URL_BYTES,
+  extractAgentPdfPageText,
   readAgentPdf,
   renderAgentPdfPage,
   type AgentPdfRequest,
@@ -97,7 +98,7 @@ interface VerificationRenderPagePayload {
   project_path: string;
   root_id: string;
   pages: number[];
-  target_width: number;
+  target_width: number | null;
 }
 
 interface VerificationRenderedPageReply {
@@ -114,11 +115,17 @@ type VerificationRenderPageReply =
       pages: VerificationRenderedPageReply[];
     }
   | {
+      status: "success";
+      pageCount: number;
+      textPages: { page: number; text: string }[];
+    }
+  | {
       status: "error";
       code:
         | "missing_pdf"
         | "invalid_page"
         | "render_failed"
+        | "page_too_large"
         | "image_too_large";
       message: string;
       pageCount?: number;
@@ -386,8 +393,8 @@ export function useAgentEvents() {
         !payload.request_id ||
         !Array.isArray(payload.pages) ||
         payload.pages.length === 0 ||
-        !Number.isInteger(payload.target_width) ||
-        payload.target_width < 1
+        (payload.target_width != null &&
+          (!Number.isInteger(payload.target_width) || payload.target_width < 1))
       ) {
         if (payload.request_id) {
           await sendVerificationRenderReply(payload.request_id, {
@@ -441,6 +448,21 @@ export function useAgentEvents() {
           return;
         }
 
+        if (payload.target_width == null) {
+          const textPages = [];
+          for (const page of payload.pages) {
+            if (cancelled) return;
+            const { text } = await extractAgentPdfPageText(client, docId, page);
+            textPages.push({ page, text });
+          }
+          await sendVerificationRenderReply(payload.request_id, {
+            status: "success",
+            pageCount,
+            textPages,
+          });
+          return;
+        }
+
         const renderedPages: VerificationRenderedPageReply[] = [];
         for (const page of payload.pages) {
           if (cancelled) return;
@@ -470,7 +492,11 @@ export function useAgentEvents() {
       } catch (error) {
         await sendVerificationRenderReply(payload.request_id, {
           status: "error",
-          code: "render_failed",
+          code:
+            error instanceof Error &&
+            error.message.startsWith("page_too_large:")
+              ? "page_too_large"
+              : "render_failed",
           message: boundedRenderError(error),
         });
       } finally {

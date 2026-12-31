@@ -727,6 +727,7 @@ mod tests {
         assert_eq!(skill.full_command, "/catalex-verify-latex");
         assert!(skill.file_path.starts_with("catalex://built-in-skills/"));
         assert!(skill.content.contains("mcp__catalex__compile"));
+        assert!(skill.content.contains("mcp__catalex__read_page"));
         assert!(skill.content.contains("mcp__catalex__render_page"));
     }
 

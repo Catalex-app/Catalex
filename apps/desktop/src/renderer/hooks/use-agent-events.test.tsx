@@ -65,6 +65,7 @@ const mocks = vi.hoisted(() => {
     openDocument: vi.fn(),
     countPages: vi.fn(),
     closeDocument: vi.fn(),
+    getPageText: vi.fn(),
     renderThumbnail: vi.fn(),
   };
 });
@@ -241,11 +242,13 @@ describe("useAgentEvents provider updates", () => {
     mocks.getMupdfClient.mockReset().mockReturnValue({
       openDocument: mocks.openDocument,
       countPages: mocks.countPages,
+      getPageText: mocks.getPageText,
       renderThumbnail: mocks.renderThumbnail,
       closeDocument: mocks.closeDocument,
     });
+    mocks.getPageText.mockReset();
     mocks.renderThumbnail.mockReset();
-    mocks.renderThumbnail.mockResolvedValue(pngBuffer(1800, 2329));
+    mocks.renderThumbnail.mockResolvedValue(pngBuffer(900, 1165));
     vi.mocked(readTexFileContent).mockReset();
     vi.mocked(readTexFileContent).mockResolvedValue("");
     useAgentReviewQueueStore.setState({ entries: [] });
@@ -1872,10 +1875,73 @@ describe("useAgentEvents provider updates", () => {
     expect(mocks.documentState.isCompiling).toBe(false);
   });
 
+  it.each([
+    false,
+    true,
+  ])("reads compiled text without rendering and releases the snapshot (oversized=%s)", async (oversized) => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "get_compiled_pdf_snapshot") return verifiedPdf;
+    });
+    const text = "é".repeat(40_000) + (oversized ? "x" : "");
+    mocks.getPageText
+      .mockResolvedValueOnce({ blocks: [{ lines: [{ text }] }] })
+      .mockResolvedValueOnce({ blocks: [] });
+    await act(async () => {
+      root?.render(<Harness />);
+    });
+    const inspect = await waitForEventHandler(
+      "catalex-verification-render-page",
+    );
+    await act(async () => {
+      inspect({
+        payload: {
+          request_id: "read-1",
+          tab_id: "tab-default",
+          project_path: "/background-project",
+          root_id: "main",
+          pages: [2, 1],
+          target_width: null,
+        },
+      });
+      await settleAsyncWork();
+    });
+    expect(mocks.getPageText.mock.calls).toEqual(
+      oversized
+        ? [[7, 1]]
+        : [
+            [7, 1],
+            [7, 0],
+          ],
+    );
+    expect(mocks.renderThumbnail).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("resolve_verification_render_request", {
+      requestId: "read-1",
+      result: oversized
+        ? {
+            status: "error",
+            code: "page_too_large",
+            message: expect.any(String),
+          }
+        : {
+            status: "success",
+            pageCount: 2,
+            textPages: [
+              { page: 2, text },
+              { page: 1, text: "" },
+            ],
+          },
+    });
+    expect(mocks.closeDocument).toHaveBeenCalledExactlyOnceWith(7);
+    expect(invoke).toHaveBeenCalledWith("desktop:pdf:release", {
+      id: verifiedPdf.id,
+    });
+    expect(mocks.documentState.setPdfData).not.toHaveBeenCalled();
+  });
+
   it("renders requested compiled PDF pages on a private MuPDF document", async () => {
     mocks.renderThumbnail
-      .mockResolvedValueOnce(pngBuffer(1800, 2329))
-      .mockResolvedValueOnce(pngBuffer(1800, 2400));
+      .mockResolvedValueOnce(pngBuffer(900, 1165))
+      .mockResolvedValueOnce(pngBuffer(900, 1200));
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "get_compiled_pdf_snapshot") return verifiedPdf;
       return undefined;
@@ -1922,14 +1988,14 @@ describe("useAgentEvents provider updates", () => {
         pages: [
           {
             page: 1,
-            width: 1800,
-            height: 2329,
+            width: 900,
+            height: 1165,
             imageDataUrl: expect.stringMatching(/^data:image\/png;base64,/),
           },
           {
             page: 2,
-            width: 1800,
-            height: 2400,
+            width: 900,
+            height: 1200,
             imageDataUrl: expect.stringMatching(/^data:image\/png;base64,/),
           },
         ],
@@ -1963,7 +2029,7 @@ describe("useAgentEvents provider updates", () => {
       mocks.renderThumbnail
         .mockImplementationOnce(async () => {
           mocks.getMupdfClient.mockReturnValue(replacement);
-          return pngBuffer(1800, 2329);
+          return pngBuffer(900, 1165);
         })
         .mockRejectedValueOnce(failure);
     }

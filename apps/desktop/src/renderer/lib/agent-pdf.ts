@@ -59,6 +59,22 @@ function pngDataUrl(pngBytes: Uint8Array): string {
   return `data:image/png;base64,${btoa(chunks.join(""))}`;
 }
 
+export async function extractAgentPdfPageText(
+  client: ReturnType<typeof getMupdfClient>,
+  docId: number,
+  page: number,
+) {
+  const data = await client.getPageText(docId, page - 1);
+  const text = data.blocks
+    .map((block) => block.lines.map((line) => line.text).join("\n"))
+    .join("\n\n");
+  if (new TextEncoder().encode(text).length > 80_000)
+    throw new Error(
+      "page_too_large: extracted page text exceeds the tool limit",
+    );
+  return { data, text };
+}
+
 export async function renderAgentPdfPage(
   client: ReturnType<typeof getMupdfClient>,
   document: number,
@@ -109,14 +125,11 @@ export async function readAgentPdf(request: AgentPdfRequest) {
         renderedPages.push(rendered);
         continue;
       }
-      const data = await client.getPageText(document, page - 1);
-      const text = data.blocks
-        .map((block) => block.lines.map((line) => line.text).join("\n"))
-        .join("\n\n");
-      if (new TextEncoder().encode(text).length > 80_000)
-        throw new Error(
-          "page_too_large: extracted page text exceeds the tool limit",
-        );
+      const { data, text } = await extractAgentPdfPageText(
+        client,
+        document,
+        page,
+      );
       const result: { page: number; text: string; passageFound?: boolean } = {
         page,
         text,

@@ -1,11 +1,11 @@
 ---
 name: catalex-verify-latex
-description: Verify and repair LaTeX source changes by compiling the resolved document root, fixing actionable diagnostics with bounded retries, and rendering representative PDF pages for visual inspection. Use for tasks that create, edit, diagnose, or claim completion of .tex, .bib, .sty, or related document-source changes. Do not use for read-only questions that make no source changes.
+description: Verify LaTeX changes with the app's compiler, repair actionable errors, and check text or layout as needed. Use for changes to .tex, .bib, .sty, or related sources unless the user declines verification.
 ---
 
 # Verify LaTeX
 
-Use the app-provided MCP tools to close the edit → compile → diagnose → repair → render → inspect loop. The app manages the connection; do not install a separate server.
+Skip compilation or PDF checks when the user explicitly asks to skip them. For read-only questions, compile only if requested. Use the app's MCP tools with the current draft and its compiler settings. No separate server or shell build is needed.
 
 ## Preserve the source of truth
 
@@ -13,37 +13,18 @@ Use the app-provided MCP tools to close the edit → compile → diagnose → re
 - Never manipulate CodeMirror, the DOM, editor selection, cursor position, panes, or other UI state to change document content.
 - Preserve the existing preamble, packages, bibliography setup, and document structure unless the task requires a targeted change.
 
-## Run the verification loop
+## Compile and repair
 
-Use at most three compile attempts total: the initial compile plus no more than two repair-and-recompile cycles. Announce each attempt as `LaTeX verification attempt N/3` so progress and retries remain observable.
+Use at most three compile attempts total. Announce each as `LaTeX verification attempt N/3`. Call `mcp__catalex__compile` for the resolved draft root.
 
-1. Read the relevant sources and make the smallest coherent edit.
-2. Call `mcp__catalex__compile`. It compiles the current agent draft's resolved root using the app's compiler settings.
-3. If compilation fails:
-   - Read every returned diagnostic before editing.
-   - Repair only actionable source problems supported by the diagnostics.
-   - Recompile if an attempt remains.
-   - Stop immediately for missing toolchains, inaccessible files, or diagnostics that do not support a safe repair.
-4. If the third compile attempt fails, stop editing. Report retry exhaustion and the remaining diagnostics.
-5. After compilation succeeds, call `mcp__catalex__render_page` for one to three representative pages. Prefer pages affected by the edit; otherwise inspect the first page and any page likely to expose the changed structure.
-6. Inspect the returned images for clipping, overflow, overlap, missing content, broken references, placeholder citations, unexpected blank space, and visibly inconsistent typography.
-7. If inspection finds an actionable source problem, repair it only when the three-attempt compile budget still permits another compile. Recompile, render the affected page again, and inspect the new image.
+- **Successful first compile or retry.** With `"status": "success"`, leave harmless warnings alone. Check `pageCount` for page limits. If the task needs no further checks, finish here.
+- **Actionable compile failure.** With `"status": "error"`, even `"pdfAvailable": true` means the PDF may be partial. Read the diagnostics, fix supported source errors and recompile within budget. Stop for missing tools, inaccessible files or uncertain repairs.
+- **Retry exhausted.** After a failed third attempt, stop editing and report unresolved errors. Never verify against a stale or partial PDF.
 
-## Follow the bounded paths
+## Inspect only what matters
 
-- Successful first compile: compile → render representative pages → inspect → report verified.
-- Actionable compile failure: compile → diagnose → repair → recompile, then render and inspect after success.
-- Retry exhausted: stop after attempt 3/3, do not render a stale PDF, and report unresolved diagnostics.
-- Visual problem: report what the rendered image shows; repair, recompile, and re-render only within the same three-attempt budget.
-- Render failure: report that compilation succeeded but visual verification could not be completed.
+- For text, pagination or page breaks, use `mcp__catalex__read_page` with one to five unique one-based pages. It returns selectable text without OCR.
+- Use `mcp__catalex__render_page` only when visual layout could be affected. Inspect one to three affected pages for problems such as overflow, clipping, overlapping figures or misaligned tables.
+- **Visual problem.** Repair only actionable issues when another compile remains. Recompile and repeat the affected check. If inspection fails, report what remains unchecked.
 
-## Report completion honestly
-
-State all of the following in the final response:
-
-- the compile result and number of attempts;
-- the pages rendered and inspected, or why rendering was not completed;
-- any remaining compiler or visual problems;
-- whether verification is complete, partial, or failed.
-
-Never claim a successful compile, rendered inspection, or full verification unless the corresponding tool call completed successfully in the current turn.
+Report the compile result and attempts, any pages read or visually inspected, remaining problems and any skipped checks. Never claim a successful compile or inspection unless the corresponding tool succeeded this turn.

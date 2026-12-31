@@ -43,7 +43,7 @@ impl Provider {
 const DRAFT_RULES: &str = "Drafts: your edits go to a draft of the project in the current working directory. The user reviews the draft in the app and accepts or rejects each change. Do not write to the original project, and never assume a change was accepted. A later turn may get a new draft folder: paths to earlier drafts in this conversation are out of date, so always work in the current working directory.";
 
 fn tool_rules(provider: Provider) -> String {
-    format!("Tools: {PRODUCT_NAME}'s MCP tools compile the draft, render pages, read standalone PDFs, manage comments, and ask the user a question. Ask through ask_user{}. read_pdf and view_pdf take standalone PDFs, not the compiled paper (use render_page); scanned pages have no text, as there is no OCR.", provider.own_question_tool())
+    format!("Tools: Use {PRODUCT_NAME}'s MCP tools for compilation, PDFs and comments. Ask through ask_user{}. Use read_pdf and view_pdf for standalone PDFs only. No OCR.", provider.own_question_tool())
 }
 
 /// Rules for the comment tools. They apply in every turn, so they live in the
@@ -94,7 +94,7 @@ pub(crate) fn author_prompt(provider: Provider) -> &'static str {
             DRAFT_RULES.into(),
             format!("Editing: for a task with several steps, {}. Read a file before changing it. Make small, targeted edits and never rewrite a whole file. Keep the existing preamble, packages, and structure unless the task needs them changed. Use proper sectioning, citations, cross-references, and BibTeX.", provider.plan()),
             tool_rules(provider),
-            format!("LaTeX: after changing LaTeX sources, follow {}: compile before finishing, and render pages when the layout matters.", provider.skill("catalex-verify-latex")),
+            format!("LaTeX: After changing LaTeX sources, follow {}. Skip compilation or PDF checks when the user asks. Otherwise compile, fix TeX errors on status=error even if pdfAvailable=true, and leave harmless warnings on success. Check pageCount for length and read_page for text and page breaks. Use render_page only for visual concerns like overflow, tables, figures or clipping.", provider.skill("catalex-verify-latex")),
             format!("Reviews: for a document review or critique, follow {}. Do not rewrite sources during review-only work.", provider.skill("review-document")),
             format!("Comments: {}", comment_rules()),
             format!("The app: for how {PRODUCT_NAME} works, where a setting is, or a problem that may come from an app setting, read {}. The user's app settings are not yours to change: say which setting it is and where the user changes it.", provider.skill("catalex-guide")),
@@ -159,10 +159,10 @@ mod tests {
         // Digests of the reviewed text with the two branding substitutions normalized.
         // Update them only for a deliberate change to the Author's session text.
         for (provider, digest) in [
-            (Provider::Claude, "bc4b39fa4200faaebe5143ed224b3d4c3d2aa502"),
-            (Provider::Codex, "614c0999ce94631e22bed492c88b7a446fc07560"),
-            (Provider::Pi, "6960e552e7bb7f06f0435ebce1df1627659d0865"),
-            (Provider::Antigravity, "0781f8f8101debcb7e71e0bd75b329f8091e185c"),
+            (Provider::Claude, "714f4c897f852615b2f5b0bec3b775fd280e1752"),
+            (Provider::Codex, "b5feacc0bd1e23f90671f1f8eee8d47cb1fdf3d9"),
+            (Provider::Pi, "aed1d4b4d89c204e495a64ff1414cc5f2f292bf3"),
+            (Provider::Antigravity, "c461235e9f97fcfc3ed10ca1f2b36984877a86fc"),
         ] {
             let prompt = super::system_prompt(provider, ProjectRole::Author)
                 .replace(PRODUCT_NAME, "{product}")
@@ -202,7 +202,7 @@ mod tests {
     fn every_provider_gets_the_same_rules_in_its_own_terms() {
         let texts = [Provider::Claude, Provider::Codex, Provider::Pi, Provider::Antigravity].map(system_prompt);
         for text in texts {
-            for needed in [PRODUCT_NAME, "draft", "earlier drafts", "ask_user", "list_comments", "when \"accepted\"", "catalex-guide", "catalex-verify-latex", "review-document"] {
+            for needed in [PRODUCT_NAME, "draft", "earlier drafts", "read_page", "render_page", "pdfAvailable=true", "ask_user", "list_comments", "when \"accepted\"", "catalex-guide", "catalex-verify-latex", "review-document"] {
                 assert!(text.contains(needed), "{needed}");
             }
             // A session start is paid for by every conversation.

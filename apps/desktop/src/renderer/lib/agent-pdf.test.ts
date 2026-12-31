@@ -169,8 +169,8 @@ it("renders the requested pages in order without extracting text", async () => {
   const png = new Uint8Array(24);
   png.set([137, 80, 78, 71, 13, 10, 26, 10]);
   const header = new DataView(png.buffer);
-  header.setUint32(16, 1800);
-  header.setUint32(20, 2400);
+  header.setUint32(16, 900);
+  header.setUint32(20, 1200);
   const renderThumbnail = vi.fn().mockResolvedValue(png.buffer);
   const getPageText = vi.fn();
   const closeDocument = vi.fn().mockResolvedValue(undefined);
@@ -191,8 +191,8 @@ it("renders the requested pages in order without extracting text", async () => {
     pageCount: 3,
     renderedPages: [3, 1].map((page) => ({
       page,
-      width: 1800,
-      height: 2400,
+      width: 900,
+      height: 1200,
       imageDataUrl: expect.stringMatching(/^data:image\/png;base64,/),
     })),
   });
