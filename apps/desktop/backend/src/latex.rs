@@ -77,6 +77,13 @@ pub struct CompiledLatex {
     pub diagnostics: Vec<CompileDiagnostic>,
 }
 
+// An 8-bit TeX glyph should not hide the rest of a log or an engine hint.
+fn read_lossy_text(path: &Path) -> String {
+    std::fs::read(path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
+}
+
 fn log_page_count(log: &str) -> Option<u32> {
     // TeX wraps long file names and even the page count across log lines.
     let (_, output) = log.rsplit_once("Output written on ")?;
@@ -114,7 +121,7 @@ fn compile_error(result: Result<(), String>, diagnostics: &[CompileDiagnostic]) 
         return Some(error.message.clone());
     }
     result.err().map(|message| {
-        if message.trim().is_empty() { "Compilation failed".into() } else { message }
+        if message.trim().is_empty() { "Compilation failed".into() } else { extract_error_lines(&message) }
     })
 }
 
@@ -208,8 +215,11 @@ fn extract_error_lines(log: &str) -> String {
         return "No pages of output. Add visible content to the document body.".to_string();
     }
 
-    // Fallback: return tail of log
-    let start = log.len().saturating_sub(500);
+    // Keep at most 500 bytes, skipping any partial character at the start.
+    let mut start = log.len().saturating_sub(500);
+    while !log.is_char_boundary(start) {
+        start += 1;
+    }
     log[start..].to_string()
 }
 
@@ -819,7 +829,7 @@ fn compile_latexmk_auto(
     }
     let stem = Path::new(main_file).file_stem().unwrap_or_default().to_string_lossy();
     let log_path = work_dir.join(format!("{stem}.log"));
-    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+    let log = read_lossy_text(&log_path);
     let error = result.as_ref().err().map(String::as_str).unwrap_or_default();
     if !needs_unicode_engine(&format!("{error}\n{log}")) {
         return (result, engine);
@@ -1378,7 +1388,7 @@ pub(crate) async fn compile_latex_published(
     }
 
     // Source hints initialize defaults; an explicit document choice takes precedence.
-    let main_tex_content = std::fs::read_to_string(&main_tex_path).unwrap_or_default();
+    let main_tex_content = read_lossy_text(&main_tex_path);
     let detected_engine = detect_tex_engine(&main_tex_content);
     let mut latexmk_engine = resolve_latexmk_engine(detected_engine, engine);
 
@@ -1474,7 +1484,7 @@ pub(crate) async fn compile_latex_published(
         let work_dir_clone = work_dir.clone();
 
         let needs_retry = tokio::task::spawn_blocking(move || {
-            let log_content = std::fs::read_to_string(&log_path_clone).unwrap_or_default();
+            let log_content = read_lossy_text(&log_path_clone);
             if !log_content.contains("No pages of output") || has_real_errors(&log_content) {
                 return Ok(false);
             }
@@ -1543,7 +1553,7 @@ pub(crate) async fn compile_latex_published(
             if let Some(destination) = snapshot_path {
                 pdf.snapshot(Path::new(&destination))?;
             }
-            let log_content = std::fs::read_to_string(&log_path).unwrap_or_default();
+            let log_content = read_lossy_text(&log_path);
             let page_count = log_page_count(&log_content).or_else(|| pdf_page_count(&pdf.pdf_path, size));
             Ok::<_, std::io::Error>((pdf, size, page_count, log_content))
         })
@@ -1581,11 +1591,11 @@ pub(crate) async fn compile_latex_published(
             diagnostics,
         })
     } else {
-        let log_content = std::fs::read_to_string(&log_path).unwrap_or_default();
+        let log_content = read_lossy_text(&log_path);
         let details = extract_error_lines(&log_content);
         let msg = if details.is_empty() {
             match compile_result {
-                Err(e) => e,
+                Err(e) => extract_error_lines(&e),
                 Ok(_) => "Compilation failed: no PDF generated".to_string(),
             }
         } else {
@@ -1850,6 +1860,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn eight_bit_log_preserves_diagnostics_page_count_and_unicode_retry() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("main.log");
+        std::fs::write(&path, b"Overfull \\hbox (2.0pt too wide) at lines 3--4\n\
+            newtxmath glyph \xBA\n\
+            LaTeX Warning: Reference `missing' undefined on input line 8.\n\
+            ./main.tex:12: LaTeX Error: Unicode character (U+4E2D)\n\
+            not set up for use with LaTeX.\n\
+            Output written on main.pdf (34 pages, 12345 bytes).\n")?;
+
+        let log = read_lossy_text(&path);
+        assert!(log.contains("newtxmath glyph \u{FFFD}"));
+        let diagnostics = extract_compile_diagnostics(&log);
+        assert_eq!(diagnostics.len(), 3);
+        assert_eq!(diagnostics[0].severity, "error");
+        assert_eq!(diagnostics[0].file.as_deref(), Some("main.tex"));
+        assert_eq!(diagnostics[0].line, Some(12));
+        assert!(diagnostics[1].message.starts_with("Overfull \\hbox"));
+        assert!(diagnostics[2].message.contains("Reference `missing' undefined"));
+        assert_eq!(log_page_count(&log), Some(34));
+        assert!(needs_unicode_engine(&log));
+        Ok(())
+    }
+
+    #[test]
+    fn eight_bit_source_preserves_engine_hint() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("main.tex");
+        std::fs::write(&path, b"% !TEX program = xelatex\n% \xBA")?;
+        assert_eq!(detect_tex_engine(&read_lossy_text(&path)), Some(TexEngine::XeLaTeX));
+        Ok(())
+    }
+
+    #[test]
     fn page_counts_use_the_last_tex_summary_or_root_pdf_tree() -> std::io::Result<()> {
         assert_eq!(log_page_count("Output written on main.pdf (1 page, 99 bytes)."), Some(1));
         assert_eq!(log_page_count("Output written on a.pdf (2 pages).\nOutput written on main.xdv (1\n3 pages, 99 bytes)."), Some(13));
@@ -1874,6 +1918,19 @@ mod tests {
         assert_eq!(compile_error(Err("exit 12".into()), &warnings).as_deref(), Some("exit 12"));
         let errors = extract_compile_diagnostics("! Missing $ inserted.");
         assert!(compile_error(Ok(()), &errors).is_some());
+    }
+
+    #[test]
+    fn compile_error_surfaces_failures_after_long_preambles() {
+        let preamble = "Latexmk: loading packages\n".repeat(600);
+        let raw = format!("{preamble}! Undefined control sequence.\nl.42 \\badcommand");
+        let message = compile_error(Err(raw), &[]).unwrap();
+        assert!(message.starts_with("! Undefined control sequence.\nl.42"));
+
+        let raw = format!("{preamble}Engine exited with status 12");
+        let tail = compile_error(Err(raw), &[]).unwrap();
+        assert!(tail.len() <= 500);
+        assert!(tail.ends_with("Engine exited with status 12"));
     }
 
     #[cfg(target_os = "macos")]
@@ -2106,6 +2163,15 @@ print login >> "$ZDOTDIR/logins"
         let result = extract_error_lines(&log);
         // Should return last 500 chars
         assert_eq!(result.len(), 500);
+    }
+
+    #[test]
+    fn extract_error_lines_skips_partial_utf8_at_tail_boundary() {
+        let tail = "a".repeat(498);
+        for character in ['\u{FFFD}', '中'] {
+            let log = format!("prefix{character}{tail}");
+            assert_eq!(extract_error_lines(&log), tail);
+        }
     }
 
     #[test]

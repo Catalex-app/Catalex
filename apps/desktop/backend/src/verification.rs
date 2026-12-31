@@ -1205,6 +1205,7 @@ mod tests {
         let mut saved = 0;
         for (name, exit, log, pdf, clean) in [
             ("warning", 0, "LaTeX Font Warning: test", true, true),
+            ("eight_bit", 0, r"Glyph \0272\nLaTeX Font Warning: test", true, true),
             ("warning_exit", 12, "LaTeX Font Warning: test", true, false),
             ("error", 0, "! Missing $ inserted.", true, false),
             ("forced", 12, "! Misplaced alignment tab character &.", true, false),
@@ -1217,7 +1218,7 @@ mod tests {
             let output = if pdf {
                 format!("echo PDF > {name}.pdf\necho 'Output written on {name}.pdf (2 pages).' >> {name}.log")
             } else { String::new() };
-            fs::write(&compiler, format!("#!/bin/sh\necho '{log}' > {name}.log\n{output}\nexit {exit}\n"))?;
+            fs::write(&compiler, format!("#!/bin/sh\nprintf '%b\\n' '{log}' > {name}.log\n{output}\nexit {exit}\n"))?;
             fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755))?;
             let result = compile(&window, &project, "tab", &context, &project, &cancelled).await;
             let status = if clean { "success" } else { "error" };
@@ -1227,6 +1228,7 @@ mod tests {
             let diagnostics = diagnostics(&window, &project).await.payload;
             let state = workspace_state(&window, &project, &project, Some(&context)).await.payload;
             assert_eq!(diagnostics["compileStatus"], status);
+            assert_eq!(diagnostics["diagnostics"], result.payload["diagnostics"]);
             assert_eq!(state["lastCompile"]["status"], status);
             assert!(state["capabilities"].as_array().is_some_and(|c| c.contains(&json!("read_page"))));
             for payload in [&result.payload, &diagnostics, &state["lastCompile"]] {
